@@ -617,13 +617,12 @@ local function board(self, frame, set)
   end
   if #b.rows == 0 then return h end
   local paint, y = paint_of(set, c.dark), h - #b.rows
-  frame:print(2, y, paint.track(("─"):rep(W)))
   for i, row in ipairs(b.rows) do
     for _, s in ipairs(row) do
       if s[2] ~= "" then frame:print(2 + s[1], y + i, s[3] and paint[s[3]](s[2]) or s[2]) end
     end
   end
-  return y - 1
+  return y
 end
 
 -- 顶上一行：工作目录靠左，▲▼ 和计数靠右；不显示工作目录时 ▲▼ 靠左

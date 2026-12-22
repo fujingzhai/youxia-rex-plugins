@@ -1,10 +1,12 @@
 -- 用量的排版：给定宽高，返回一行行的 { {x, 文字, 颜色名}, … }，x 从 0 数。measure(s) 给显示宽度，便于脱离 Rex 测试。
--- d = { head = {文字…}, nums = {{ group = 组号, text = 文字 }…}, cost = {一种货币一段…}, cost_label, gauges = {额度…} }
---   文字 = { {文字, 颜色名}, … }    额度 = { name, value = 百分比, color, reset = 多久后重置 }
+-- d = { title = {文字…}, blocks = { {数据…}, {数据…} }, cost = {一种货币一段…}, cost_label, gauges = {额度…} }
+--   文字 = {文字, 颜色名}    数据 = { label, value = {文字…}, extra = 放不下时可省的文字, least = 数值至少留几列 }
+--   额度 = { name, value = 百分比, color, reset = 多久后重置 }
+-- 同组的数据竖着排成一块，标签靠左、数值靠右。各块的边缘不随数字长短挪动
 local M = {}
 
-local unpack = table.unpack or unpack
 local atan2 = math.atan2 or math.atan
+local floor, max, min = math.floor, math.max, math.min
 local width
 
 local function span(list) local n = 0 for _, s in ipairs(list) do n = n + width(s[1]) end return n end
@@ -14,6 +16,11 @@ local function put(row, x, list)
     x = x + width(s[1])
   end
 end
+local function stack(...)
+  local out = {}
+  for _, rows in ipairs{ ... } do for _, r in ipairs(rows) do out[#out + 1] = r end end
+  return out
+end
 
 local function braille(bits)
   local v = 0x2800 + bits
@@ -21,7 +28,8 @@ local function braille(bits)
 end
 local BIT = { { 1, 8 }, { 2, 16 }, { 4, 32 }, { 64, 128 } }
 
--- 圆环：盲文点拼成，6 列 3 行即 12×12 点。从十二点起顺时针画，数字写在圆心
+-- 圆环：盲文点拼成，6 列 3 行即 12×12 点。只用下面 11 排，点距竖着略大，这样才圆，也和上一行的字隔开一点。
+-- 从十二点起顺时针画，数字写在圆心
 local function ring(g)
   local rows = {}
   for r = 0, 2 do
@@ -30,9 +38,9 @@ local function ring(g)
       local on, off, bits = 0, 0, 0
       for y = 0, 3 do
         for x = 0, 1 do
-          local dx, dy = c * 2 + x - 5.5, r * 4 + y - 5.5
+          local dx, dy = c * 2 + x - 5.5, (r * 4 + y - 6) * 1.1
           local far = math.sqrt(dx * dx + dy * dy)
-          if far <= 6.05 and far > 4.2 then
+          if r * 4 + y > 0 and far <= 6.05 and far > 4.1 then
             local turn = atan2(dx, -dy) / (2 * math.pi) % 1
             bits = bits + BIT[y + 1][x + 1]
             if turn < g.value / 100 then on = on + 1 else off = off + 1 end
@@ -44,154 +52,11 @@ local function ring(g)
     rows[#rows + 1] = row
   end
   local s = tostring(g.value)
-  table.insert(rows[2], { 3 - math.ceil(#s / 2), s, g.color })
+  local at, middle = 3 - math.ceil(#s / 2), { { 0, "", nil } }
+  for _, dot in ipairs(rows[2]) do if dot[1] < at or dot[1] >= at + #s then middle[#middle + 1] = dot end end      -- 给数字让出位置
+  middle[1] = { at, s, g.color }
+  rows[2] = middle
   return rows
-end
-
-local RING = 9      -- 一个圆环连同下面的字至少要这么宽
-
--- 金额和各圆环等宽并排，下面一行是标签。两种货币上下摞着，中间一个加号
-local function rings(d, W)
-  local rows, n, k = { {}, {}, {}, {} }, #d.gauges, 0
-  if #d.cost > 0 then n, k = n + 1, 1 end
-  local cell = math.min(W / n, 14)
-  local left = (W - cell * n) / 2
-  local function center(i, w)      -- 第 i 格里居中，左半边的往左靠、右半边的往右靠，整体才对称
-    local mid = left + cell * (i - 0.5)
-    local x = mid - w / 2
-    x = mid <= W / 2 and math.floor(x) or math.ceil(x)
-    return math.max(0, math.min(W - w, x))
-  end
-  if k == 1 then
-    for i, c in ipairs(d.cost) do put(rows[#d.cost == 1 and 2 or i * 2 - 1], center(1, width(c[1])), { c }) end
-    if #d.cost > 1 then put(rows[2], center(1, 1), { { "+", "dim" } }) end
-    put(rows[4], center(1, width(d.cost_label)), { { d.cost_label } })
-  end
-  for i, g in ipairs(d.gauges) do
-    local x = center(k + i, 6)
-    for r, row in ipairs(ring(g)) do for _, s in ipairs(row) do table.insert(rows[r], { x + s[1], s[2], s[3] }) end end
-    local text = { { g.name }, g.reset and { (g.name ~= "" and " " or "") .. g.reset, "dim" } or nil }
-    if span(text) > cell then text[2] = nil end
-    put(rows[4], center(k + i, span(text)), text)
-  end
-  return rows
-end
-
-local function rings_fit(d, W)
-  local n = #d.gauges + (#d.cost > 0 and 1 or 0)
-  if #d.gauges == 0 or W < n * RING then return false end
-  for _, c in ipairs(d.cost) do if width(c[1]) >= W / n then return false end end
-  for _, g in ipairs(d.gauges) do if width(g.name) > W / n then return false end end
-  return width(d.cost_label) < W / n
-end
-
--- 合成一行时，两种货币之间用加号连着
-local function joined(cost)
-  local out = {}
-  for i, c in ipairs(cost) do
-    if i > 1 then out[#out + 1] = { "+", "dim" } end
-    out[#out + 1] = c
-  end
-  return out
-end
-
--- 进度格：一条余量占一行，宽就分十格，窄就五格，再窄只写数字
-local function cells_width(d, k, reset)
-  local nw, tw = #d.cost > 0 and width(d.cost_label) or 0, 0
-  for _, g in ipairs(d.gauges) do nw, tw = math.max(nw, width(g.name)), math.max(tw, reset and g.reset and width(g.reset) or 0) end
-  if nw > 0 then nw = nw + 1 end
-  return nw + 3 + (k > 0 and k + 1 or 0) + (tw > 0 and tw + 1 or 0), nw
-end
-
-local function cells(d, W)
-  local k, reset = 0, false
-  for _, try in ipairs{ { 10, true }, { 5, true }, { 10, false }, { 5, false }, { 0, true } } do
-    if cells_width(d, try[1], try[2]) <= W then k, reset = try[1], try[2]; break end
-  end
-  local _, nw = cells_width(d, k, reset)
-  local rows = {}
-  if #d.cost > 0 then
-    local text = joined(d.cost)
-    if #d.gauges == 0 or nw + span(text) > W then      -- 只有金额，或一行放不下：标签靠左，各种货币靠右、一种一行
-      for i, c in ipairs(nw + span(text) <= W and { text } or d.cost) do
-        local list = c == text and text or { c }
-        rows[i] = {}
-        if i == 1 and nw + span(list) <= W then put(rows[i], 0, { { d.cost_label } }) end
-        put(rows[i], math.max(0, W - span(list)), list)
-      end
-    else
-      rows[1] = {}
-      put(rows[1], 0, { { d.cost_label } })
-      put(rows[1], nw, text)
-    end
-  end
-  for _, g in ipairs(d.gauges) do
-    local row, x = {}, nw
-    put(row, 0, { { g.name } })
-    if k > 0 then
-      local on = math.max(g.value > 0 and 1 or 0, math.floor(k * g.value / 100 + 0.5))
-      put(row, x, { { ("■"):rep(on), g.color }, { ("■"):rep(k - on), "track" } })
-      x = x + k + 1
-    end
-    local value = tostring(g.value)
-    put(row, x + 3 - #value, { { value, g.color } })
-    if reset and g.reset then put(row, W - width(g.reset), { { g.reset, "dim" } }) end
-    rows[#rows + 1] = row
-  end
-  return rows
-end
-
--- 把几项分成几行：行数尽量少；同样行数时，各行差不多多、断在组与组之间的优先
-local function split(items, W)
-  local n = #items
-  local function fits(a, b) local s = 2 * (b - a) for i = a, b do s = s + span(items[i].text) end return s <= W end
-  for lines = 1, n do
-    local best, score
-    local function go(from, left, cuts)
-      if left == 1 then
-        if not fits(from, n) then return end
-        local ends = { unpack(cuts) }
-        ends[#ends + 1] = n
-        local at, most, least, bad = 1, 0, n, 0
-        for _, e in ipairs(ends) do
-          most, least, at = math.max(most, e - at + 1), math.min(least, e - at + 1), e + 1
-          if e < n and items[e].group == items[e + 1].group then bad = bad + 1 end
-        end
-        local s = (most - least) * 2 + bad
-        if not score or s < score then best, score = ends, s end
-        return
-      end
-      for e = from, n - left + 1 do
-        if fits(from, e) then
-          local t = { unpack(cuts) }
-          t[#t + 1] = e
-          go(e + 1, left - 1, t)
-        end
-      end
-    end
-    go(1, lines, {})
-    if best then return best end
-  end
-  local ends = {}
-  for i = 1, n do ends[i] = i end
-  return ends
-end
-
--- 一行里第一项靠左、末一项靠右，中间的空隙匀开，左右两边总是齐的
-local function justify(items, a, b, W)
-  local row, x, free = {}, 0, W
-  for i = a, b do free = free - span(items[i].text) end
-  for i = a, b do
-    put(row, x + math.floor(free * (i - a) / math.max(1, b - a)), items[i].text)
-    x = x + span(items[i].text)
-  end
-  return row
-end
-
-local function spread(items, W)
-  local out, a = {}, 1
-  for _, e in ipairs(#items > 0 and split(items, W) or {}) do out[#out + 1] = justify(items, a, e, W); a = e + 1 end
-  return out
 end
 
 -- 太长就截短
@@ -206,76 +71,191 @@ function M.clip(s, W, measure)
   return W > 0 and out .. "…" or ""
 end
 
--- 模型靠左、思考档位靠右；放不下就截短模型名，档位留着
-local function title(head, W)
-  if #head == 0 then return {} end
-  local a, b = head[1], head[2]
-  local room = W - (b and span(b) + 1 or 0)
-  if b and room < 4 then a, b, room = head[1], nil, W end
-  local row = {}
-  put(row, 0, { { M.clip(a[1][1], room), a[1][2] } })
-  if b then put(row, W - span(b), b) end
-  return { row }
+-- 分隔线，模型和思考档位写在线的左端。放不下就截短模型名，档位留着
+local function title(list, W)
+  local row, x = {}, 0
+  if #list > 0 then
+    local first, rest = list[1], { select(2, (table.unpack or unpack)(list)) }
+    local room = W - span(rest)
+    if room < 4 then rest, room = {}, W end
+    local text = { { M.clip(first[1], room), first[2] } }
+    for _, s in ipairs(rest) do text[#text + 1] = s end
+    put(row, 0, text)
+    x = span(text) + 1
+  end
+  if x < W then put(row, x, { { ("─"):rep(W - x), "track" } }) end
+  return row
 end
 
--- 只写数字：金额、额度排成一两行
-local function plain(d, W)
-  local items = {}
+-- ---- 数据 ----
+
+local function value_of(it, brief)
+  local v = {}
+  for _, s in ipairs(it.value) do v[#v + 1] = s end
+  if it.extra and not brief then v[#v + 1] = it.extra end
+  return v
+end
+
+local function need(block, brief)      -- 一块至少多宽
+  local lw, vw = 0, 0
+  for _, it in ipairs(block) do
+    lw = max(lw, width(it.label))
+    vw = max(vw, span(value_of(it, brief)), brief and 0 or it.least or 0)
+  end
+  return lw + vw + (lw > 0 and 1 or 0)
+end
+
+-- 一块占 w 列、从 x 起，画进 rows 的头几行
+local function column(rows, block, x, w, brief)
+  for i, it in ipairs(block) do
+    local row, v = rows[i] or {}, value_of(it, brief)
+    local label = width(it.label)
+    if label + 1 + span(v) > w then v = value_of(it, true) end
+    if label + 1 + span(v) <= w then put(row, x, { { it.label, "dim" } }) end
+    put(row, x + max(0, w - span(v)), v)
+    rows[i] = row
+  end
+  return rows
+end
+
+-- 两块并排时各多宽，right 是右块至少要多宽。多出来的先拉开中间，再加宽两块；放不下返回 nil
+local function fit(W, sets, brief, right)
+  local a, b = 0, right or 0
+  for _, s in ipairs(sets) do a, b = max(a, need(s[1], brief)), max(b, need(s[2], brief)) end
+  local free = W - a - b
+  if free < 2 then return nil end
+  local more = min(3, floor(max(0, free - 4) / 2))
+  return { a = a + more, b = b + more, brief = brief }
+end
+
+local function table_of(blocks, W, cut)
+  local a, b = blocks[1], blocks[2]
+  if #a == 0 or #b == 0 then return column({}, #a > 0 and a or b, 0, W) end
+  if not cut then return stack(column({}, a, 0, W), column({}, b, 0, W)) end      -- 太窄，上下叠放
+  return column(column({}, a, 0, cut.a, cut.brief), b, W - cut.b, cut.b, cut.brief)
+end
+
+-- ---- 金额与额度 ----
+
+-- 圆环下面一行写标签。金额在左块，额度在右块，和上面的数据共用左右边缘
+local RING, TAG = 6, 7      -- 圆环多宽，标签连重置时间多宽
+
+local function rings(d, W, cut)
+  local rows, n = { {}, {}, {}, {} }, #d.gauges
+  local from, w = 0, W
   if #d.cost > 0 then
-    local text = { { d.cost_label ~= "" and d.cost_label .. " " or "", "dim" }, unpack(joined(d.cost)) }
-    if span(text) <= W then items[1] = { group = 1, text = text }
-    else for i, c in ipairs(d.cost) do items[i] = { group = 1, text = { c } } end end
+    from, w = W - cut.b, cut.b
+    for i, c in ipairs(d.cost) do put(rows[i + 1], 0, { c }) end
+    put(rows[4], 0, { { d.cost_label, "dim" } })
   end
   for i, g in ipairs(d.gauges) do
-    local text = { { g.name ~= "" and g.name .. " " or "", "dim" }, { g.value .. "%", g.color } }
-    if g.reset then text[3] = { " " .. g.reset, "dim" } end
-    if span(text) > W then text[3] = nil end
-    if span(text) > W then table.remove(text, 1) end
-    items[#items + 1] = { group = 1 + i, text = text }
+    local x = floor(from + w * (i - 0.5) / n - RING / 2)
+    if #d.cost > 0 and n > 1 then x = floor(from + (w - RING) * (i - 1) / (n - 1)) end      -- 首尾两个贴着右块的边
+    for k, row in ipairs(ring(g)) do for _, s in ipairs(row) do table.insert(rows[k], { x + s[1], s[2], s[3] }) end end
+    local text = { { g.name, "dim" }, g.reset and { (g.name ~= "" and " " or "") .. g.reset, "dim" } or nil }
+    if span(text) > max(TAG, floor(w / n) - 1) then text[2] = nil end
+    local spare = (RING - span(text)) / 2
+    put(rows[4], max(from, min(W - span(text), x + (i == n and n > 1 and math.ceil(spare) or floor(spare)))), text)
   end
-  return spread(items, W)
+  return rows
 end
 
-local function stack(...)
-  local out = {}
-  for _, rows in ipairs{ ... } do for _, r in ipairs(rows) do out[#out + 1] = r end end
-  return out
+local function rings_fit(d, W, cut)
+  local n = #d.gauges
+  local w = #d.cost > 0 and (cut and cut.b or 0) or W
+  if n == 0 or #d.cost > 2 or w < n * (TAG + 1) - 1 then return false end
+  for _, c in ipairs(d.cost) do if width(c[1]) > W - w - 2 then return false end end
+  for _, g in ipairs(d.gauges) do if width(g.name) > w / n - 1 then return false end end
+  return #d.cost == 0 or width(d.cost_label) <= W - w - 2
 end
 
--- H 是最多能占的行数。放不下就依次把圆环改成格子、改成数字，再不行舍掉 token、舍掉模型
+-- 金额一行：标签靠左，几种货币用加号连着靠右；放不下就一种一行
+local function money(d, W)
+  local all = {}
+  for i, c in ipairs(d.cost) do
+    if i > 1 then all[#all + 1] = { " + ", "dim" } end
+    all[#all + 1] = c
+  end
+  local block = {}
+  if #d.cost > 0 and width(d.cost_label) + 1 + span(all) <= W then block[1] = { label = d.cost_label, value = all }
+  else for i, c in ipairs(d.cost) do block[i] = { label = i == 1 and d.cost_label or "", value = { c } } end end
+  return column({}, block, 0, W)
+end
+
+-- 进度格：一条额度占一行，宽就分十格，窄就五格，再窄只写数字
+local function cells(d, W)
+  local name, reset = 0, 0
+  for _, g in ipairs(d.gauges) do name, reset = max(name, width(g.name)), max(reset, g.reset and width(g.reset) or 0) end
+  if name > 0 then name = name + 1 end
+  local k, tail = 0, 0
+  for _, try in ipairs{ { 10, reset }, { 5, reset }, { 10, 0 }, { 5, 0 }, { 0, reset } } do
+    if name + (try[1] > 0 and try[1] + 1 or 0) + 3 + (try[2] > 0 and try[2] + 2 or 0) <= W then k, tail = try[1], try[2]; break end
+  end
+  local rows = {}
+  for _, g in ipairs(d.gauges) do
+    local row, x = {}, name
+    if name + 3 <= W then put(row, 0, { { g.name, "dim" } }) else x = 0 end
+    if k > 0 then
+      local on = max(g.value > 0 and 1 or 0, floor(k * g.value / 100 + 0.5))
+      put(row, x, { { ("■"):rep(on), g.color }, { ("■"):rep(k - on), "track" } })
+      x = x + k + 1
+    end
+    local value = tostring(g.value)
+    put(row, x + 3 - #value, { { value, g.color } })
+    if tail > 0 and g.reset then put(row, W - width(g.reset), { { g.reset, "dim" } }) end
+    rows[#rows + 1] = row
+  end
+  return stack(money(d, W), rows)
+end
+
+-- 只写数字：和上面一样分左右两块，左边金额、右边额度
+local function plain(d)
+  local a, b, tail = {}, {}, 0
+  for i, c in ipairs(d.cost) do a[i] = { label = i == 1 and d.cost_label or "", value = { c } } end
+  for _, g in ipairs(d.gauges) do tail = max(tail, g.reset and width(g.reset) or 0) end
+  for i, g in ipairs(d.gauges) do
+    local reset = tail > 0 and { (" "):rep(tail + 1 - width(g.reset or "")) .. (g.reset or ""), "dim" } or nil
+    b[i] = { label = g.name, value = { { g.value .. "%", g.color } }, extra = reset }
+  end
+  return { a, b }
+end
+
+local GAP, HALF = 4, 27      -- 够宽时圆环挪到右边：和左边隔开多少、占多宽
+
+-- H 是最多能占的行数，连分隔线在内。放不下就依次把圆环改成格子、改成数字，再不行舍掉 token
 function M.layout(d, W, H, measure, gauge)
   width = measure
-  local n = #d.gauges + (#d.cost > 0 and 1 or 0)
-  local styles = { ring = rings, cells = cells, text = plain }
-  local function pick(room)
-    if gauge ~= "ring" then return gauge end
-    if rings_fit(d, room) then return "ring" end
-    return #d.gauges == 0 and "text" or "cells"
-  end
-  if n > 0 and #d.head + #d.nums > 0 then      -- 够宽时文字在左、金额与额度在右
-    local R = gauge == "ring" and n * 10 or math.max(cells_width(d, 10, true), #d.cost > 0 and span(joined(d.cost)) + 4 or 0, 24)
-    local L = W - R - 3
-    if L >= 27 then
-      local l, r = stack(title(d.head, L), spread(d.nums, L)), styles[pick(R)](d, R)
-      if math.max(#l, #r) <= H then
-        local out = {}
-        for i = 1, math.max(#l, #r) do
-          out[i] = {}
-          for _, s in ipairs(l[i] or {}) do table.insert(out[i], s) end
-          for _, s in ipairs(r[i] or {}) do table.insert(out[i], { s[1] + L + 3, s[2], s[3] }) end
-        end
-        return out
-      end
+  local top, text = { title(d.title, W) }, plain(d)
+  local have, n = #d.blocks[1] + #d.blocks[2] > 0, #d.gauges + #d.cost
+  if not have and n == 0 and #d.title == 0 then return {} end
+  local function cut_of(w, sets, right) return fit(w, sets, false, right) or fit(w, sets, true, right) end
+  local pair = #d.gauges * (TAG + 1) - 1      -- 右块要放得下几个圆环
+
+  if have and n > 0 and W >= 2 * HALF + GAP then
+    local L, cut = W - HALF - GAP, cut_of(HALF, { text }, pair)
+    local rows, right = table_of(d.blocks, L, cut_of(L, { d.blocks })), nil
+    if gauge == "ring" and rings_fit(d, HALF, cut) then right = rings(d, HALF, cut)
+    elseif gauge == "text" then right = table_of(text, HALF, cut)
+    else right = cells(d, HALF) end
+    for i, r in ipairs(right) do
+      rows[i] = rows[i] or {}
+      for _, s in ipairs(r) do table.insert(rows[i], { s[1] + L + GAP, s[2], s[3] }) end
     end
+    if #rows < H then return stack(top, rows) end
   end
-  local head, nums = title(d.head, W), spread(d.nums, W)
-  local first = n > 0 and styles[pick(W)](d, W) or {}
-  local second = n > 0 and gauge ~= "text" and cells(d, W) or first
-  local least = n > 0 and plain(d, W) or {}
-  for _, try in ipairs{ { head, nums, first }, { head, nums, second }, { head, nums, least }, { head, least }, { least }, { head } } do
-    local out = stack(unpack(try))
-    if #out > 0 and #out <= H then return out end
+
+  local tries = {}
+  local function try(cut, below) tries[#tries + 1] = stack(top, table_of(d.blocks, W, cut), below) end
+  if gauge == "ring" then
+    local cut = cut_of(W, { d.blocks }, pair)
+    if rings_fit(d, W, cut) then try(cut, rings(d, W, cut)) end
   end
+  if gauge ~= "text" then try(cut_of(W, { d.blocks }), cells(d, W)) end
+  local both = cut_of(W, { d.blocks, text })
+  try(both, table_of(text, W, both))
+  tries[#tries + 1] = stack(top, table_of(text, W, both))
+  tries[#tries + 1] = top
+  for _, rows in ipairs(tries) do if #rows <= H then return rows end end
   return {}
 end
 

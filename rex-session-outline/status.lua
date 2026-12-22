@@ -1,5 +1,6 @@
 -- 用量显示：有哪些数据、写成什么样、用什么颜色。排版在 panel.lua，设置怎么读在 agents.lua
 local M = {}
+local max, min = math.max, math.min
 
 -- 能显示的数据
 M.SHOW = {
@@ -8,7 +9,7 @@ M.SHOW = {
 }
 -- 标在数字旁边的字
 M.LABELS = {
-  input = "↑", output = "↓", speed = "t/s", cache_read = "R", cache_hit = "CH", context = "", cost = "API", five_hour = "H", week = "W",
+  input = "↑", output = "↓", speed = "TPS", cache_read = "R", cache_hit = "CH", context = "CTX", cost = "API", five_hour = "H", week = "W",
 }
 
 -- 青绿黄橙红表示好坏，在哪一项里意思都一样：青极好，绿正常，黄留意，橙偏糟，红该处理了。
@@ -95,7 +96,8 @@ function M.wanted(show)
   return false
 end
 
--- 用量 → 排版用的 { head, nums, cost, gauges }，见 panel.lua。u 是 usage.py 的 status，set 是这家 agent 的设置
+-- 用量 → 排版用的 { title, blocks, cost, gauges }，见 panel.lua。u 是 usage.py 的 status，set 是这家 agent 的设置。
+-- 还是零的一律用淡色，刚开场时才清静
 function M.items(u, set, now)
   local show, labels = set.show, set.labels
   local function tier(name, v)
@@ -103,29 +105,34 @@ function M.items(u, set, now)
     for i, c in ipairs(set.levels[name]) do if v >= c then k = i + 1 end end
     return LADDER[name][k]
   end
-  local d = { head = {}, nums = {}, cost = {}, gauges = {}, cost_label = labels.cost }
-  local function add(name, group, ...) if show[name] then d.nums[#d.nums + 1] = { group = group, text = { ... } } end end
+  local d = { title = {}, blocks = { {}, {} }, cost = {}, gauges = {}, cost_label = labels.cost }
+  local function add(name, block, least, value, extra)
+    if show[name] then table.insert(d.blocks[block], { label = labels[name], least = least, value = { value or { "--", "dim" } }, extra = extra }) end
+  end
+  local function tokens(n) return { count(n), n == 0 and "dim" or nil } end
 
-  if u.model and show.model then d.head[1] = { { u.model } } end
-  if u.effort and show.effort then d.head[#d.head + 1] = { { u.effort, "effort_" .. (EFFORT[u.effort] or "high") } } end
+  local model, effort = show.model and u.model, show.effort and u.effort
+  local tint = effort and "effort_" .. (EFFORT[effort] or "high")
+  if model then d.title = effort and { { model }, { " (", "dim" }, { effort, tint }, { ")", "dim" } } or { { model } }
+  elseif effort then d.title = { { effort, tint } } end
 
-  add("input", 1, { labels.input, "dim" }, { count(u.input) })
-  add("output", 1, { labels.output, "dim" }, { count(u.output) })
-  add("speed", 1, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) } or { "--", "dim" }, { labels.speed, "dim" })
+  add("input", 1, 4, tokens(u.input))
+  add("output", 1, 4, tokens(u.output))
+  add("speed", 1, 4, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) })
   local seen = u.input + u.cache_read
   local hit = seen > 0 and 100 * u.cache_read / seen
-  add("cache_read", 2, { labels.cache_read, "dim" }, { count(u.cache_read) })
-  add("cache_hit", 2, { labels.cache_hit, "dim" }, hit and { percent(hit), tier("cache_hit", hit) } or { "--", "dim" })
-  local used = u.size and u.size > 0 and math.max(0, math.min(100, 100 * u.used / u.size))
-  add("context", 2, { labels.context, "dim" }, used and { percent(set.context == "left" and 100 - used or used), tier("context", 100 - used) } or { "--%", "dim" },
-    used and { "/" .. count(u.size), "dim" } or nil)
+  add("cache_read", 2, 4, tokens(u.cache_read))
+  add("cache_hit", 2, 5, hit and { percent(hit), tier("cache_hit", hit) })
+  local used = u.size and u.size > 0 and max(0, min(100, 100 * u.used / u.size))
+  add("context", 2, 10, used and { percent(set.context == "left" and 100 - used or used), u.used > 0 and tier("context", 100 - used) or "dim" },
+    used and { "/" .. count(u.size), "dim" })
 
   if show.cost then
     for _, c in ipairs(u.cost or {}) do
       local yuan = c[1] == "CNY"
       d.cost[#d.cost + 1] = { (yuan and "¥" or "$") .. money(c[2]), tier("cost", yuan and c[2] / YUAN or c[2]) }
     end
-    if #d.cost == 0 then d.cost[1] = u.cost and { "$0.00", "green" } or { "$--", "dim" } end      -- 有一次请求查不到单价，就不给总数
+    if #d.cost == 0 then d.cost[1] = { u.cost and "$0.00" or "$--", "dim" } end      -- 有一次请求查不到单价，就不给总数
   end
 
   for _, q in ipairs(u.quotas or {}) do

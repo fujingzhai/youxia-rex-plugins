@@ -70,17 +70,17 @@ require("youxia-rex-plugins.rex-session-outline").setup{ always_open = false }
 | 位置 | 名称 | 内容 |
 |---|---|---|
 | 最上面一行 | `workspace` | 工作目录的名字 |
-| 第一组 | `model` | 模型 |
-| | `effort` | 思考档位 |
-| 第二组 | `input`、`output` | ↑ 输入、↓ 输出的 token。从缓存读取的不算在输入里 |
-| | `speed` | 当前模型的平均输出速度，含等首字的时间；不足 100 token 的回复不计 |
-| 第三组 | `cache_read` | R，从缓存读取的 token |
+| 分隔线上 | `model` | 模型 |
+| | `effort` | 思考档位，写在模型后面的括号里 |
+| 左上 | `input`、`output` | ↑ 输入、↓ 输出的 token。从缓存读取的不算在输入里 |
+| | `speed` | TPS，当前模型平均每秒输出的 token，含等首字的时间；不足 100 token 的回复不计 |
+| 右上 | `cache_read` | R，从缓存读取的 token |
 | | `cache_hit` | CH，缓存命中率，即 R ÷（↑ + R） |
-| | `context` | 上下文用了百分之几，以及总共能用多少 |
-| 最下面一排 | `cost` | API，按 API 单价折算的金额，Claude Code 和 Codex 的子代理也算在内。订阅用户并不会被收这笔钱。美国模型用美元，中国模型用人民币，都用过就分别列出 |
-| | `five_hour`、`week` | H 与 W，5 小时与每周额度，以及多久后重置 |
+| | `context` | CTX，上下文用了百分之几，以及总共能用多少 |
+| 左下 | `cost` | API，按 API 单价折算的金额，Claude Code 和 Codex 的子代理也算在内。订阅用户并不会被收这笔钱。美国模型用美元，中国模型用人民币，都用过就分别列出 |
+| 右下 | `five_hour`、`week` | H 与 W，5 小时与每周额度，以及多久后重置 |
 
-行数随宽度和内容自动调整。圆环放不下时改成一行五格或十格的进度格，再放不下只写数字。
+左右两块各自对齐，数字变长变短都不会挪动位置；还是零的用淡色。窗格窄时先省去上下文的总量，再窄就上下叠放。圆环放不下时改成一行五格或十格的进度格，再放不下只写数字。
 
 上下文的总量是实际生效的窗口，不是模型的上限。Claude Code 会在到达自动压缩窗口时压缩对话，默认约 40 万 token，可以用 `/autocompact` 逐个模型修改；插件按 Claude Code 的次序读取这些设置。
 
@@ -210,8 +210,8 @@ require("youxia-rex-plugins.rex-session-outline").setup{
 
   -- 各项旁边的文字
   labels = {
-    input = "↑", output = "↓", speed = "t/s",
-    cache_read = "R", cache_hit = "CH", context = "",
+    input = "↑", output = "↓", speed = "TPS",
+    cache_read = "R", cache_hit = "CH", context = "CTX",
     cost = "API", five_hour = "H", week = "W",
   },
 
@@ -352,17 +352,17 @@ The bottom of the outline shows the usage of the conversation for Claude Code, C
 | Position | Name | Content |
 |---|---|---|
 | Top line | `workspace` | Name of the working directory |
-| First group | `model` | Model |
-| | `effort` | Reasoning effort |
-| Second group | `input`, `output` | ↑ input and ↓ output tokens. Tokens read from the cache are not counted as input |
-| | `speed` | Average output speed of the current model, including the wait for the first token; replies under 100 tokens are left out |
-| Third group | `cache_read` | R, tokens read from the cache |
+| On the divider | `model` | Model |
+| | `effort` | Reasoning effort, in parentheses after the model |
+| Upper left | `input`, `output` | ↑ input and ↓ output tokens. Tokens read from the cache are not counted as input |
+| | `speed` | TPS, average output tokens per second of the current model, including the wait for the first token; replies under 100 tokens are left out |
+| Upper right | `cache_read` | R, tokens read from the cache |
 | | `cache_hit` | CH, cache hit rate: R ÷ (↑ + R) |
-| | `context` | Percentage of the context window used, and its size |
-| Bottom row | `cost` | API, what the tokens would cost at API prices, including subagents in Claude Code and Codex. Subscribers are not charged this. US models are in US dollars and Chinese models in yuan; if you used both, both are shown |
-| | `five_hour`, `week` | H and W, the 5-hour and weekly limits, and the time until they reset |
+| | `context` | CTX, percentage of the context window used, and its size |
+| Lower left | `cost` | API, what the tokens would cost at API prices, including subagents in Claude Code and Codex. Subscribers are not charged this. US models are in US dollars and Chinese models in yuan; if you used both, both are shown |
+| Lower right | `five_hour`, `week` | H and W, the 5-hour and weekly limits, and the time until they reset |
 
-The number of lines adapts to the width and the content. Where rings do not fit, they become a row of five or ten cells, and then plain numbers.
+The two sides are aligned on their own, so nothing moves as the numbers grow; anything still at zero is dimmed. In a narrow pane the size of the context window is dropped first, then the two sides are stacked. Where rings do not fit, they become a row of five or ten cells, and then plain numbers.
 
 The size of the context window is the one in effect, not the maximum of the model. Claude Code compacts a conversation when it reaches the auto-compact window, about 400K tokens by default, which you can change for each model with `/autocompact`. The plugin reads these settings in the same order as Claude Code.
 
@@ -492,8 +492,8 @@ require("youxia-rex-plugins.rex-session-outline").setup{
 
   -- Text next to each item
   labels = {
-    input = "↑", output = "↓", speed = "t/s",
-    cache_read = "R", cache_hit = "CH", context = "",
+    input = "↑", output = "↓", speed = "TPS",
+    cache_read = "R", cache_hit = "CH", context = "CTX",
     cost = "API", five_hour = "H", week = "W",
   },
 
