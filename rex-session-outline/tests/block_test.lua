@@ -81,7 +81,7 @@ local function world(seed)
       nap(R() * 2)
       if R(20) == 1 then return { ok = false, stderr = "坏了" } end
       local out = {}
-      for i, p in ipairs(list) do out[i] = { text = p, line = p:match("[^\n]*"), time = i % 5 > 0 and ("20%02d-12-22 17:%02d"):format(24 + i % 3, i) or nil } end
+      for i, p in ipairs(list) do out[i] = { text = p, line = p:match("[^\n]*"), time = i % 5 > 0 and ("20%02d-12-%02d 17:%02d"):format(24 + math.floor(i / 9), 10 + math.floor(i / 3), i) or nil } end
       return { ok = true, stdout = { path = "假记录", size = size, prompts = out } }
     end,
     block = { call = function(_, name, args)
@@ -172,8 +172,8 @@ for seed = first, first + runs - 1 do
     else run("按键", function() self:key({ key = KEYS[R(#KEYS)] }) end) end
     pass(R() * R(0, 6))
   end
-  if not W.closed then      -- 停手以后，大纲要和对话对得上
-    pass(150)
+  pass(150)
+  if not W.closed then      -- 停手以后，大纲要和对话对得上；浮出的跳完会自己收起，不比
     local c = self.cache
     check("条数对不上 " .. seed, #c.prompts == #W.prompts, #c.prompts .. " / " .. #W.prompts)
     check("还卡在跳转里 " .. seed, not c.busy)

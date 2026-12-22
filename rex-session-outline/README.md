@@ -42,7 +42,7 @@ rex config check && rex config reload
 大纲会跟着对话走：
 
 - 屏幕上看得到的提问都高亮；一条都看不到时，高亮正在读的那一条。右上角是当前条次和总条数。
-- 每条提问右下方是发送时间：当天的只写时刻，更早的带上日期。时间取自会话记录，恢复以前的对话也看得到。
+- 每条提问右下方是发送时间：第一条写全年月日，之后只写时刻，换了一天再带上日期。时间取自会话记录，恢复以前的对话也看得到。
 - 有新提问就加进来，换了对话就换成新对话的。
 - 关掉对话，或在这个标签里再分栏，大纲自动收起。
 
@@ -147,7 +147,7 @@ See the [collection README](../README.md#update) for updating and uninstalling. 
 The outline follows the conversation:
 
 - Every prompt visible on screen is highlighted; when none is, the one you are reading is. The top right corner shows the current position and the total.
-- The time each prompt was sent appears at its lower right: just the time for today, with the date for earlier days. It comes from the conversation file, so resumed conversations show it too.
+- The time each prompt was sent appears at its lower right: the first one shows the full date, later ones just the time, and the date again whenever the day changes. It comes from the conversation file, so resumed conversations show it too.
 - New prompts are added as you send them, and switching conversations switches the outline.
 - It closes by itself when you close the conversation or split the tab again.
 

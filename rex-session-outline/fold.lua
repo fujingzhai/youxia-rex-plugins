@@ -77,12 +77,14 @@ function M.full(text, width, measure)
   return lines
 end
 
--- 发送时间写成什么样：当天的只写时刻，往日的带日期，往年的再带年份；放不下就少写些
-function M.clock(time, today, room)
+-- 发送时间写成什么样：第一条写全年月日，以后只写时刻，换了一天的头一条再带上日期。
+-- before 是上一条的时间，room 是能写多少列，放不下就少写些
+function M.clock(time, before, room)
   if not time then return nil end
-  local short = time:sub(12)
-  local full = time:sub(1, 10) == today and short or time:sub(1, 4) == today:sub(1, 4) and time:sub(6) or time
-  return #full <= room and full or #short <= room and short or nil
+  local from = not before and 1 or before:sub(1, 10) == time:sub(1, 10) and 12 or before:sub(1, 4) == time:sub(1, 4) and 6 or 1
+  for _, k in ipairs{ 1, 6, 12 } do
+    if k >= from and #time - k < room then return time:sub(k) end
+  end
 end
 
 -- 各条从上到下摆开，条后各空一行。返回每条从第几行起（从 0 数）和总行数；tail 表示末条后面的空行也算

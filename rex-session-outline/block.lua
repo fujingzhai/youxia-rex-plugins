@@ -440,9 +440,12 @@ function List:draw(frame)
   local left = digits + 3
   local wide = math.max(4, w - left - 1)
   if c.laid ~= c.prompts or c.wide ~= wide or c.opened ~= c.open then
-    c.laid, c.wide, c.opened, c.items = c.prompts, wide, c.open, {}
+    c.laid, c.wide, c.opened, c.items, c.times = c.prompts, wide, c.open, {}, {}
+    local before
     for i, q in ipairs(c.prompts) do
       c.items[i] = i == c.open and fold.full(q.text, wide, text.width) or fold.fold(q.text, wide, 2, text.width)
+      c.times[i] = SET.time and fold.clock(q.time, before, wide) or nil
+      before = q.time or before
     end
     c.spots, c.total = fold.stack(c.items, SET.time)
   end
@@ -460,7 +463,6 @@ function List:draw(frame)
   if c.free then top = math.max(0, math.min(most, c.top)) end      -- 用户自己滚过，就停在那里
   c.top, c.most = top, most
 
-  local today = os.date("%Y-%m-%d")
   for i, lines in ipairs(c.items) do
     local on = at and i >= at.from and i <= at.to
     if c.busy then on = i == c.busy end
@@ -475,7 +477,7 @@ function List:draw(frame)
         local l = lines[k + 1]
         if l then frame:print(left, y, i == c.pick and chosen(l) or on and accent(l) or l) end
         -- 正文已滚出顶上的不写，免得看成下一条的
-        local time = k == #lines and y > HEAD + 1 and SET.time and fold.clock(c.prompts[i].time, today, wide)
+        local time = k == #lines and y > HEAD + 1 and c.times[i]
         if time then frame:print(w - #time, y, dim(time)) end
         c.rows[y] = i
       end
