@@ -115,8 +115,29 @@ local function follow(self)
   if not (was and c.at and was.from == c.at.from and was.to == c.at.to) then c.top = nil end
 end
 
+-- Mac App 新开分栏时不理会给定的比例，先画成一半。所以打开后量实际列数，不对就调边界，
+-- 对上了就不再管，之后用户可以自己拖。
+local function fit(self, tries)
+  local c, share = self.cache, self.options.share
+  local size = agent(self, "size")
+  local mine, total = c.width, size and c.width and size.columns + c.width
+  c.fits = c.fits or {}
+  c.fits[#c.fits + 1] = ("%s/%s"):format(tostring(mine), tostring(total))
+  if mine and size.owner and math.abs(mine / total - share) <= 0.03 then return end
+  if tries <= 0 then return end
+  if mine and math.abs(mine / total - share) > 0.03 then
+    -- 比例每次略有出入，免得 App 当成没变而不重画
+    rex.session.resize_pane{
+      direction = "horizontal", before_block_id = self.options.from, after_block_id = self.id,
+      ratio = 1 - share + (tries % 2) * 0.002,
+    }
+  end
+  self:after(tries > 12 and 0.08 or 0.3, function(me) fit(me, tries - 1) end)
+end
+
 function List:create()
   self.cache.prompts, self.cache.keys = {}, {}
+  if self.options.share then self:after(0.03, function(me) fit(me, 20) end) end
   self:after(0.01, function(me)
     refresh(me)
     follow(me)
@@ -125,7 +146,7 @@ function List:create()
   end)
 end
 
-List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil } end }
+List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil, fits = self.cache.fits } end }
 
 local function back(self)
   rex.session.focus_block{ block_id = self.options.from }
@@ -217,6 +238,7 @@ end
 
 function List:draw(frame)
   local c, w, h = self.cache, frame.width, frame.height
+  c.width = w
   local text = rex.text
   local n, at = #c.prompts, c.at
   c.rows = {}

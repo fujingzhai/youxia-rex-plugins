@@ -64,7 +64,7 @@ function M.setup(options)
       local side = at.panes == 1 and cols * (1 - share) >= MAIN
       local layout = rex.layout.block{
         flavor = FLAVOR, label = "大纲",
-        options = { from = ctx.block_id, side = side },
+        options = { from = ctx.block_id, side = side, share = side and share or nil },
       }
       local _, err
       if side then
