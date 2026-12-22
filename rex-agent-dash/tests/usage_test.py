@@ -121,6 +121,37 @@ class Claude(Case):
         self.write(self.PATH, rows[:2])      # 记录被改短：从头再算
         self.assertEqual(self.ask("claude", state=state)["output"], self.ask("claude")["output"])
 
+    def cache(self, s):
+        return s["cache_until"] and s["cache_until"] - T0, s["cache_gone"], s["misses"], s["folded"]
+
+    def test_cache(self):
+        """缓存留到什么时候、整段重读过几次、压缩过几次。"""
+        def turn(i, at, read, write, hour=True, **more):
+            return self.reply(i, at, 200, input_tokens=0, cache_read_input_tokens=read, cache_creation_input_tokens=write,
+                              cache_creation={"ephemeral_5m_input_tokens": 0 if hour else write, "ephemeral_1h_input_tokens": write if hour else 0}, **more)
+        rows, state = [self.user(0), turn(1, 10, 0, 20000)], None      # 头一回没有缓存可读，不算重读
+        steps = [
+            ([], (3610, True, 0, 0)),
+            ([turn(2, 20, 20000, 1000)], (3620, True, 0, 0)),
+            ([turn(3, 30, 21000, 0)], (3630, True, 0, 0)),      # 只读不写，时长照旧
+            ([turn(4, 9000, 0, 22000)], (12600, True, 1, 0)),      # 过期了，整段重读
+            ([turn(5, 9010, 20000, 3000)], (12610, True, 1, 0)),      # 少读一点不算
+            ([turn(6, 9020, 0, 23000, model="claude-sonnet-5-6")], (12620, True, 2, 0)),      # 换模型
+            ([turn(7, 9030, 23000, 100, hour=False, model="claude-sonnet-5-6")], (9330, True, 2, 0)),
+            ([dict(turn(8, 9040, 0, 50000), isSidechain=True)], (9330, True, 2, 0)),      # 子 agent 的不算
+            ([{"type": "system", "subtype": "compact_boundary", "uuid": "c1", "timestamp": ts(9050)}], (None, True, 2, 1)),
+            ([{"type": "system", "subtype": "compact_boundary", "uuid": "c1", "timestamp": ts(9050)}], (None, True, 2, 1)),
+            ([turn(9, 9060, 0, 9000)], (12660, True, 2, 1)),      # 压缩后本来就要重写
+            ([turn(10, 9070, 0, 5000)], (12670, True, 2, 1)),      # 退回了前面
+        ]
+        for more, want in steps:
+            rows += more
+            self.write(self.PATH, rows)
+            got = self.ask("claude", state=state)
+            state = self.state
+            self.assertEqual(self.cache(got), want)
+            self.assertEqual(self.cache(self.ask("claude")), want)
+
     def test_nothing_yet(self):
         s = self.ask("claude", "-")
         self.assertEqual((s["input"], s["cost"], s["used"], s["quotas"], s["model"]), (0, [], 0, [], None))
@@ -201,6 +232,24 @@ class Codex(Case):
         rows = [r for r in self.rows() if r["type"] != "token_usage_record"]
         self.write(self.PATH % SID, rows + rows[-1:])
         self.assertEqual(self.ask("codex")["output"], 400)
+
+    def test_cache(self):
+        """官方只保证留 30 分钟，到点不说一定没了；换了模型就不写。"""
+        def turn(i, at, read):
+            return {"timestamp": ts(at), "type": "token_usage_record", "payload": {"response_id": "r%d" % i, "model": "gpt-6.3-astra", "usage": {
+                "input_tokens": 9000, "cached_input_tokens": read, "output_tokens": 9}}}
+        def look():
+            self.write(self.PATH % SID, rows)
+            s = self.ask("codex")
+            return s["cache_until"] and s["cache_until"] - T0, s["cache_gone"], s["misses"], s["folded"]
+        rows = self.rows()[:2] + [turn(1, 10, 0), turn(2, 20, 8000)]
+        self.assertEqual(look(), (1820, False, 0, 0))
+        rows.append(turn(3, 9000, 0))
+        self.assertEqual(look(), (10800, False, 1, 0))
+        rows.append({"timestamp": ts(9001), "type": "compacted", "payload": {"message": ""}})
+        self.assertEqual(look(), (None, False, 1, 1))
+        rows += [turn(4, 9010, 0), {"timestamp": ts(9020), "type": "turn_context", "payload": {"model": "gpt-6.2-sol"}}]
+        self.assertEqual(look(), (None, False, 1, 1))
 
     def test_shared_quota(self):      # 额度取最近一次报上来的，不管是哪场对话
         self.write(self.PATH % SID, self.rows(30))
@@ -325,6 +374,7 @@ class Antigravity(Case):
         for _ in range(2):
             s = self.ask("antigravity", state=self.state)
             self.assertEqual((s["input"], s["output"], s["cache_read"], s["used"]), (14000, 5000, 116000, 10000))
+            self.assertEqual((s["cache_until"], s["misses"], s["folded"]), (None, 0, 1))      # 没有写明的时长
             self.assertEqual(s["cost"], [["USD", round((14000 * 1.5 + 116000 * .075 + 5000 * 7.5) / 1e6, 4)]])
         c.execute("INSERT INTO gen_metadata VALUES (3, ?, 0)", (row,))
         c.commit()
@@ -390,6 +440,27 @@ class Pi(Case):
         self.raw(self.PATH, rows)
         s = self.ask("pi", state=self.state)
         self.assertEqual((s["input"], s["output"], s["used"], s["size"], s["model"], s["speed"], s["level"]), (2007, 505, None, 272000, "GPT-6.3 Astra", None, [3, 5]))
+
+    def test_cache(self):
+        """时长查价格表，官方没写的不标；用户可以自己写，不必连单价一起写。"""
+        def look(model, provider="x", own=None, **usage):
+            r = self.reply(10, 1, 200, provider, model)
+            r["message"]["usage"].update(usage)
+            self.raw(self.PATH, self.start(provider, model) + [r])
+            s = self.ask("pi", prices=own)
+            return s["cache_until"] and s["cache_until"] - T0, s["cache_gone"]
+        self.assertEqual(look("kimi-k3"), (310, True))
+        self.assertEqual(look("gpt-6.3-astra"), (1810, False))
+        self.assertEqual(look("DeepSeek-Flash"), (None, True))
+        self.assertEqual(look("claude-opus-5-6", cacheWrite=500), (310, True))
+        self.assertEqual(look("claude-opus-5-6", cacheWrite=500, cacheWrite1h=500), (3610, True))
+        self.assertEqual(look("DeepSeek-Flash", "qoder-cn", {"deepseek*": {"cache_minutes": 60}}), (3610, True))
+        self.assertEqual(self.ask("pi", prices={"deepseek*": {"cache_minutes": 60}})["cost"], self.ask("pi")["cost"])
+        rows = self.start() + [self.reply(1, 1, 200), self.reply(3, 1, 200)]
+        rows[-1]["message"]["usage"].update(input=10000, cacheRead=0)
+        self.raw(self.PATH, rows + [{"type": "compaction", "id": "c", "timestamp": ts(9)}])
+        s = self.ask("pi")
+        self.assertEqual((s["misses"], s["folded"]), (1, 1))
 
     def test_default(self):      # 还没提问：按设置里的来，项目里的优先；没有这一档就换成就近的
         self.models()

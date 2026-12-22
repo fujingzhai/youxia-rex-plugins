@@ -31,7 +31,8 @@ for text in io.lines() do
     if d.effort then add(d.effort.color, d.effort.at and d.effort.at .. "/" .. d.effort.of or d.effort.text) end
     for _, it in ipairs(d.nums) do
       local short = it.short or it.value[1]
-      add(it.label, short, it.value[2] or "", it.more and it.more[1] or "")
+      add(it.label, short, it.value[2] or "")
+      for _, s in ipairs(it.more or {}) do add(s[1], s[2]) end
     end
     for _, g in ipairs(d.gauges) do add(g.name, tostring(g.value or "--"), g.value and g.color or "dim", (g.note or "") .. (g.more or "")) end
     if d.balance then add(d.balance.label, d.balance.value[1]) end

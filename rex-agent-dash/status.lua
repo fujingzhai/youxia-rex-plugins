@@ -4,12 +4,12 @@ local max, min = math.max, math.min
 
 -- 能显示的数据，默认要不要
 M.SHOW = {
-  workspace = true, model = true, provider = true, effort = true, input = true, cache_read = true, cache_hit = true, output = true, speed = true,
-  context = true, cost = true, five_hour = true, week = true, balance = true,
+  workspace = true, model = true, provider = true, effort = true, input = true, cache_read = true, cache_left = true, cache_hit = true, cache_miss = true, output = true, speed = true,
+  context = true, compact = true, cost = true, five_hour = true, week = true, balance = true,
 }
 -- 标在数字旁边的字。上下文和额度默认不标：圆环的次序固定，下面写的总量和重置时间也认得出来
 M.LABELS = {
-  input = "↑", cache_read = "", cache_hit = "◎", output = "↓", speed = "↯", context = "", five_hour = "", week = "", cost = "≈", balance = "¤",
+  input = "↑", cache_read = "", cache_left = "", cache_hit = "◎", cache_miss = "✗", output = "↓", speed = "↯", context = "", compact = "⊟", five_hour = "", week = "", cost = "≈", balance = "¤",
 }
 
 -- 青绿黄橙红表示好坏，在哪一项里意思都一样：青极好，绿正常，黄留意，橙偏糟，红该处理了。
@@ -129,6 +129,14 @@ local function remain(s)
   return m .. "m"
 end
 
+-- 缓存还能留多久：{ 文字, 颜色 }。时长只是保底的，到点了也可能还在，就不写
+function M.cache(u, now)
+  if not u.cache_until then return nil end
+  local s = u.cache_until - now
+  if s <= 0 then return u.cache_gone and { "cold", "red" } or nil end
+  return { s < 60 and "<1m" or ("%dm"):format(math.floor(s / 60)), "dim" }
+end
+
 function M.place(u, cwd)
   if u and u.workspace then return u.workspace end
   if not cwd or cwd == "" then return nil end
@@ -170,10 +178,27 @@ function M.items(u, set, now)
 
   local seen = u.input + u.cache_read
   local hit = seen > 0 and 100 * u.cache_read / seen
-  local input, read = add("input", 1, 4, tokens(u.input)), "(" .. labels.cache_read .. count(u.cache_read) .. ")"
-  if not input then add("cache_read", 1, 6, { read, "dim" })
-  elseif show.cache_read and u.cache_read > 0 then input.more = { read, "dim" } end      -- 从缓存读取的，括注在输入后面
-  add("cache_hit", 1, 5, hit and { percent(hit), tier("cache_hit", hit) }, 3, hit and math.floor(hit) .. "%")
+  -- 从缓存读取的和缓存还能留多久，括注在输入后面。room 是括注最宽几列，如 (999M·cold)
+  local input, more = add("input", 1, 4, tokens(u.input)), {}
+  local left = show.cache_left and M.cache(u, now)
+  if show.cache_read and (u.cache_read > 0 or not input) then more[1] = { labels.cache_read .. count(u.cache_read), "dim" } end
+  if left then
+    if #more > 0 or labels.cache_left ~= "" then more[#more + 1] = { (#more > 0 and "·" or "") .. labels.cache_left, "dim" } end
+    more[#more + 1] = left
+  end
+  if #more > 0 then
+    table.insert(more, 1, { "(", "dim" })
+    more[#more + 1] = { ")", "dim" }
+    input = input or add("cache_read", 1, 0, { "", "dim" }) or add("cache_left", 1, 0, { "", "dim" })
+    if not show.input then input.label = "" end
+    input.more, input.room = more, 2 + (show.cache_read and 4 or 0) + (left and 5 or 0)
+  end
+  local ratio = add("cache_hit", 1, 5, hit and { percent(hit), tier("cache_hit", hit) }, 3, hit and math.floor(hit) .. "%")
+  if show.cache_miss and (u.misses or 0) > 0 then      -- 整段对话重新读了几次
+    ratio = ratio or add("cache_miss", 1, 0, { "", "dim" })
+    if not show.cache_hit then ratio.label = "" end
+    ratio.more = { { labels.cache_miss .. u.misses, "yellow" } }
+  end
   add("output", 2, 4, tokens(u.output))
   add("speed", 2, 3, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) })
 
@@ -194,6 +219,7 @@ function M.items(u, set, now)
         g.value, g.color = set.context == "used" and used or 100 - used, tier("context", 100 - used)
       end
     end
+    if show.compact and (u.folded or 0) > 0 then g.more = (g.note and " " or "") .. labels.compact .. u.folded end      -- 压缩过几次
     d.gauges[1] = g
   end
   for _, q in ipairs(u.quotas or {}) do

@@ -108,17 +108,23 @@ def groups(u, own, rules, dark, now):
 
     def item(name, text, color=None):
         nums.extend([(" ", None)] * bool(nums) + [(labels[name] + " " * (width(labels[name]) > 1), dim), (text, color)])
-    seen = u["input"] + u["cache_read"]
-    read = "(%s%s)" % (labels["cache_read"], count(u["cache_read"]))
+    seen, inside = u["input"] + u["cache_read"], []
     if show["input"]:
         item("input", count(u["input"]), None if u["input"] else dim)
-        if show["cache_read"] and u["cache_read"]:
-            nums.append((read, dim))
-    elif show["cache_read"]:
-        nums.append((read, dim))
+    if show["cache_read"] and (u["cache_read"] or not show["input"]):
+        inside.append((labels["cache_read"] + count(u["cache_read"]), dim))
+    left = u["cache_until"] - now if show["cache_left"] and u.get("cache_until") else None
+    if left is not None and (left > 0 or u.get("cache_gone")):      # 时长只是保底的，到点了也可能还在，就不写
+        inside.append((("·" if inside else "") + labels["cache_left"], dim))
+        inside.append(("cold", colors["red"]) if left <= 0 else ("%dm" % (left // 60) if left >= 60 else "<1m", dim))
+    if inside:
+        nums += [("(", dim)] + inside + [(")", dim)]
     if show["cache_hit"]:
         hit = 100 * u["cache_read"] / seen if seen else None
         item("cache_hit", "%d%%" % hit if seen else "--", tier("cache_hit", hit) if seen else dim)
+    if show["cache_miss"] and u.get("misses"):
+        nums += [(" ", None)] if nums and not show["cache_hit"] else []
+        nums.append((labels["cache_miss"] + str(u["misses"]), colors["yellow"]))
     if show["output"]:
         item("output", count(u["output"]), None if u["output"] else dim)
     if show["speed"]:
@@ -129,7 +135,8 @@ def groups(u, own, rules, dark, now):
         if size and u.get("used") is not None:
             used = max(0, min(100, math.floor(100 * u["used"] / size + 0.5)))
             value, color = used if own["context"] == "used" else 100 - used, tier("context", 100 - used)
-        gauges.append((labels["context"], value, color, count(size) if size else ""))
+        folded = labels["compact"] + str(u["folded"]) if show["compact"] and u.get("folded") else ""
+        gauges.append((labels["context"], value, color, " ".join(filter(None, (count(size) if size else "", folded)))))
     for q in u.get("quotas") or []:
         name = "five_hour" if q["minutes"] <= 1440 else "week"
         if not show[name]:

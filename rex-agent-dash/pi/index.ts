@@ -27,7 +27,9 @@ function paint([text, color, bold]: Piece): string {
 
 export default function (pi: any) {
 	let child: ChildProcess | undefined;
+	let later: ReturnType<typeof setTimeout> | undefined;
 	const stop = () => {
+		clearTimeout(later);
 		child?.kill();
 		child = undefined;
 	};
@@ -50,7 +52,7 @@ export default function (pi: any) {
 			view = JSON.parse(lines[lines.length - 1]);
 			redraw();
 		});
-		ctx.ui.setFooter((tui: any) => {
+		const footer = (tui: any) => {
 			redraw = () => tui.requestRender();
 			return {
 				invalidate() {},
@@ -60,7 +62,9 @@ export default function (pi: any) {
 					return size ? size.rows.map((row) => row.map(paint).join("")) : [];
 				},
 			};
-		});
+		};
+		ctx.ui.setFooter(footer);
+		later = setTimeout(() => ctx.ui.setFooter(footer), 500); // 别的扩展也改底栏时，以最后改的为准
 	});
 	pi.on("session_shutdown", stop);
 }

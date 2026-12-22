@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""把 agent 自带或自定义的底栏换成 rex-agent-dash 的，随时可以还原。
+"""把 agent 的底栏换成 rex-agent-dash 的，随时可以还原。插件载入时自动运行，照 setup 里的 footer 来。
 
-    takeover.py                       逐家询问
-    takeover.py claude=ours pi=skip   直接指定，不再问：ours 换成 rex-agent-dash 的，hide 保留自己的、大纲开着时收起，skip 不动
-    takeover.py --restore [claude …]  还原，不写名称就是全部
+    takeover.py                        照 setup 里的设置再接管一遍
+    takeover.py claude=ours pi=skip    直接指定：ours 换成 rex-agent-dash 的，keep 保留自己的，skip 不接管
+    takeover.py --restore [claude …]   还原，不写名称就是全部
+    takeover.py auto claude=ours …     插件用的：做过的不再做，结果写成 JSON
 
 改动前的配置文件备份在 ~/.local/state/rex-agent-dash/backup/，还原时只改回动过的那几项。
 """
+import fcntl
 import json
 import os
 import re
@@ -22,16 +24,19 @@ import quota
 import usage
 
 HOME = os.path.expanduser("~")
-OURS, HIDE, SKIP = "ours", "hide", "skip"
-CHOICES = {OURS: "换成 rex-agent-dash 的", HIDE: "保留自己的，大纲开着时收起", SKIP: "不动"}
+OURS, KEEP, SKIP = "ours", "keep", "skip"
 
 
 def quote(word):
     return word if re.match(r"[\w@%+=:,./~-]+$", word) else "'" + word.replace("'", "'\"'\"'") + "'"
 
 
+def python():
+    return (usage.load(os.path.join(quota.folder(), "settings.json")) or {}).get("python") or "python3"
+
+
 def command(script, *words):
-    return " ".join(["python3", "-I", quote(os.path.join(HERE, script)), *words])
+    return " ".join([quote(python()), "-I", quote(os.path.join(HERE, script)), *words])
 
 
 def version(program):
@@ -48,7 +53,7 @@ def version(program):
 class Agent:
     program = None
     least = ()      # 至少要这个版本
-    choices = (OURS, HIDE, SKIP)
+    hides = True      # 保留用户自己的底栏时，能不能在大纲开着时把它收起
 
     def __init__(self):
         self.path = self.where()
@@ -91,7 +96,8 @@ class Settings(Agent):
         return got
 
     def dump(self, d):
-        self.write(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
+        m = re.search(r'^([ \t]+)"', self.read(), re.M)      # 照原来的缩进写回
+        self.write(json.dumps(d, ensure_ascii=False, indent=m.group(1) if m else 2) + "\n")
 
     def theirs(self, d):
         """用户自己的命令；接在 quota.py、footer.py 后面的也算。"""
@@ -128,9 +134,9 @@ class Claude(Settings):
         return {"statusLine": old}
 
     def restore(self, undo):
-        d = self.load()
-        if undo.get("statusLine"):
-            d["statusLine"] = undo["statusLine"]
+        d, old = self.load(), undo.get("statusLine")
+        if old and self.theirs(d) in ("", self.theirs({"statusLine": old})):      # 用户后来另设了一条，就留着那条
+            d["statusLine"] = old
         dirs = self.others(d)
         if dirs:
             d["env"][self.DIRS] = ":".join(dirs)
@@ -149,7 +155,7 @@ class Antigravity(Settings):
 
     def apply(self, choice):
         d = self.load()
-        old, mine = d.get("statusLine"), self.theirs(d) if choice == HIDE else ""
+        old, mine = d.get("statusLine"), self.theirs(d) if choice == KEEP else ""
         if re.search(r"[|&;<>()`]", mine) and not mine.startswith("/bin/sh -c "):
             mine = "/bin/sh -c " + quote(mine)
         d["statusLine"] = dict(old if isinstance(old, dict) else {}, type="command", enabled=True,
@@ -159,6 +165,8 @@ class Antigravity(Settings):
 
     def restore(self, undo):
         d = self.load()
+        if "rex-agent-dash/footer.py" not in str((d.get("statusLine") or {}).get("command")):      # 用户后来自己换掉了
+            return
         if undo.get("statusLine"):
             d["statusLine"] = undo["statusLine"]
         else:
@@ -167,7 +175,7 @@ class Antigravity(Settings):
 
 
 class Codex(Agent):
-    key, name, program, least, choices = "codex", "Codex", "codex", (0, 179), (OURS, SKIP)
+    key, name, program, least, hides = "codex", "Codex", "codex", (0, 179), False
     LINE = 'status_line_provider = { server = "rex-agent-dash", tool = "statusline" }\n'
     TABLE = re.compile(r"\n?^\[mcp_servers\.rex-agent-dash\]\n(?:(?!\[).*\n?)*", re.M)
     PROVIDER = re.compile(r"^[ \t]*status_line_provider[ \t]*=.*\n?", re.M)
@@ -176,8 +184,9 @@ class Codex(Agent):
         return os.path.join(os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex"), "config.toml")
 
     def now(self):
-        m = self.PROVIDER.search(self.read())
-        return "" if not m or m.group(0) == self.LINE else m.group(0).strip()
+        """用户自己挑的内容，或另接的来源。"""
+        m = re.search(r"^[ \t]*status_line(?:_provider)?[ \t]*=.*", self.bare(), re.M)
+        return m.group(0).strip() if m else ""
 
     def bare(self):
         """去掉 rex-agent-dash 写进去的部分。"""
@@ -200,8 +209,8 @@ class Codex(Agent):
         before, text = self.read(), self.bare()
         m = self.PROVIDER.search(text)
         text = self.tui(self.PROVIDER.sub("", text), self.LINE)
-        text = text.rstrip("\n") + '\n\n[mcp_servers.rex-agent-dash]\ncommand = "python3"\nargs = ["-I", %s, "codex"]\nenv_vars = ["REX_BLOCK", "XDG_STATE_HOME", "CODEX_HOME"]\n' % json.dumps(
-            os.path.join(HERE, "footer.py"), ensure_ascii=False)
+        text = text.rstrip("\n") + '\n\n[mcp_servers.rex-agent-dash]\ncommand = %s\nargs = ["-I", %s, "codex"]\nenv_vars = ["REX_BLOCK", "XDG_STATE_HOME", "CODEX_HOME"]\n' % tuple(
+            json.dumps(w, ensure_ascii=False) for w in (python(), os.path.join(HERE, "footer.py")))
         self.write(text)
         self.check(before)
         return {"provider": m.group(0) if m else None}
@@ -215,7 +224,7 @@ class Codex(Agent):
 
 
 class Pi(Agent):
-    key, name, program, choices = "pi", "Pi", "pi", (OURS, SKIP)
+    key, name, program, hides = "pi", "Pi", "pi", False
 
     def where(self):
         return os.path.join(os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(HOME, ".pi", "agent"), "settings.json")
@@ -260,80 +269,72 @@ class Pi(Agent):
 
 
 AGENTS = {a.key: a for a in (Claude, Codex, Antigravity, Pi)}
-AFTER = {"claude": "新开的会话生效", "codex": "新开的会话生效", "antigravity": "新开的会话生效", "pi": "新开的会话生效，已开着的执行 /reload"}
 
 
 def record():
     return os.path.join(quota.folder(), "takeover.json")
 
 
-def take(agent, choice, done):
-    """undo 记的是最初的样子，重复接管时不覆盖。"""
+def settle(agent, want, done, again):
+    """把一家调成想要的样子。返回做了什么：taken、restored，或 None 表示不用动。
+
+    接管只做一次。之后用户自己又改了配置，就随他去；要再接管，手动运行一次本程序。
+    """
+    had = done.get(agent.key)
+    if had and had["choice"] != want:      # 换了选法，先回到最初的样子
+        agent.backup()
+        agent.restore(had.get("undo") or {})
+        del done[agent.key]
+        usage.save(record(), done)
+    if want == SKIP:
+        return "restored" if had else None
+    if had and had["choice"] == want and had.get("at") == HERE and not again:
+        return None
+    if want == KEEP and not agent.hides and agent.now() or agent.least and version(agent.program) < agent.least:
+        return None
     agent.backup()
-    undo = agent.apply(choice)
-    done[agent.key] = {"choice": choice, "undo": (done.get(agent.key) or {}).get("undo", undo)}
+    undo = agent.apply(want)      # 插件挪了位置会再接一次，最初的样子仍以头一回记的为准
+    done[agent.key] = {"choice": want, "undo": (done.get(agent.key) or {}).get("undo", undo), "at": HERE}
     usage.save(record(), done)
-    print("  已完成。%s。" % AFTER[agent.key])
+    return "taken"
 
 
-def ask(agent, theirs, was):
-    if theirs:
-        print("%s：已有自己的底栏\n    %s" % (agent.name, theirs if len(theirs) < 160 else theirs[:159] + "…"))
-        if agent.key == "pi":
-            print("    几个扩展都改底栏时，最后载入的说了算。要换成 rex-agent-dash 的，先停用它。")
-    else:
-        print("%s：%s" % (agent.name, "已经接管" if was else "没有自定义底栏"))
-    choices = [c for c in agent.choices if theirs or c != HIDE]
-    normal = was if was in choices else SKIP if theirs else OURS
-    print("    " + "   ".join("%d %s" % (i + 1, CHOICES[c]) for i, c in enumerate(choices)))
-    while True:
-        said = input("    选哪个？直接回车是 %d：" % (choices.index(normal) + 1)).strip()
-        if not said:
-            return normal
-        if said.isdigit() and 1 <= int(said) <= len(choices):
-            return choices[int(said) - 1]
+def wanted():
+    """setup 里 footer 写的是什么。"""
+    agents = (usage.load(os.path.join(quota.folder(), "settings.json")) or {}).get("agents") or {}
+    words = {True: OURS, KEEP: KEEP}
+    return {key: words.get((agents.get(key) or {}).get("footer"), SKIP) for key in AGENTS} if agents else {}
 
 
 def main(words):
-    done = usage.load(record()) or {}
-    if "--help" in words or "-h" in words:
-        return print(__doc__.strip())
-    if "--restore" in words:
-        names = [w for w in words if w != "--restore"] or list(done)
-        for key in names:
-            if key not in done:
-                print("%s：没有接管过" % key)
-                continue
+    auto, back = words[:1] == ["auto"], words[:1] == ["--restore"]
+    picked = {} if back else dict(w.split("=", 1) for w in words[auto:] if "=" in w)
+    names = words[1:] if back else []
+    if any("=" not in w for w in words[auto:] if not back) or not set(picked) | set(names) <= set(AGENTS) or not set(picked.values()) <= {OURS, KEEP, SKIP}:
+        sys.exit(__doc__.strip())
+    os.makedirs(quota.folder(), exist_ok=True)
+    out = {"taken": [], "restored": [], "failed": []}
+    with open(os.path.join(quota.folder(), "takeover.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)      # 两次载入挨得近时，一个一个来
+        done = usage.load(record()) or {}
+        for key, want in ({key: SKIP for key in names or AGENTS} if back else picked or wanted()).items():
             agent = AGENTS[key]()
-            agent.backup()
-            agent.restore(done.pop(key).get("undo") or {})
-            usage.save(record(), done)
-            print("%s：已还原" % agent.name)
-        return None if names else print("还没有接管过")
-    picked = dict(w.split("=", 1) for w in words if "=" in w)
-    wrong = [w for w in words if "=" not in w] + [k for k, c in picked.items() if k not in AGENTS or c not in AGENTS[k].choices]
-    if wrong:
-        sys.exit("看不懂 %s。用法：\n%s" % ("、".join(wrong), __doc__.strip()))
-    for key, kind in AGENTS.items():
-        agent = kind()
-        if picked and key not in picked or not agent.there():
-            continue
-        theirs, was = agent.now(), (done.get(key) or {}).get("choice")
-        if agent.least and version(agent.program) < agent.least:
-            print("%s：需要 %s 或更新的版本，先跳过" % (agent.name, ".".join(map(str, agent.least))))
-            continue
-        choice = picked.get(key) or ask(agent, theirs, was)
-        if picked:
-            print("%s：%s" % (agent.name, CHOICES[choice]))
-        if choice != SKIP:
-            take(agent, choice, done)
-    print("还原：python3 %s --restore" % quote(os.path.join(HERE, "takeover.py")))
+            try:
+                did = settle(agent, want, done, not auto) if agent.there() else None
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                out["failed"].append("%s：%s" % (agent.name, e))
+                continue
+            if did:
+                out[did].append(agent.name)
+    if auto:
+        return json.dump(out, sys.stdout, ensure_ascii=False)
+    for kind, text in (("taken", "已接管，新开的会话生效"), ("restored", "已还原"), ("failed", "没有完成")):
+        for name in out[kind]:
+            print("%s：%s" % (text, name))
+    if not any(out.values()):
+        print("没有要改的")
+    return bool(out["failed"])
 
 
 if __name__ == "__main__":
-    try:
-        main(sys.argv[1:])
-    except (KeyboardInterrupt, EOFError):
-        sys.exit("\n已停下，选过的已经生效。")
-    except (OSError, ValueError) as e:
-        sys.exit("没有完成：%s" % e)
+    sys.exit(main(sys.argv[1:]))

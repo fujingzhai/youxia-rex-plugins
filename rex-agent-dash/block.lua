@@ -29,6 +29,8 @@ local SHARE = 0.45       -- 用量最多占窗格高度的比例
 local SPARE = 300        -- 不显示、只管跳转的那种，这么多秒没人按就关掉
 local ALIVE = 20         -- 每隔几秒告诉底栏一次大纲还开着
 local LOW = 12           -- 窗格矮于这么多行就不写用量
+local TOLD = 180         -- 接管了底栏，这件事说几秒
+local news               -- 对所有大纲说的话
 
 local style = rex.tui.style
 local dim, warn = style{ dim = true }, style{ fg = "red" }
@@ -636,11 +638,12 @@ local function board(self, frame, set)
   local c, w, h = self.cache, frame.width, frame.height
   if not c.usage or not status.wanted(set.show) or h < LOW or w < 14 then return h end
   local W, H = w - 2, math.floor(h * SHARE)
-  local now = os.time()
-  local b = c.board
-  if not b or b.usage ~= c.usage or b.W ~= W or b.H ~= H or b.minute ~= math.floor(now / 60) or b.set ~= set then
+  local now, b = os.time(), c.board
+  local left = status.cache(c.usage, now)
+  local minute = math.floor(now / 60) .. (left and left[1] or "")      -- 时间都写到分钟，分钟一变就重画
+  if not b or b.usage ~= c.usage or b.W ~= W or b.H ~= H or b.minute ~= minute or b.set ~= set then
     local rows = panel.layout(status.items(c.usage, set, now), W, H, rex.text.width, set.gauge)
-    b = { usage = c.usage, W = W, H = H, minute = math.floor(now / 60), set = set, rows = rows }
+    b = { usage = c.usage, W = W, H = H, minute = minute, set = set, rows = rows }
     c.board = b
   end
   if #b.rows == 0 then return h end
@@ -690,8 +693,13 @@ function List:draw(frame)
   local HEAD, timed = head(set), set.time
   if HEAD > 0 then top_line(self, frame, w, set) end
   local note = c.note or c.failed
+  local foot = note and { warn(fold.fold(note, w - 2, 1, text.width)[1]) } or {}      -- 写在列表底下的话
+  if news and not note then
+    foot = fold.fold(news, math.max(4, w - 2), 6, text.width)
+    for i, l in ipairs(foot) do foot[i] = dim(l) end
+  end
   if n == 0 then
-    for i, l in ipairs(note and text.wrap(note, math.max(4, w - 4)) or {}) do
+    for i, l in ipairs((note or news) and text.wrap(note or news, math.max(4, w - 4)) or {}) do
       if HEAD + i <= h then frame:print(3, HEAD + i, dim(l)) end
     end
     return
@@ -711,7 +719,7 @@ function List:draw(frame)
     end
     c.spots, c.total = fold.stack(c.items, timed)
   end
-  local room = math.max(1, h - HEAD - (note and 2 or 0))
+  local room = math.max(1, h - HEAD - (#foot > 0 and #foot + 1 or 0))
   local focus = c.pick or math.min(c.busy or at and at.to or n, n)
   if focus ~= c.focus then c.focus, c.free = focus, nil end      -- 换了条目，列表就跟过去
   if c.anchor then
@@ -751,7 +759,7 @@ function List:draw(frame)
     for y = from, from + thumb - 1 do frame:print(w, HEAD + 1 + y, dim("▕")) end
     c.bar = { x = w, y = HEAD + 1, thumb = thumb, room = room }
   end
-  if note then frame:print(2, h, warn(fold.fold(note, w - 2, 1, text.width)[1])) end
+  for i, l in ipairs(foot) do frame:print(2, h - #foot + i, l) end
 end
 
 -- 插件改名后，用旧名字开着的大纲已经失效，留着只是一块空白。隔一会儿看两次都这样才收掉，常驻的会再开出来
@@ -782,5 +790,24 @@ local function sweep(before)
 end
 
 rex.after(1, function() sweep() end)
+
+-- 照设置接管各家的底栏，做过的不会再做。动了哪几家，在大纲底部说一声
+rex.after(2, function()
+  local words = { PYTHON, "-I", store.script("takeover.py") or "takeover.py", "auto" }
+  for _, who in ipairs(kinds.LIST) do
+    local footer = SET.agents and SET.agents[who] and SET.agents[who].footer
+    words[#words + 1] = who .. "=" .. (footer == true and "ours" or footer or "skip")
+  end
+  local r = rex.exec(words, { timeout = 120 })
+  local got = r and r.ok and rex.json.decode(r.stdout) or {}
+  local said = {}
+  for i, kind in ipairs{ "taken", "restored", "failed" } do
+    local list = got[kind] or {}
+    if #list > 0 then said[#said + 1] = ({ "已接管底栏：", "已还原底栏：", "底栏没有接管成功：" })[i] .. table.concat(list, "、") .. (i == 1 and "。新开的会话生效，不想要就把 footer 设为 false" or "") end
+  end
+  if #said == 0 then return end
+  news = table.concat(said, "；")
+  rex.after(TOLD, function() news = nil end)
+end)
 rex.after(3, function() tell(true) end)      -- 重新载入后，上次没收尾的不算数
 if always then always.start() end

@@ -134,19 +134,6 @@ function M.setup(options)
       if err then error(err, 0) end
     end,
   }
-  rex.action{
-    name = "agent_dash_takeover",
-    title = "接管 agent 底栏",
-    description = "大纲没开着时，把用量写在 agent 自己的底栏里。逐家询问，可以还原。",
-    category = "Agents",
-    run = function(ctx)
-      local words = (options.python or "python3") .. " '" .. (store.script("takeover.py") or "takeover.py") .. "'\r"
-      local w, err = rex.session.new_window{
-        focus = true, layout = rex.layout.block{ flavor = "com.superlogical.terminal.shell", options = { initial_input = words } } }
-      if err then error(err, 0) end
-      rex.client.queue("session.select", { session_id = ctx.session_id, window_id = w.window_id })
-    end,
-  }
   if options.key ~= false then rex.bind(options.key or "alt+cmd+o", "agent_dash") end
   for name, title in pairs{ prev = "上一条提问", next = "下一条提问" } do
     local key = options[name]

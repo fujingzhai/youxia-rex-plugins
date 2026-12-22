@@ -24,7 +24,8 @@ SID = "11111111-2222-3333-4444-555555555555"
 MODELS = ["Opus 5.6", "GPT-6.3-Astra", "Gemini Helium", "Kimi-K3.2-Flash", "GLM-6.1", "seed-3-pro", "hy4-turbo", "某个模型", "x"]
 SETTINGS = [{}, {"quota": "used", "context": "used", "effort": "text"},
             {"labels": {"context": "CTX", "five_hour": "H", "week": "W", "cost": "API", "input": "IN"}, "names": {"Opus 5.6": "欧帕斯", "qoder-cn": "Qoder"}},
-            {"show": {"cache_read": False, "speed": False, "provider": False, "week": False}}, {"show": ["cache_read", "cost", "balance"]}]
+            {"show": {"cache_read": False, "speed": False, "provider": False, "week": False}}, {"show": ["cache_read", "cost", "balance"]},
+            {"show": ["cache_left", "cache_miss", "output"]}, {"show": {"input": False, "cache_hit": False, "compact": False}, "labels": {"cache_left": "余", "cache_read": "R"}}]
 
 
 def lua(v):
@@ -40,6 +41,7 @@ def usage(r):
     return {"model": r.choice(MODELS + [None]), "provider": r.choice([None, "qoder-cn"]), "effort": r.choice(["low", "medium", "high", "xhigh", "max", "ultra", "off"]),
             "level": r.choice([None, [r.randint(0, level), level]]), "input": r.choice([0, r.randint(1, 10 ** r.randint(1, 9))]),
             "output": r.randint(0, 10 ** r.randint(1, 9)), "cache_read": r.choice([0, r.randint(1, 10 ** r.randint(1, 9))]),
+            "cache_until": r.choice([None, NOW - 5, NOW, NOW + 30, NOW + r.randint(60, 3600)]), "cache_gone": r.random() < 0.7, "misses": r.choice([0, 1, 12]), "folded": r.choice([0, 3]),
             "speed": r.choice([None, round(r.random() * 200, 1)]), "used": r.choice([None, r.randint(0, 500000)]), "size": r.choice([0, 400000, 1048576]),
             "cost": r.choice([None, [["USD", 0]], [["USD", round(r.random() * 10 ** r.randint(0, 4), 4)]], [["USD", 3.5], ["CNY", round(r.random() * 200, 4)]]]),
             "balance": r.choice([None, "$5.20", 2523, 12.5, 123456]),
@@ -230,6 +232,8 @@ class Entries(Home):
 
     def test_codex(self):
         self.write(".codex/config.toml", 'model = "gpt-6.3-astra"\n')
+        self.settings["agents"]["codex"]["show"].update(five_hour=False, week=False)      # 不去查额度，免得真起一个 codex
+        self.write(".local/state/rex-agent-dash/settings.json", self.settings)
         p = self.spawn("codex", env=dict(self.env, REX_BLOCK="b"), stdin=subprocess.PIPE)
 
         def ask(method, **params):
@@ -254,52 +258,109 @@ class Entries(Home):
 
 
 class Takeover(Home):
-    def run_(self, *words, said=""):
+    LINE = {"type": "command", "command": "~/bin/line.sh | cut -c1-80", "padding": 0}
+
+    def run_(self, *words, old=False):
         with tempfile.TemporaryDirectory() as empty:      # 不碰本机装的 agent
-            for name, version in (("claude", "2.1.355"), ("codex", "codex-cli 0.179.0")):
+            for name, version in (("claude", "2.1.300" if old else "2.1.355"), ("codex", "codex-cli 0.179.0")):
                 with open(os.path.join(empty, name), "w") as f:
                     f.write("#!/bin/sh\necho %s\n" % version)
                 os.chmod(os.path.join(empty, name), 0o755)
             return subprocess.run([sys.executable, "-I", os.path.join(ROOT, "takeover.py"), *words], env=dict(self.env, PATH=empty + ":/usr/bin:/bin"),
-                                  input=said, capture_output=True, text=True)
+                                  capture_output=True, text=True)
 
-    def test_round_trip(self):
-        """接管再还原，配置回到原样；用户自己的底栏接在后面或整个换掉。"""
-        line = {"type": "command", "command": "~/bin/line.sh | cut -c1-80", "padding": 0}
-        claude, agy = {"model": "opus", "env": {"A": "1"}, "statusLine": line}, {"statusLine": line, "x": 1}
-        toml = 'model = "x"\n\n[tui]\nstatus_line_provider = { server = "mine", tool = "t" }\ntheme = "y"\n\n[features]\na = true\n'
-        self.write(".claude/settings.json", claude)
-        self.write(".gemini/antigravity-cli/settings.json", agy)
-        self.write(".codex/config.toml", toml)
+    def auto(self, claude="ours", codex="ours", antigravity="ours", pi="ours", **more):
+        r = self.run_("auto", "claude=" + claude, "codex=" + codex, "antigravity=" + antigravity, "pi=" + pi, **more)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def files(self):
+        got = {}
+        for name in (".claude/settings.json", ".gemini/antigravity-cli/settings.json", ".codex/config.toml"):
+            text = self.read(name)
+            got[name] = json.loads(text) if name.endswith("json") else text
+        link = os.path.join(self.home, ".pi/agent/extensions/rex-agent-dash")
+        return dict(got, pi=os.path.lexists(link) and os.path.realpath(link))
+
+    def installed(self):
+        self.write(".claude/settings.json", {"model": "opus", "env": {"A": "1"}, "statusLine": self.LINE})
+        self.write(".gemini/antigravity-cli/settings.json", {"statusLine": self.LINE, "x": 1})
+        self.write(".codex/config.toml", 'model = "x"\n\n[tui]\nstatus_line_provider = { server = "mine", tool = "t" }\ntheme = "y"\n\n[features]\na = true\n')
         self.write(".pi/agent/settings.json", {})
-        for _ in range(2):      # 重复接管不丢最初的样子
-            r = self.run_("claude=ours", "codex=ours", "antigravity=hide", "pi=ours")
-            self.assertEqual(r.returncode, 0, r.stderr)
-        got = json.loads(self.read(".claude/settings.json"))
-        self.assertNotIn("statusLine", got)
-        self.assertEqual(got["env"], {"A": "1", "CLAUDE_CODE_PLUGIN_DIRS": os.path.join(ROOT, "claude")})
-        self.assertTrue(json.loads(self.read(".gemini/antigravity-cli/settings.json"))["statusLine"]["command"].endswith("footer.py antigravity /bin/sh -c '~/bin/line.sh | cut -c1-80'"))
-        new = self.read(".codex/config.toml")
-        self.assertEqual((new.count("status_line_provider"), new.count("[mcp_servers.rex-agent-dash]"), new.count("[tui]")), (1, 1, 1))
-        self.assertTrue(os.path.exists(os.path.join(self.home, ".pi/agent/extensions/rex-agent-dash/index.ts")))
-        r = self.run_("--restore")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(self.read(".claude/settings.json")), claude)
-        self.assertEqual(json.loads(self.read(".gemini/antigravity-cli/settings.json")), agy)
-        self.assertEqual(self.read(".codex/config.toml"), toml)
-        self.assertFalse(os.path.lexists(os.path.join(self.home, ".pi/agent/extensions/rex-agent-dash")))
-
-    def test_ask(self):
-        """没有自己底栏的默认接管，已有的默认不动。"""
-        self.write(".claude/settings.json", {})
-        self.write(".gemini/antigravity-cli/settings.json", {"statusLine": {"type": "command", "command": "mine"}})
         self.write(".pi/agent/extensions/other.ts", "ctx.ui.setFooter((tui) => x)")
-        r = self.run_(said="\n\n\n")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("other.ts", r.stdout)
-        self.assertIn("CLAUDE_CODE_PLUGIN_DIRS", self.read(".claude/settings.json"))
-        self.assertEqual(json.loads(self.read(".gemini/antigravity-cli/settings.json"))["statusLine"]["command"], "mine")
-        self.assertFalse(os.path.lexists(os.path.join(self.home, ".pi/agent/extensions/rex-agent-dash")))
+        return self.files()
+
+    def test_ours(self):
+        """默认全部换掉，有自己底栏的也换；只做一次，关掉设置就回到原样。"""
+        first = self.installed()
+        self.assertEqual(self.auto(), {"taken": ["Claude Code", "Codex", "Antigravity", "Pi"], "restored": [], "failed": []})
+        got = self.files()
+        self.assertEqual(got[".claude/settings.json"], {"model": "opus", "env": {"A": "1", "CLAUDE_CODE_PLUGIN_DIRS": os.path.join(ROOT, "claude")}})
+        self.assertTrue(got[".gemini/antigravity-cli/settings.json"]["statusLine"]["command"].endswith("footer.py antigravity"))
+        new = got[".codex/config.toml"]
+        self.assertEqual((new.count("status_line_provider"), new.count("[mcp_servers.rex-agent-dash]"), new.count("[tui]")), (1, 1, 1))
+        self.assertEqual(got["pi"], os.path.realpath(os.path.join(ROOT, "pi")))
+        self.assertEqual(self.auto(), {"taken": [], "restored": [], "failed": []})
+        self.assertEqual(self.files(), got)
+        self.run_("claude=ours", "codex=ours")      # 手动再来一遍，也不丢最初的样子
+        self.assertEqual(self.auto("skip", "skip", "skip", "skip")["restored"], ["Claude Code", "Codex", "Antigravity", "Pi"])
+        self.assertEqual(self.files(), first)
+        self.assertEqual(self.auto("skip", "skip", "skip", "skip")["restored"], [])
+
+    def test_keep(self):
+        """保留自己的：能收起的两家接在后面，另两家不动；没有自己底栏的照样接管。"""
+        first = self.installed()
+        self.assertEqual(self.auto(*["keep"] * 4)["taken"], ["Claude Code", "Antigravity"])
+        got = self.files()
+        self.assertEqual(got[".claude/settings.json"]["statusLine"], self.LINE)
+        self.assertIn("CLAUDE_CODE_PLUGIN_DIRS", got[".claude/settings.json"]["env"])
+        self.assertTrue(got[".gemini/antigravity-cli/settings.json"]["statusLine"]["command"].endswith("footer.py antigravity /bin/sh -c '~/bin/line.sh | cut -c1-80'"))
+        self.assertEqual((got[".codex/config.toml"], got["pi"]), (first[".codex/config.toml"], False))
+        self.assertEqual(self.auto("ours", "keep", "ours", "keep")["taken"], ["Claude Code", "Antigravity"])      # 换个选法
+        self.assertNotIn("statusLine", self.files()[".claude/settings.json"])
+        self.run_("--restore")
+        self.assertEqual(self.files(), first)
+        os.unlink(os.path.join(self.home, ".pi/agent/extensions/other.ts"))
+        self.write(".codex/config.toml", 'model = "x"\n')
+        self.assertEqual(self.auto("skip", "keep", "skip", "keep")["taken"], ["Codex", "Pi"])
+
+    def test_leave_alone(self):
+        """接管之后用户自己改了配置，不再抢，还原时也不盖掉。"""
+        self.installed()
+        self.auto()
+        mine = {"type": "command", "command": "new.sh"}
+        self.write(".claude/settings.json", {"statusLine": mine})
+        self.write(".gemini/antigravity-cli/settings.json", {"statusLine": mine})
+        self.assertEqual(self.auto()["taken"], [])
+        self.auto("skip", "skip", "skip", "skip")
+        got = self.files()
+        self.assertEqual([got[".claude/settings.json"], got[".gemini/antigravity-cli/settings.json"]], [{"statusLine": mine}] * 2)
+
+    def test_moved(self):
+        """插件换了位置会重新接上，最初的样子还记得。"""
+        first = self.installed()
+        self.auto()
+        path = ".local/state/rex-agent-dash/takeover.json"
+        done = json.loads(self.read(path))
+        for d in done.values():
+            d["at"] = "/old"
+        self.write(path, done)
+        self.assertEqual(len(self.auto()["taken"]), 4)
+        self.run_("--restore")
+        self.assertEqual(self.files(), first)
+
+    def test_settings(self):
+        """不带参数时照 setup 里写的来；没装的不管。"""
+        self.settings["agents"]["claude"]["footer"] = "keep"
+        self.settings["agents"]["pi"] = False
+        self.write(".local/state/rex-agent-dash/settings.json", dict(self.settings, python="/usr/bin/python3"))
+        self.write(".claude/settings.json", {})
+        self.write(".codex/config.toml", "")
+        self.write(".pi/agent/settings.json", {})
+        r = self.run_()
+        self.assertEqual(r.stdout.count("已接管"), 2, r.stdout + r.stderr)
+        self.assertIn('command = "/usr/bin/python3"', self.read(".codex/config.toml"))
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".gemini")))
 
     def test_wrapped(self):
         """接在 quota.py 后面的是用户自己的；单独的 quota.py 不算。"""
@@ -308,12 +369,17 @@ class Takeover(Home):
             self.assertEqual(T.Claude.theirs(T.Claude, d), want)
 
     def test_refuse(self):
+        """读不懂的配置、太旧的版本都不碰，一家不成不耽误别家。"""
         self.write(".claude/settings.json", "{坏的")
-        r = self.run_("claude=ours")
-        self.assertNotEqual(r.returncode, 0)
+        self.write(".codex/config.toml", "")
+        got = self.auto()
+        self.assertEqual((got["taken"], len(got["failed"])), (["Codex"], 1))
         self.assertEqual(self.read(".claude/settings.json"), "{坏的")
-        self.assertNotEqual(self.run_("claude=maybe").returncode, 0)
-        self.assertNotEqual(self.run_("codex=hide").returncode, 0)
+        self.write(".claude/settings.json", {})
+        self.assertEqual(self.auto(old=True)["taken"], [])
+        self.assertEqual(json.loads(self.read(".claude/settings.json")), {})
+        for words in (["claude=maybe"], ["nobody=ours"], ["--restore", "nobody"], ["auto", "x"]):
+            self.assertNotEqual(self.run_(*words).returncode, 0)
 
 
 if __name__ == "__main__":

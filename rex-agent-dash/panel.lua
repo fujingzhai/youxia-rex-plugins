@@ -1,13 +1,14 @@
 -- 用量的排版：给定宽高，返回一行行的 { {x, 文字, 颜色名}, … }，x 从 0 数。measure(s) 给显示宽度，便于脱离 Rex 测试。
 -- d = { model = {名称, 渐变色名, 供应商}, effort = { at = 第几档, of = 共几档, text, color }, nums = {数据…},
 --       cost = {一种货币一段…}, cost_label, balance = {label, value}, gauges = {余量…} }
---   数据 = { label, value = {文字, 颜色名}, more = 跟在后面的括注, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
---   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列, more = 小字后面的括注 }
+--   数据 = { label, value = {文字, 颜色名}, more = 紧跟在后面的几段文字, room = 它们至少按几列算, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
+--   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列, more = 小字后面的括注或次数 }
 -- 从上到下：分隔线，模型与档位，一行数据，几个圆环，余额，金额
 local M = {}
 
 local atan2 = math.atan2 or math.atan
 local floor, max, min = math.floor, math.max, math.min
+local unpack = table.unpack or unpack
 local width
 
 local function span(list) local n = 0 for _, s in ipairs(list) do n = n + width(s[1]) end return n end
@@ -114,12 +115,13 @@ end
 -- 一项数据：标签是一个符号就紧贴数值，是字母就隔一格
 local function word(it, brief)
   local v = { brief and it.short or it.value[1], it.value[2] }
-  return { { it.label .. (width(it.label) > 1 and " " or ""), "dim" }, v, it.more }
+  local text = { { it.label .. (width(it.label) > 1 and " " or ""), "dim" }, v }
+  for _, s in ipairs(it.more or {}) do text[#text + 1] = s end
+  return text
 end
-local MORE = 6      -- 括注最宽 (999M)
 local function size(it, brief)      -- 按数值最长时算，免得数字一变就换样子
   local text = word(it, brief)
-  return max(span(text), width(text[1][1]) + (brief and it.tight or it.least) + (it.more and MORE or 0))
+  return max(span(text), width(text[1][1]) + (brief and it.tight or it.least) + (it.room or 0))
 end
 local function total(list, brief)
   local n = max(0, #list - 1)
@@ -152,10 +154,10 @@ local function numbers(list, W)
   for i, it in ipairs(list) do
     local n = width(it.value[1])
     rows[i] = {}
-    local tail = it.more and n + width(it.more[1]) <= W and it.more or nil
-    n = n + (tail and width(tail[1]) or 0)
+    local tail = it.more and n + span(it.more) <= W and it.more or {}
+    n = n + span(tail)
     if width(it.label) + 1 + n <= W then put(rows[i], 0, { { it.label, "dim" } }) end
-    put(rows[i], max(0, W - n), { it.value, tail })
+    put(rows[i], max(0, W - n), { it.value, unpack(tail) })
   end
   return rows
 end
@@ -286,7 +288,7 @@ local function line(d, W)
   for i, g in ipairs(d.gauges) do
     local s, color = number(g)
     local bare = g.name == ""
-    local note = bare and small(g) or g.more or ""
+    local note = bare and small(g) or (g.more or ""):gsub("^ ", "")
     texts[i] = { { g.name .. (bare and "" or " "), "dim" }, { s, color }, { (note ~= "" and " " or "") .. note, "dim" } }
     all = all + width(texts[i][1][1]) + 3 + (bare and room(g) or width(g.more or ""))
   end

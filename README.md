@@ -8,7 +8,7 @@
 
 | 插件 | 当前版本 | 作用 |
 |---|---|---|
-| [rex-agent-dash](rex-agent-dash) | 0.12.0 | agent 对话的仪表盘：在右侧列出这场对话的每条提问，点一条就滚回原处；同时显示模型、用量、金额和订阅额度，也可以写在 agent 的底栏里。支持 Claude Code、Codex、Antigravity 和 Pi |
+| [rex-agent-dash](rex-agent-dash) | 0.12.0 | agent 对话的仪表盘：在右侧列出这场对话的每条提问，点一条就滚回原处；同时显示模型、用量、金额和订阅额度；窄栏没开着时写在 agent 的底栏里。支持 Claude Code、Codex、Antigravity 和 Pi |
 
 用法、设置与限制见各插件目录。
 
@@ -48,7 +48,7 @@ git -C ~/.config/rex/youxia-rex-plugins checkout rex-agent-dash@0.12.0
 
 ## 卸载
 
-从 `init.lua` 里删掉对应的那一行，执行 `rex config reload`。全都不用了，再删除克隆的目录。
+从 `init.lua` 里删掉对应的那一行，执行 `rex config reload`。rex-agent-dash 接管过 agent 的底栏，还要[运行一条命令还原](rex-agent-dash/README.md#还原与卸载)。全都不用了，再删除克隆的目录。
 
 ## 反馈与维护
 
@@ -67,7 +67,7 @@ A collection of plugins for the [Rex](https://www.superlogical.com/rex) terminal
 
 | Plugin | Version | What it does |
 |---|---|---|
-| [rex-agent-dash](rex-agent-dash#english) | 0.12.0 | A dashboard for agent conversations: lists every prompt in a narrow pane on the right; click one to scroll back to it. Also shows the model, usage, cost and subscription limits, optionally in the agent's own status line. Works with Claude Code, Codex, Antigravity and Pi |
+| [rex-agent-dash](rex-agent-dash#english) | 0.12.0 | A dashboard for agent conversations: lists every prompt in a narrow pane on the right; click one to scroll back to it. Also shows the model, usage, cost and subscription limits, which go into the agent's own status line while the pane is not open. Works with Claude Code, Codex, Antigravity and Pi |
 
 See each plugin's directory for usage, settings and limitations.
 
@@ -107,7 +107,7 @@ To follow updates again, run `git -C ~/.config/rex/youxia-rex-plugins checkout m
 
 ### Uninstall
 
-Delete the plugin's line from `init.lua` and run `rex config reload`. Once you no longer use any of the plugins, delete the cloned directory too.
+Delete the plugin's line from `init.lua` and run `rex config reload`. rex-agent-dash has taken over the agents' status lines, so [run one more command to restore them](rex-agent-dash/README.md#restoring-and-uninstalling). Once you no longer use any of the plugins, delete the cloned directory too.
 
 ### Feedback
 

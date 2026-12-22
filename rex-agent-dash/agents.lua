@@ -112,8 +112,8 @@ end
 
 -- 每一项：默认值、怎么读
 local OPTIONS = {
-  always_open = { true, flag }, footer = { true, flag },
-  width = { 0.2, function(v, _, where)
+  always_open = { true, flag }, footer = { true, one_of(true, false, "keep") },
+  width = { 0.25, function(v, _, where)
     if type(v) ~= "number" or v < 0.05 or v > 0.6 then fail(where, "要写占标签宽度的比例，0.05 到 0.6") end
     return v
   end },
@@ -171,8 +171,11 @@ function M.resolve(options)
   if options.single_click ~= nil then flag(options.single_click, nil, "single_click") end
   if options.prices ~= nil and type(options.prices) ~= "table" then fail("prices", "要写成表") end
   for model, p in pairs(options.prices or {}) do
-    if type(model) ~= "string" or type(p) ~= "table" or type(p.input) ~= "number" or type(p.output) ~= "number" then
-      fail("prices 里 " .. tostring(model), "的单价要写成 { input = 数, output = 数, … }")
+    local ok = type(model) == "string" and type(p) == "table"
+    if ok and p.input == nil and p.output == nil then ok = type(p.cache_minutes) == "number"      -- 只写缓存能留多久
+    else ok = ok and type(p.input) == "number" and type(p.output) == "number" end
+    if not ok then
+      fail("prices 里 " .. tostring(model), "的单价要写成 { input = 数, output = 数, … }，或只写 { cache_minutes = 数 }")
     end
   end
   local default = {}

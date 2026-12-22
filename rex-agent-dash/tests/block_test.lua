@@ -61,7 +61,10 @@ local function world(seed)
     if W.off > 0 then s[VIEW + 1] = "Jump to bottom (click) ↓" end
     return table.concat(s, "\n")
   end
-  local function nap(s) if coroutine.running() then coroutine.yield(s) else W.now = W.now + s end end
+  local function nap(s)
+    local co, main = coroutine.running()      -- 新版 Lua 在主程序里也给值
+    if co and not main then coroutine.yield(s) else W.now = W.now + s end
+  end
   local function spawn(at, f) W.tasks[#W.tasks + 1] = { at = at, co = coroutine.create(f) } end
   local style = function(s) return s end
   local types
@@ -178,6 +181,7 @@ local function world(seed)
     W.state = state
     W.fire("terminal.program_status_changed", { record = { state = state } })
   end
+  W.draw = draw
   return W, self, types, run, pass, prompts, R
 end
 
@@ -341,6 +345,37 @@ do
   while tasks[i] and i < 20 do tasks[i](); i = i + 1 end
   check("只收失效的", table.concat(shut, " ") == "dead", table.concat(shut, " "))
   check("不问别的窗格", not asked.shell)
+end
+
+-- 载入后照设置接管底栏，动了哪几家写在大纲底部，过一阵撤掉
+for seed = 1, 12 do
+  local W, self, _, run, pass = world(seed)
+  local tasks, words = {}, nil
+  local exec = rex.exec
+  rex.call = function() end
+  rex.after = function(s, f) tasks[#tasks + 1] = { s, f } end
+  rex.exec = function(argv, opts)
+    if argv[4] ~= "auto" then return exec(argv, opts) end
+    words = table.concat(argv, " ", 5)
+    return { ok = true, stdout = { taken = { "Claude Code", "Pi" }, restored = {}, failed = { "Codex：读不了" } } }
+  end
+  rex.settings.agents = agents.resolve{ footer = "keep", agents = { claude = { footer = true }, codex = false, pi = { footer = false } } }
+  local kind = rex.block_type
+  rex.block_type = function(...) local made = kind(...); setmetatable(self, { __index = made }); return made end
+  dofile(root .. "/block.lua")
+  run("create", function() self:create() end)
+  local n = #tasks
+  for i = 1, n do tasks[i][2]() end
+  check("照设置接管", words == "claude=ours codex=skip antigravity=keep pi=skip", words)
+  for _, size in ipairs{ { 28, 40 }, { 37, 24 }, { 60, 14 }, { 20, 9 } } do
+    W.W, W.H = size[1], size[2]
+    local drawn = table.concat(W.draw("提示"), ""):gsub("%s", "")
+    check("说接管了哪几家", drawn:find("已接管底栏：ClaudeCode", 1, true) or drawn:find("读取会话记录失败", 1, true) or size[2] < 10, drawn)      -- 出了错先说错在哪
+    pass(1)
+  end
+  check("过一阵撤掉", tasks[n + 1] and tasks[n + 1][1] == 180)
+  tasks[n + 1][2]()
+  check("撤掉了", not table.concat(W.draw("提示"), ""):find("接管", 1, true))
 end
 
 print(count .. " 项，失败 " .. fails)

@@ -27,8 +27,9 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
-VERSION = 3
+VERSION = 4
 SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
+MISS_MIN = 2000      # 能从缓存拿到的不到这么多 token，重读了也不计较
 WEEK = 7 * 86400
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]      # 查不到某个模型有几档思考时按这个
 ASK = 300             # Codex 的额度旧了这么多秒就再查一次
@@ -71,11 +72,13 @@ class Prices:
         book = load(os.path.join(HERE, "prices.json")) or {}
         self.zone = timezone(timedelta(hours=book.get("timeZone", 8)))
         self.holidays = [d.split("..") for d in book.get("holidays", [])]
-        names = {"cache_read": "cacheRead", "cache_write": "cacheWrite", "cache_write_1h": "cacheWrite1h"}
-        self.models = [([k.lower()], [{names.get(n, n): x for n, x in v.items()}]) for k, v in (own or {}).items()]
+        names = {"cache_read": "cacheRead", "cache_write": "cacheWrite", "cache_write_1h": "cacheWrite1h", "cache_minutes": "cacheMinutes"}
+        mine = [([k.lower()], [{names.get(n, n): x for n, x in v.items()}]) for k, v in (own or {}).items()]
+        self.models = [m for m in mine if "input" in m[1][0]]      # 可以只写缓存能留多久，不改单价
         self.own = [rules for _, rules in self.models]
         self.models += [([k], [r]) for k, r in self.official().items()]
         self.models += [(m["ids"], m["rules"]) for m in book.get("models", [])]
+        self.lives = mine + self.models
         self.found = {}
 
     @staticmethod
@@ -106,6 +109,16 @@ class Prices:
             self.found[model] = next((rules for want in dict.fromkeys((name, short)) for ids, rules in self.models
                                       if any(fnmatch.fnmatchcase(want, i) for i in ids)), None)
         return self.found[model]
+
+    def life(self, model):
+        """这个模型的缓存官方说能留多久：(秒数, 到点是不是一定没了)。没有写明时长的给 None。"""
+        name = re.sub(r"\[.*\]$", "", model.lower()).split("/")[-1]
+        for ids, rules in self.lives:
+            if any(fnmatch.fnmatchcase(name, i) for i in ids):
+                for r in rules:
+                    if number(r.get("cacheMinutes")):
+                        return r["cacheMinutes"] * 60, not r.get("cacheMayStay")
+        return None
 
     def custom(self, model):
         """这个模型的单价是不是用户自定的。"""
@@ -149,7 +162,8 @@ class Tally:
     def __init__(self, sid, state, prices):
         self.prices = prices
         if not state or state.get("v") != VERSION or state.get("sid") != sid:
-            state = {"v": VERSION, "sid": sid, "files": {}, "sum": [0, 0, 0], "speed": {}, "cost": {}, "missing": False, "models": []}
+            state = {"v": VERSION, "sid": sid, "files": {}, "sum": [0, 0, 0], "speed": {}, "cost": {}, "missing": False, "models": [],
+                     "before": None, "hot": [], "misses": 0, "folded": 0, "until": None, "sure": True}
         self.s = state
 
     def lines(self, path, needles):
@@ -188,6 +202,34 @@ class Tally:
             self.s["cost"][got[0]] = self.s["cost"].get(got[0], 0) + got[1]
         else:
             self.s["missing"] = True
+
+    def turn(self, model, at, prompt, read, life=None):
+        """主对话的一次请求：缓存能留到什么时候；是不是把整段对话又重新读了一遍。
+
+        缓存过期、换模型、改设置都会重读，能从缓存拿到的不足一半就算一次。提示明显变短的是压缩过或退回了前面，不算；
+        从没命中过的模型不带缓存，也不算。
+        """
+        s = self.s
+        if not prompt:
+            return
+        before = s["before"]
+        if before and prompt > before[1] * 0.8 and (model in s["hot"] or before[0] in s["hot"]):
+            could = min(before[1], prompt)
+            s["misses"] += could >= MISS_MIN and read < could / 2
+        if read and model not in s["hot"]:
+            s["hot"].append(model)
+        s["before"] = [model, prompt]
+        s["until"], s["sure"] = [at + life[0], life[1]] if life and at else [None, True]
+
+    def fold(self):
+        """压缩了一次对话。新的内容还没进过缓存，要等下一次请求。"""
+        self.s["folded"] += 1
+        self.s["before"] = self.s["until"] = None
+
+    def switch(self, model):
+        """换了模型还没提问：原来的缓存用不上了。"""
+        if self.s["before"] and self.s["before"][0] != model:
+            self.s["until"] = None
 
     def pace(self, model, out, seconds):
         if out >= SPEED_MIN and seconds > 0:
@@ -384,13 +426,20 @@ def claude(sid, tally, now):
         subs = glob.glob(os.path.join(glob.escape(path[:-6]), "**", "*.jsonl"), recursive=True)
         watch = [path]
         for one in [path] + sorted(subs):
-            for d, mine in tally.lines(one, (b'"usage"', b'"user"')):
+            for d, mine in tally.lines(one, (b'"usage"', b'"user"', b'"compact_boundary"')):
                 if d.get("cwd") and one == path:      # 开场时所在的目录；之后 cd 到哪里不算
                     s.setdefault("cwd", d["cwd"])
                 side = one != path or bool(d.get("isSidechain"))
                 if d.get("type") == "user":      # 提问或工具结果写进来，就是下一次请求发出
                     if not side:
                         mine["asked"] = stamp(d.get("timestamp"))
+                    continue
+                if d.get("subtype") == "compact_boundary" and not side:
+                    code = zlib.crc32((d.get("uuid") or "").encode())
+                    if code not in mine.setdefault("ids", []):
+                        close(tally, mine)
+                        mine["ids"].append(code)
+                        tally.fold()
                     continue
                 m = d.get("message") or {}
                 u = m.get("usage")
@@ -451,6 +500,10 @@ def close(tally, mine):
     if last:
         model, at, fresh, write, hour, read, out, fast = last["row"]
         tally.add(model, at, fresh, write, hour, read, out, fast, tokens=not last["side"])
+        if not last["side"]:
+            if hour or write:      # 写缓存时才说得出留多久，之后只读不写的照旧
+                tally.s["life"] = 3600 if hour else 300
+            tally.turn(model, at, fresh + write + hour + read, read, (tally.s["life"], True) if read + write + hour and tally.s.get("life") else None)
         if not last["side"] and last["start"] and last["end"]:
             tally.pace(model, out, last["end"] - last["start"])
 
@@ -556,7 +609,7 @@ def codex(sid, tally, now):
         for one in [path] + codex_children(base, sid):
             side = one != path
             for d, mine in tally.lines(one, (b'"session_meta"', b'"turn_context"', b'"token_usage_record"', b'"token_count"',
-                                            b'"task_started"', b'"thread_settings_applied"', b'"item_completed"')):
+                                            b'"task_started"', b'"thread_settings_applied"', b'"item_completed"', b'"compacted"')):
                 codex_line(tally, d, mine, side)
     # 额度是账号的，各场对话共用，取最近一次报上来的
     newest = s.get("limits")
@@ -602,6 +655,10 @@ def codex_line(tally, d, mine, side):
         mine["model"] = p.get("model") or mine.get("model")
         if not side:
             s.update(model=mine["model"], effort=p.get("effort"), guess=False)
+            tally.switch(mine["model"])
+    elif kind == "compacted":
+        if not side:
+            tally.fold()
     elif kind == "token_usage_record":
         mine["records"] = True
         code = zlib.crc32((p.get("response_id") or "").encode())
@@ -616,6 +673,7 @@ def codex_line(tally, d, mine, side):
         elif what == "thread_settings_applied" and not side:
             t = p.get("thread_settings") or {}
             s.update(model=t.get("model") or s.get("model"), effort=t.get("reasoning_effort") or s.get("effort"), guess=not t.get("model") and s.get("guess", False))
+            tally.switch(s["model"])
         elif what == "item_completed":
             item = (p.get("item") or {}).get("type")
             if item in ("AgentMessage", "Reasoning"):
@@ -639,6 +697,8 @@ def codex_usage(tally, d, mine, side, model, u):
     read, write = number(u.get("cached_input_tokens")), number(u.get("cache_write_input_tokens"))
     out, end = number(u.get("output_tokens")), stamp(d.get("timestamp"))
     tally.add(model, end, max(0, number(u.get("input_tokens")) - read - write), write, 0, read, out, tokens=not side)
+    if not side:
+        tally.turn(model, end, number(u.get("input_tokens")), read, tally.prices.life(model or ""))
     first, before = mine.get("first"), mine.get("done")
     if not side and first and before and end:
         # 从请求前最后一条提问或工具结果算起，含等首字的时间
@@ -746,6 +806,7 @@ def antigravity(sid, tally, now):
             fresh, read, out = number(u.get(2)), number(u.get(5)), number(u.get(3))
             tally.add(model, when, fresh, 0, 0, read, out)
             tally.pace(model, out, took)
+            tally.turn(model, when, fresh + read, read)
             s["model"], s["label"] = model, label or s.get("label")
             s.setdefault("codes", {})[str(m.get(3))] = model
             if fresh or read:
@@ -759,6 +820,7 @@ def antigravity(sid, tally, now):
             if not (u.get(2) or u.get(5)) or code in s.setdefault("folds", []):      # 还没压缩完，或算过了
                 continue
             s["folds"].append(code)
+            s["folded"] += 1      # 重读与否靠提示变没变短来判断，不用管先后
             tally.add(s.get("codes", {}).get(str(u.get(1))) or s.get("model"), when, number(u.get(2)), 0, 0, number(u.get(5)), number(u.get(3)))
     label = s.get("label") or (load(os.path.join(base, "settings.json")) or {}).get("model") or ""
     m = re.match(r"(.*?)\s*\((low|medium|high|xhigh|max|thinking)\)$", label, re.I)
@@ -801,10 +863,12 @@ def pi(sid, tally, now):
             s.setdefault("cwd", d.get("cwd"))
         elif kind == "model_change":
             s.update(provider=d.get("provider"), model=d.get("modelId"), guess=False)
+            tally.switch("%s/%s" % (s["provider"], s["model"]))
         elif kind == "thinking_level_change":
             s["effort"] = d.get("thinkingLevel")
         elif kind == "compaction":      # 压缩之后占了多少，要等下一次回复才知道
             s["used"] = None
+            tally.fold()
         u = m.get("usage") if kind == "message" else d.get("usage")
         if not isinstance(u, dict):
             continue
@@ -819,6 +883,12 @@ def pi(sid, tally, now):
         tally.add(model, start or end, fresh, write - hour, hour, read, out, spent=("USD", spent) if spent > 0 else None)
         if reply:
             s.update(provider=m.get("provider"), model=m.get("model"), effort=m.get("thinkingLevel") or s.get("effort"), guess=False)
+            if hour or "claude" in model.lower():      # Claude 写缓存时说明留多久，默认 5 分钟
+                s["life"] = 3600 if hour else 300 if write else s.get("life")
+                life = (s["life"], True) if s["life"] else None
+            else:
+                life = tally.prices.life(model)
+            tally.turn("%s/%s" % (s["provider"], s["model"]), start or end, fresh + write + read, read, life if read + write or life and not life[1] else None)
             if m.get("stopReason") in ("stop", "toolUse", "length") and start and end:
                 tally.pace("%s/%s" % (s["provider"], s["model"]), out, end - start)
             if m.get("stopReason") not in ("error", "aborted") and fresh + write + read + out:
@@ -877,6 +947,7 @@ def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, e
         "model": name or None, "provider": tally.provider or None, "effort": effort,
         "level": [0 if effort == "off" else efforts.index(effort) + 1, len(efforts)] if effort in efforts + ["off"] else None,      # 第几档、共几档
         "input": s["sum"][0], "output": s["sum"][1], "cache_read": s["sum"][2],
+        "cache_until": s["until"], "cache_gone": s["sure"], "misses": s["misses"], "folded": s["folded"],
         "speed": round(speed[0] / speed[1], 1) if speed else None,
         "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)] or [[r.get("currency", "USD"), 0] for r in rule],
         "used": s.get("used", 0), "size": size or 0,
