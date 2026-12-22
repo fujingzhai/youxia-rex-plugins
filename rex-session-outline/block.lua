@@ -432,7 +432,7 @@ function List:draw(frame)
       if y >= 0 and y < room then
         y = y + HEAD + 1
         if k == 0 then
-          local number = ("%" .. digits .. "d"):format(i)
+          local number = ("%-" .. digits .. "d"):format(i)
           frame:print(2, y, on and mark(number) or dim(number))
         end
         local l = lines[k + 1]
