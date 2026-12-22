@@ -94,10 +94,10 @@ local function world(seed)
     W.settle(w)
     for _, x in ipairs(w.blocks) do if not x.outline then sized(x) end end
   end
-  function W.dock(w, from, share)
+  function W.dock(w, from, share, auto)
     local o = { id = id("o"), outline = true, from = from, share = share }
     w.newest = o
-    W.always.opened(o.id, from)      -- 即窗格的 create
+    W.always.opened(o.id, from, auto)      -- 即窗格的 create
     W.split(w, o)
   end
 
@@ -114,7 +114,7 @@ local function world(seed)
     end,
   }
   rex = {
-    settings = { module = "rex-session-outline", always_open = true },
+    settings = { module = "rex-session-outline", always_open = true },      -- agents 见下
     time = { monotonic = function() return W.now end },
     sleep = function(s) coroutine.yield(s) end,
     after = function(s, f) spawn(W.now + s, f) end,
@@ -164,7 +164,7 @@ local function world(seed)
         W.opens = W.opens + 1
         if W.panes(w) ~= 1 and W.now - (w.parted or 0) > 0.29 then W.misplaced = (W.misplaced or 0) + 1 end
         if not w.zoom and (w.touched or 0) <= (w.zoomed or W.now) - 0.3 then W.auto_evened = (W.auto_evened or 0) + 1 end      -- 用户恰好同时在动的不算
-        W.dock(w, a.anchor_id, 1 - a.ratio)
+        W.dock(w, a.anchor_id, 1 - a.ratio, a.layout.options.auto)
         w.newest.held = true      -- 归创建它的插件进程管
         W.held = w.newest
         return { block_ids = { w.newest.id } }
@@ -175,11 +175,14 @@ local function world(seed)
       end),
     },
   }
-  for _, name in ipairs{ "names", "width", "dock", "always" } do
+  for _, name in ipairs{ "names", "width", "status", "agents", "dock", "always" } do
     package.loaded["rex-session-outline." .. name] = nil
-    package.preload["rex-session-outline." .. name] = function() return dofile(root .. "/" .. name .. ".lua") end
+    package.preload["rex-session-outline." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-session-outline." .. name) end
   end
   package.loaded["rex-session-outline.width"] = { load = function() return seed % 5 == 0 and 0.4 or nil end }
+  -- 每三场里有一场：Pi 不常驻，Antigravity 整个关掉
+  W.off = seed % 3 == 0 and { pi = true, antigravity = true } or {}
+  rex.settings.agents = require("rex-session-outline.agents").resolve{ agents = seed % 3 == 0 and { pi = { always_open = false }, antigravity = false } or nil }
   W.always = require("rex-session-outline.always")
   return W, R, sized
 end
@@ -197,6 +200,7 @@ local function verify(W, when)
     if n ~= 1 then check("分栏时还开着大纲", outlines == 0, at)
     elseif not pane.agent then check("没有 agent 却开着大纲", outlines == 0 or pane.manual, at)
     elseif pane.hidden then check("用户收起后又弹开", outlines == 0 or pane.hidden == "不论", at)
+    elseif W.off[pane.app] then check("设成不常驻却自己开了", outlines == 0 or pane.keyed, at)
     elseif outlines == 0 then
       check("该开没开", w.cols < 100 or w.focus ~= pane.id or w.zoom or W.broken, at .. " " .. w.cols)
     end

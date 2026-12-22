@@ -375,4 +375,25 @@ function M.run(io, keys, want, agent, limit)
   return nil, "滚了太久没找到，已停下"
 end
 
+-- agent 自己这时要不要用 ⌥↑（prev）、⌥↓（next）：看屏幕底部写着的按键提示。
+-- Codex 和 Pi 用 ⌥↑ 取回排队的消息；Pi 的 /scoped-models 用这两个键给模型排序。
+-- 只认底部那几行里完整的提示，免得对话里谈到这些字眼也算
+local HINTS = {
+  codex = { prev = { "edit last queued message" } },
+  pi = { prev = { "↳ [^\n]- to edit all queued messages", "/%S+%s+reorder%s+·" }, next = { "/%S+%s+reorder%s+·" } },
+}
+local BOTTOM = 14
+
+function M.claims(text, who, name)
+  local hints = HINTS[who] and HINTS[who][name]
+  if not hints then return false end
+  local lines = {}
+  for line in (text or ""):gmatch("[^\n]+") do
+    if line:find("%S") then lines[#lines + 1] = line end
+  end
+  local tail = table.concat(lines, "\n", math.max(1, #lines - BOTTOM + 1))
+  for _, h in ipairs(hints) do if tail:find(h) then return true end end
+  return false
+end
+
 return M

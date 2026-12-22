@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""算一场对话的用量：模型、token、速度、金额、上下文和订阅额度。
+
+用法：usage.py claude|codex|antigravity 会话ID|-
+标准输入：{"state": 上次输出里的 state 或 null, "prices": 用户自定的单价或 null}
+输出：{"state": 交给下次的进度, "watch": [变了就该重算的文件], "status": {…}}
+会话记录只读新增的部分，读到哪里记在 state 里，由调用方保管，不写磁盘。
+"""
+import fnmatch
+import glob
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+import zlib
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOME = os.path.expanduser("~")
+VERSION = 1
+SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
+WEEK = 7 * 86400
+TAIL = 256 * 1024    # 从别的 Codex 会话末尾读这么多，找最近一次额度
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def stamp(text):
+    try:
+        return datetime.fromisoformat(re.sub(r"(\.\d{1,6})\d*", r"\1", text).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        try:
+            return datetime.fromisoformat(re.sub(r"\.\d+", "", text).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError):
+            return None
+
+
+# ---- 单价 ----
+
+class Prices:
+    """用户自定的在先，其次 Claude Code 自己缓存的官方价，最后是随插件附带的表。"""
+
+    def __init__(self, own):
+        book = load(os.path.join(HERE, "prices.json")) or {}
+        self.zone = timezone(timedelta(hours=book.get("timeZone", 8)))
+        self.holidays = [d.split("..") for d in book.get("holidays", [])]
+        names = {"cache_read": "cacheRead", "cache_write": "cacheWrite", "cache_write_1h": "cacheWrite1h"}
+        self.models = [([k.lower()], [{names.get(n, n): x for n, x in v.items()}]) for k, v in (own or {}).items()]
+        self.models += [([k], [r]) for k, r in self.official().items()]
+        self.models += [(m["ids"], m["rules"]) for m in book.get("models", [])]
+        self.found = {}
+
+    @staticmethod
+    def official():
+        config = os.environ.get("CLAUDE_CONFIG_DIR")
+        got = load(os.path.join(config, ".claude.json") if config else os.path.join(HOME, ".claude.json")) or {}
+        names = {"inputTokens": "input", "outputTokens": "output", "promptCacheReadTokens": "cacheRead",
+                 "promptCacheWriteTokens": "cacheWrite", "promptCacheWrite1hTokens": "cacheWrite1h"}
+
+        def rule(raw):
+            return dict({new: raw[old] for old, new in names.items() if isinstance(raw.get(old), (int, float))}, currency="USD")
+        out = {}
+        for model, raw in (got.get("additionalModelCostsCache") or {}).items():
+            if not isinstance(raw, dict) or not {"inputTokens", "outputTokens", "promptCacheReadTokens"} <= raw.keys():
+                continue
+            out[model] = rule(raw)
+            long = raw.get("longPrompt")
+            if isinstance(long, dict) and long.get("abovePromptTokens"):
+                out[model]["tiers"] = [dict(rule(long), above=long["abovePromptTokens"])]
+            if isinstance(raw.get("fast"), dict):
+                out[model + ":fast"] = dict(out[model], **rule(raw["fast"]))
+        return out
+
+    def rules(self, model):
+        if model not in self.found:
+            name = re.sub(r"\[.*\]$", "", model.lower()).split("/")[-1]
+            short = re.sub(r"-(20\d{6}|n|tiered.*|thinking|latest)$", "", name)
+            self.found[model] = next((rules for want in dict.fromkeys((name, short)) for ids, rules in self.models
+                                      if any(fnmatch.fnmatchcase(want, i) for i in ids)), None)
+        return self.found[model]
+
+    def applies(self, when, at):
+        if not when:
+            return True
+        if when.get("from") and at < stamp(when["from"]) or when.get("to") and at >= stamp(when["to"]):
+            return False
+        local = datetime.fromtimestamp(at, self.zone)
+        if when.get("weekdays") and local.isoweekday() not in when["weekdays"]:
+            return False
+        day, clock = local.strftime("%Y-%m-%d"), local.strftime("%H:%M")
+        if when.get("excludeDates") and any(d[0] <= day <= d[-1] for d in self.holidays):
+            return False
+        return not when.get("intervals") or any(i["start"] <= clock < i["end"] for i in when["intervals"])
+
+    def cost(self, model, at, fresh, write, write_1h, read, out, fast=False):
+        """一次请求多少钱：(币种, 金额)；没有单价给 None。"""
+        rules = fast and self.rules(model + ":fast") or self.rules(model)
+        rule = next((r for r in rules or [] if self.applies(r.get("when"), at)), None)
+        if not rule:
+            return None
+        rate = rule
+        for tier in rule.get("tiers") or []:
+            if fresh + write + write_1h + read > tier["above"]:
+                rate = dict(rule, **tier)
+        price = rate["input"]
+        total = (fresh * price + write * (rate.get("cacheWrite") or price)
+                 + write_1h * (rate.get("cacheWrite1h") or price * 2)
+                 + read * rate.get("cacheRead", price) + out * rate["output"])
+        return rule.get("currency", "USD"), total / 1e6
+
+
+# ---- 累计 ----
+
+class Tally:
+    def __init__(self, sid, state, prices):
+        self.prices = prices
+        if not state or state.get("v") != VERSION or state.get("sid") != sid:
+            state = {"v": VERSION, "sid": sid, "files": {}, "sum": [0, 0, 0], "speed": {}, "cost": {}, "missing": False}
+        self.s = state
+
+    def lines(self, path, needles):
+        """逐条给出文件里新增的完整行；给 (记录, 这个文件自己的进度)。文件被改短时整场重来。"""
+        mine = self.s["files"].setdefault(path, {"at": 0})
+        try:
+            f = open(path, "rb")
+        except OSError:
+            return
+        with f:
+            if os.fstat(f.fileno()).st_size < mine["at"]:
+                raise Restart
+            f.seek(mine["at"])
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break
+                mine["at"] += len(line)
+                if any(n in line for n in needles):
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(record, dict):
+                        yield record, mine
+
+    def add(self, model, at, fresh, write, write_1h, read, out, fast=False, tokens=True):
+        if tokens:
+            for i, n in enumerate((fresh + write + write_1h, out, read)):
+                self.s["sum"][i] += n
+        if not (fresh or write or write_1h or read or out):
+            return
+        got = self.prices.cost(model or "", at or time.time(), fresh, write, write_1h, read, out, fast)
+        if got:
+            self.s["cost"][got[0]] = self.s["cost"].get(got[0], 0) + got[1]
+        else:
+            self.s["missing"] = True
+
+    def pace(self, model, out, seconds):
+        if out >= SPEED_MIN and seconds > 0:
+            pair = self.s["speed"].setdefault(model or "", [0, 0])
+            pair[0] += out
+            pair[1] += seconds
+
+
+class Restart(Exception):
+    """记录被改写过，进度作废。"""
+
+
+def number(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+# ---- 额度 ----
+
+def window(left, resets_at, minutes, now):
+    """过了重置时刻就是满额、还没开始计时。"""
+    live = resets_at and resets_at > now
+    return {"left": max(0, min(100, round(left))) if live or not resets_at else 100,
+            "resets_at": resets_at if live else None, "minutes": minutes}
+
+
+def quota_file(agent):
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
+    return os.path.join(base, "rex-session-outline", "quota-%s.json" % agent)
+
+
+def saved_quotas(agent, group, now):
+    """quota.py 从状态栏转存下来的额度。"""
+    got = load(quota_file(agent)) or {}
+    got = got.get(group) if group else got
+    out = []
+    for name, minutes in (("five_hour", 300), ("week", 10080)):
+        w = (got or {}).get(name) if isinstance(got, dict) else None
+        if isinstance(w, dict) and isinstance(w.get("left"), (int, float)):
+            resets = number(w.get("resets_at"))
+            if not resets or now - resets < WEEK:      # 过期一周还没有新消息，多半是换了套餐
+                out.append(window(w["left"], resets, minutes, now))
+    return out
+
+
+# ---- 各家 ----
+
+def claude_name(model, catalog):
+    if model in catalog and catalog[model].get("name"):
+        return catalog[model]["name"]
+    m = re.match(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)", model)
+    return "%s %s" % (m.group(1).capitalize(), ".".join(filter(None, m.groups()[1:]))) if m else model
+
+
+def claude(sid, tally, now):
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+    paths = glob.glob(os.path.join(base, "projects", "*", sid + ".jsonl")) if sid else []
+    s, watch = tally.s, []
+    if paths:
+        path = max(paths, key=os.path.getmtime)
+        subs = glob.glob(os.path.join(glob.escape(path[:-6]), "**", "*.jsonl"), recursive=True)
+        watch = [path]
+        for one in [path] + sorted(subs):
+            for d, mine in tally.lines(one, (b'"usage"', b'"user"')):
+                if d.get("cwd") and one == path:      # 开场时所在的目录；之后 cd 到哪里不算
+                    s.setdefault("cwd", d["cwd"])
+                side = one != path or bool(d.get("isSidechain"))
+                if d.get("type") == "user":      # 提问或工具结果写进来，就是下一次请求发出
+                    if not side:
+                        mine["asked"] = stamp(d.get("timestamp"))
+                    continue
+                m = d.get("message") or {}
+                u = m.get("usage")
+                if d.get("type") != "assistant" or not isinstance(u, dict) or m.get("model") == "<synthetic>":
+                    continue
+                # 一条回复拆成几行写，用量每行都重复，以最后一行为准：先把上次记的退掉
+                code = zlib.crc32((m.get("id") or d.get("uuid") or "").encode())
+                made = u.get("cache_creation") or {}
+                hour = number(made.get("ephemeral_1h_input_tokens"))
+                write = max(0, number(u.get("cache_creation_input_tokens")) - hour)
+                at = stamp(d.get("timestamp"))
+                row = [m.get("model"), at, number(u.get("input_tokens")), write, hour,
+                       number(u.get("cache_read_input_tokens")), number(u.get("output_tokens")), u.get("speed") == "fast"]
+                last = mine.get("last")
+                if last and last["code"] == code:
+                    last.update(row=row, end=at)
+                else:
+                    if code in mine.setdefault("ids", []):      # 压缩时重写的旧回复
+                        continue
+                    close(tally, mine)
+                    mine["ids"].append(code)
+                    mine["last"] = {"code": code, "row": row, "side": side, "start": mine.get("asked"), "end": at}
+                if not side:
+                    s["model"], s["effort"] = m.get("model"), d.get("effort") or s.get("effort")
+                    s["used"] = row[2] + row[3] + row[4] + row[5]
+    # 每个文件最后那条还没定稿，算进这次的结果，不算进进度
+    result = Tally(sid, json.loads(json.dumps(s)), tally.prices)
+    for mine in result.s["files"].values():
+        close(result, mine)
+    catalog = {}
+    files = glob.glob(os.path.join(base, "cache", "model-catalog", "*.json"))
+    for f in sorted((f for f in files if not f.endswith(".badges.json")), key=os.path.getmtime):
+        for m in (((load(f) or {}).get("catalog") or {}).get("config") or {}).get("models") or []:
+            catalog[m.get("id")] = m
+    model = s.get("model") or ""
+    size = ((catalog.get(model) or {}).get("runtime") or {}).get("max_input_tokens") or 200000
+    if s.get("used", 0) > size:
+        size = 1000000
+    return result, watch + [quota_file("claude")], claude_name(model, catalog), size, saved_quotas("claude", None, now)
+
+
+def close(tally, mine):
+    last = mine.pop("last", None)
+    if last:
+        model, at, fresh, write, hour, read, out, fast = last["row"]
+        tally.add(model, at, fresh, write, hour, read, out, fast, tokens=not last["side"])
+        if not last["side"] and last["start"] and last["end"]:
+            tally.pace(model, out, last["end"] - last["start"])
+
+
+def codex_quota(raw, now):
+    out = []
+    for key in ("primary", "secondary"):
+        w = raw.get(key)
+        if isinstance(w, dict) and isinstance(w.get("used_percent"), (int, float)):
+            out.append(window(100 - w["used_percent"], number(w.get("resets_at")), number(w.get("window_minutes")), now))
+    return sorted(out, key=lambda w: w["minutes"] or 0)
+
+
+def codex(sid, tally, now):
+    base = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
+    s, paths = tally.s, []
+    if sid:
+        paths = glob.glob(os.path.join(base, "sessions", "*", "*", "*", "rollout-*%s.jsonl" % sid))
+    if paths:
+        path = max(paths, key=os.path.getmtime)
+        for one in [path] + codex_children(base, sid):
+            side = one != path
+            for d, mine in tally.lines(one, (b'"session_meta"', b'"turn_context"', b'"token_usage_record"', b'"token_count"',
+                                            b'"task_started"', b'"thread_settings_applied"', b'"item_completed"')):
+                codex_line(tally, d, mine, side)
+    # 额度是账号的，各场对话共用，取最近一次报上来的
+    newest = s.get("limits")
+    days = sorted(glob.glob(os.path.join(base, "sessions", "*", "*", "*")))[-3:]
+    recent = [f for day in days for f in glob.glob(os.path.join(day, "rollout-*.jsonl"))]
+    for f in sorted(recent, key=os.path.getmtime)[-3:]:
+        got = codex_tail(f)
+        if got and (not newest or got[0] > newest[0]):
+            newest = got
+    quotas = codex_quota(newest[1], now) if newest and now - newest[0] < WEEK else []
+    if not s.get("model"):      # 还没提问：用配置里的默认模型
+        try:
+            with open(os.path.join(base, "config.toml"), encoding="utf-8") as f:
+                top = re.split(r"^\s*\[", f.read(), maxsplit=1, flags=re.M)[0]
+            for key, name in (("model", "model"), ("effort", "model_reasoning_effort")):
+                got = re.search(r'^%s\s*=\s*"([^"]+)"' % name, top, re.M)
+                s[key] = got.group(1) if got else None
+        except OSError:
+            pass
+    model = s.get("model") or ""
+    names = {}
+    for m in (load(os.path.join(base, "models_cache.json")) or {}).get("models") or []:
+        names[m.get("slug")] = m.get("display_name")
+    name = names.get(model) or re.sub(r"^gpt-([\d.]+)(-?)(\w*)", lambda m: "GPT-" + m.group(1) + m.group(2) + m.group(3).capitalize(), model)
+    return tally, paths[:1], name, s.get("size") or 0, quotas
+
+
+def codex_line(tally, d, mine, side):
+    s, p, kind = tally.s, d.get("payload") or {}, d.get("type")
+    if kind == "session_meta":
+        if not side:
+            s.setdefault("cwd", p.get("cwd"))
+    elif kind == "turn_context":
+        mine["model"] = p.get("model") or mine.get("model")
+        if not side:
+            s.update(model=mine["model"], effort=p.get("effort"))
+    elif kind == "token_usage_record":
+        mine["records"] = True
+        code = zlib.crc32((p.get("response_id") or "").encode())
+        if code in mine.setdefault("ids", []):
+            return
+        mine["ids"].append(code)
+        codex_usage(tally, d, mine, side, p.get("model") or mine.get("model"), p.get("usage") or {})
+    elif kind == "event_msg":
+        what = p.get("type")
+        if what == "task_started":
+            mine.update(done=stamp(d.get("timestamp")), first=None, tools=[])
+        elif what == "thread_settings_applied" and not side:
+            t = p.get("thread_settings") or {}
+            s.update(model=t.get("model") or s.get("model"), effort=t.get("reasoning_effort") or s.get("effort"))
+        elif what == "item_completed":
+            item = (p.get("item") or {}).get("type")
+            if item in ("AgentMessage", "Reasoning"):
+                if p.get("started_at_ms") and not mine.get("first"):
+                    mine["first"] = p["started_at_ms"] / 1000
+            elif item and item != "Plan" and p.get("completed_at_ms"):
+                mine["tools"] = (mine.get("tools") or [])[-31:] + [p["completed_at_ms"] / 1000]
+        elif what == "token_count":
+            info, limits = p.get("info") or {}, p.get("rate_limits")
+            if isinstance(limits, dict) and limits.get("limit_id") in (None, "codex") and (limits.get("primary") or limits.get("secondary")):
+                s["limits"] = [stamp(d.get("timestamp")) or 0, limits]
+            last, total = info.get("last_token_usage") or {}, (info.get("total_token_usage") or {}).get("total_tokens")
+            if not side and last:
+                s["used"], s["size"] = number(last.get("input_tokens")), info.get("model_context_window") or s.get("size")
+            if not mine.get("records") and last and total != mine.get("total"):      # 旧版没有逐次用量，拿它代替
+                mine["total"] = total
+                codex_usage(tally, d, mine, side, mine.get("model"), last)
+
+
+def codex_usage(tally, d, mine, side, model, u):
+    read, write = number(u.get("cached_input_tokens")), number(u.get("cache_write_input_tokens"))
+    out, end = number(u.get("output_tokens")), stamp(d.get("timestamp"))
+    tally.add(model, end, max(0, number(u.get("input_tokens")) - read - write), write, 0, read, out, tokens=not side)
+    first, before = mine.get("first"), mine.get("done")
+    if not side and first and before and end:
+        # 从请求前最后一条提问或工具结果算起，含等首字的时间
+        start = max([before] + [t for t in mine.get("tools") or [] if t <= first])
+        if start <= first < end:
+            tally.pace(model, out, end - start)
+    mine.update(done=end, first=None)
+
+
+def codex_children(base, sid):
+    """子代理另开会话，父子关系记在 Codex 的数据库里；金额要算上它们。"""
+    found = glob.glob(os.path.join(base, "state_*.sqlite"))
+    if not found:
+        return []
+    db = max(found, key=lambda p: int((re.findall(r"\d+", os.path.basename(p)) or ["0"])[0]))
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % db.replace("?", "%3f").replace("#", "%23"), uri=True, timeout=0.1)
+        try:
+            return [r[0] for r in c.execute(
+                "WITH RECURSIVE f(id) AS (SELECT ? UNION SELECT e.child_thread_id FROM thread_spawn_edges e JOIN f ON e.parent_thread_id = f.id) "
+                "SELECT t.rollout_path FROM f JOIN threads t USING (id) WHERE t.id != ?", (sid, sid)) if r[0]]
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return []
+
+
+def codex_tail(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - TAIL))
+            lines = f.read().split(b"\n")
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if b'"rate_limits"' in line and b'"token_count"' in line:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            limits = (d.get("payload") or {}).get("rate_limits")
+            if isinstance(limits, dict) and limits.get("limit_id") in (None, "codex") and (limits.get("primary") or limits.get("secondary")):
+                return [stamp(d.get("timestamp")) or 0, limits]
+    return None
+
+
+def varint(b, i):
+    value = shift = 0
+    while True:
+        value |= (b[i] & 0x7F) << shift
+        shift += 7
+        i += 1
+        if b[i - 1] < 0x80:
+            return value, i
+
+
+def fields(b):
+    """拆一层 protobuf：字段号 → 首个值。"""
+    out, i = {}, 0
+    while i < len(b):
+        key, i = varint(b, i)
+        kind = key & 7
+        if kind == 0:
+            value, i = varint(b, i)
+        elif kind == 2:
+            n, i = varint(b, i)
+            value, i = b[i:i + n], i + n
+        else:
+            n = {1: 8, 5: 4}[kind]
+            value, i = b[i:i + n], i + n
+        out.setdefault(key >> 3, value)
+    return out
+
+
+def seconds(b):
+    d = fields(b or b"")
+    return d.get(1, 0) + d.get(2, 0) / 1e9
+
+
+def antigravity(sid, tally, now):
+    base = os.path.join(HOME, ".gemini", "antigravity-cli")
+    db, s = os.path.join(base, "conversations", "%s.db" % sid), tally.s
+    watch = []
+    if sid and os.path.isfile(db):
+        watch = [db, db + "-wal"]
+        try:
+            c = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=0.2)
+            try:
+                rows = c.execute("SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx", (s.get("row", -1),)).fetchall()
+            finally:
+                c.close()
+        except sqlite3.Error:
+            rows = []
+        when = os.path.getmtime(db)
+        for idx, data in rows:
+            s["row"] = idx
+            try:
+                m = fields(fields(data).get(1, b""))
+                u = fields(m.get(4, b""))
+                took = seconds(m.get(11)) + seconds(m.get(12))
+                model, label = m.get(19, b"").decode(errors="replace"), m.get(21, b"").decode(errors="replace")
+            except (IndexError, KeyError, TypeError, AttributeError):
+                continue
+            fresh, read, out = number(u.get(2)), number(u.get(5)), number(u.get(3))
+            tally.add(model, when, fresh, 0, 0, read, out)
+            tally.pace(model, out, took)
+            s["model"], s["label"] = model, label or s.get("label")
+            if fresh or read:
+                s["used"] = fresh + read
+    label = s.get("label") or (load(os.path.join(base, "settings.json")) or {}).get("model") or ""
+    m = re.match(r"(.*?)\s*\((low|medium|high|xhigh|max|thinking)\)$", label, re.I)
+    if m:
+        label, s["effort"] = m.group(1), m.group(2).lower()
+    group = "3p" if re.search(r"claude|gpt", label or s.get("model") or "", re.I) else "gemini"
+    return tally, watch + [quota_file("antigravity")], label or s.get("model") or "", 200000 if group == "3p" else 1048576, saved_quotas("antigravity", group, now)
+
+
+READERS = {"claude": claude, "codex": codex, "antigravity": antigravity}
+
+
+def measure(agent, sid, state, own, now=None):
+    now = now or time.time()
+    prices = Prices(own)
+    try:
+        tally = Tally(sid, state, prices)
+        result, watch, name, size, quotas = READERS[agent](sid, tally, now)
+    except Restart:
+        tally = Tally(sid, None, prices)
+        result, watch, name, size, quotas = READERS[agent](sid, tally, now)
+    s = result.s
+    speed = s["speed"].get(s.get("model") or "")
+    status = {
+        "workspace": os.path.basename((s.get("cwd") or "").rstrip("/")) or None,
+        "model": name or None, "effort": s.get("effort"),
+        "input": s["sum"][0], "output": s["sum"][1], "cache_read": s["sum"][2],
+        "speed": round(speed[0] / speed[1], 1) if speed else None,
+        "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)],
+        "context": max(0, min(100, round(100 - 100 * s["used"] / size))) if s.get("used") and size else 100,
+        "quotas": quotas,
+    }
+    return {"state": json.dumps(tally.s, separators=(",", ":")), "watch": watch, "status": status}
+
+
+def main():
+    agent, sid = sys.argv[1], sys.argv[2]
+    try:
+        asked = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        asked = {}
+    asked = asked if isinstance(asked, dict) else {}
+    try:
+        state = json.loads(asked.get("state") or "null")
+    except ValueError:
+        state = None
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    json.dump(measure(agent, "" if sid == "-" else sid, state, asked.get("prices")), sys.stdout, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,9 +1,10 @@
 -- 用假的 Rex 测大纲窗格：随机点按、滚动、撤回提问、换对话，任何时候都不许报错或画出界。
 -- luajit tests/block_test.lua [起始种子] [场数]
 local root = arg[0]:match("^(.*)/tests/") or "."
-for _, name in ipairs{ "fold", "seek", "names", "width" } do
-  package.preload["rex-session-outline." .. name] = function() return dofile(root .. "/" .. name .. ".lua") end
+for _, name in ipairs{ "fold", "seek", "names", "width", "status", "agents", "panel" } do
+  package.preload["rex-session-outline." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-session-outline." .. name) end
 end
+local agents, status = require("rex-session-outline.agents"), require("rex-session-outline.status")
 local first, runs = tonumber(arg[1]) or 1, tonumber(arg[2]) or 100
 local fails, count = 0, 0
 local open = io.open
@@ -21,7 +22,7 @@ local function wide(s)      -- 显示宽度，带变体符的表情按两格算
   local n, last = 0, 0
   for c in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
     if c == "\239\184\143" then n, last = n + 2 - last, 2
-    else last = (#c >= 3 and not ("…▲▼▕⬆⬇"):find(c, 1, true)) and 2 or 1; n = n + last end
+    else last = (#c >= 3 and not ("…▲▼▕⬆⬇─│■↑↓"):find(c, 1, true) and not c:find("^\226[\160-\163]")) and 2 or 1; n = n + last end
   end
   return n
 end
@@ -62,23 +63,35 @@ local function world(seed)
   local function spawn(at, f) W.tasks[#W.tasks + 1] = { at = at, co = coroutine.create(f) } end
   local style = function(s) return s end
   local types
+  W.set = agents.resolve{ time = seed % 4 ~= 0, gauge = seed % 5 == 0 and "cells" or "ring", status = seed % 7 ~= 0 }
   io.open = function(path, ...)      -- 会话记录的大小
     if path ~= "假记录" then return open(path, ...) end
-    return { seek = function() return W.size end, close = function() end }
+    return { seek = function() return W.size end, read = function() return "" end, close = function() end }
   end
   rex = {
-    settings = { python = "python3", time = seed % 4 ~= 0 }, tui = { style = function() return style end },
+    settings = { python = "python3", agents = W.set }, tui = { style = function() return style end },
     text = { width = wide, wrap = function(s, w) return dofile(root .. "/fold.lua").fold(s, w, 9, wide) end },
     time = { monotonic = function() return W.now end }, sleep = nap,
-    json = { decode = function(x) return x end },
+    json = { decode = function(x) return x end, encode = function(x) return x end },
     block_type = function() types = { methods = {}, on = {} }; return types end,
     layout = {}, client = {},
     on = function(name, f) W.on[name] = W.on[name] or {}; table.insert(W.on[name], f) end,
-    exec = function(argv)
+    exec = function(argv, opts)
       if argv[1] == "/usr/bin/defaults" then nap(0.01); return { ok = true, stdout = W.hover and "1\n" or "0\n" } end
       if argv[1] == "/bin/mkdir" then return { ok = true } end
       if tostring(argv[3]):find("click.py", 1, true) then nap(0.05); return { ok = true, stdout = "stale\n" } end
-      local list, size = W.prompts, W.size
+      local list, size, sid = W.prompts, W.size, W.told or W.sid
+      if tostring(argv[3]):find("usage.py", 1, true) then
+        check("用量问的是哪家", argv[4] == "claude", argv[4])
+        check("拿别的对话的进度接着算", not opts.stdin.state or opts.stdin.state == argv[5], tostring(opts.stdin.state) .. " " .. argv[5])
+        nap(R() * 2)
+        if R(20) == 1 then return { ok = false, stderr = "坏了" } end
+        W.metered = true
+        return { ok = true, stdout = { state = argv[5], watch = { "假记录" }, status = {
+          workspace = "AI-Space", model = "Opus 5.6", effort = R(4) > 1 and "xhigh" or nil, input = size, output = size, cache_read = 10 ^ R(0, 9),
+          speed = R(3) > 1 and 98.5 or nil, cost = R(5) > 1 and { { "USD", 10 ^ (R() * 4) } } or nil, context = R(0, 100),
+          quotas = R(3) > 1 and { { left = R(0, 100), minutes = 300, resets_at = os.time() + R(18000) } } or {} } } }
+      end
       nap(R() * 2)
       if R(20) == 1 then return { ok = false, stderr = "坏了" } end
       local out = {}
@@ -89,10 +102,11 @@ local function world(seed)
       if W.gone then return nil, "没了" end
       if name == "program_resume_records" then
         return { records = { { chosen = true, command = { "claude", "--resume", ("%08x-0000-0000-0000-000000000000"):format(W.told or W.sid) } } } }
-      elseif name == "program_status" then return { records = { { app = "claude-code", state = W.state } } }
+      elseif name == "program_status" then return { records = { { app = "claude-code", state = W.state, owner = { pid = 7 } } } }
+      elseif name == "process" then return { foreground = { pid = 7, cwd = "/x/AI-Space" } }
       elseif name == "title" then return { title = "标题" }
       elseif name == "size" then return { columns = 100, rows = 40, cell_width_px = 16, cell_height_px = 34 }
-      elseif name == "format" then return { content = screen() }
+      elseif name == "format" then return { content = args.format == "vt" and "" or screen() }
       elseif name == "write" then
         for b in args.data:gmatch("\27%[<(%d+);") do W.off = W.off + (b == "64" and 1 or -1) end
         W.off = math.max(0, W.off)
@@ -114,15 +128,20 @@ local function world(seed)
   end
 
   local function draw(why)
-    local cells = {}
+    local cells, taken = {}, {}
     local frame = { width = W.W, height = W.H }
     function frame.print(_, x, y, s)
-      check("越过上下边 " .. seed .. " " .. why, y >= 1 and y <= math.max(W.H, 3), y)
-      if W.W >= 16 then check("越过右边 " .. seed .. " " .. why, x + wide(s) - 1 <= W.W, W.W .. " 列 " .. x .. " " .. s) end
+      local free, last = true, x + wide(s) - 1
+      if W.W >= 16 and W.H >= 6 then      -- 大纲、分隔线、用量互不压着
+        for k = y * 1000 + x, y * 1000 + last do free, taken[k] = free and not taken[k], true end
+      end
+      if y < 1 or y > math.max(W.H, 3) then check("越过上下边 " .. seed .. " " .. why, false, y) end
+      if W.W >= 16 and last > W.W then check("越过右边 " .. seed .. " " .. why, false, W.W .. " 列 " .. x .. " " .. s) end
+      if not free then check("压着别的字 " .. seed .. " " .. why, false, W.W .. "×" .. W.H .. " " .. s) end
       cells[#cells + 1] = s
     end
     local ok, err = pcall(types.draw, self, frame)
-    check("画面报错 " .. seed .. " " .. why, ok, err)
+    check("画面报错或出界 " .. seed .. " " .. why, ok, err)
     return cells
   end
   local function run(why, f)
@@ -174,7 +193,7 @@ for seed = first, first + runs - 1 do
     elseif act == 4 then run("滚轮", function() List.on.mouse(self, { kind = "wheel", dy = R(-40, 40), x = x, y = y }) end)
     elseif act == 5 then run("上一条", function() List.methods.prev.run(self) end)
     elseif act == 6 then run("下一条", function() List.methods.next.run(self) end)
-    elseif act == 7 then W.H, W.W = R(3, 50), R(10, 60); run("改大小", function() List.on.resize(self) end)
+    elseif act == 7 then W.H, W.W = R(3, 50), R(10, 90); run("改大小", function() List.on.resize(self) end)
     elseif act == 8 then for _ = 1, R(1, 6) do W.prompts[#W.prompts] = nil end; W.size = W.size + 1      -- 撤回
     elseif act == 9 then W.prompts[#W.prompts + 1] = WORDS[R(#WORDS)] .. " 新" .. R(99); W.size = W.size + 1; W.off = 0
     elseif act == 10 then W.sid = W.sid + 1; W.size = 1; W.prompts = prompts(R(0, 25)); W.off = 0      -- 换对话
@@ -190,6 +209,9 @@ for seed = first, first + runs - 1 do
     check("条数对不上 " .. seed, #c.prompts == #W.prompts, #c.prompts .. " / " .. #W.prompts)
     check("还卡在跳转里 " .. seed, not c.busy)
     check("报错提示没有消掉 " .. seed, not c.note, c.note)
+    if #W.set.claude.status > 0 then
+      check("用量不是最新的 " .. seed, c.usage and c.usage.input == W.size and c.meter.state == (c.sid or "-"), (c.usage and c.usage.input or "没有") .. " / " .. W.size .. " " .. tostring(c.meter and c.meter.state) .. " " .. tostring(c.sid))
+    else check("关了还在算用量 " .. seed, not W.metered) end
   end
 end
 -- 换对话时大纲要多快清空：会话编号迟迟不报，也不等它
@@ -237,6 +259,27 @@ for seed = 1, 30 do
   W.prompts, W.size = { "换个说法" }, 4
   pass(150)
   check("撤回到开头重说 " .. seed, listed(1), #self.cache.prompts)
+end
+-- 不显示、只管跳转的那种：提问还没读进来就按，也要跳到；没人按就自己关掉
+for seed = 1, 20 do
+  local W, self, List, run, pass = world(seed * 3 + 1)
+  self.options = { from = "agent", hidden = true }
+  W.prompts, W.size, W.shown = {}, 9, nil
+  for i = 1, 9 do W.prompts[i] = "第 " .. i .. " 件事" end
+  run("create", function() self:create() end)
+  local presses = 1 + seed % 3
+  for _ = 1, presses do run("没读完就按", function() List.methods.prev.run(self) end) end
+  pass(9)
+  if not self.cache.failed then
+    local at = self.cache.landed and self.cache.landed.n
+    -- 末屏顶上是第 7 条，头一下到它，再按一下往上一条
+    check("没读完时按的要补上 " .. seed, at == 8 - presses, tostring(at) .. " 按了 " .. presses)
+  end
+  check("不替看不见的算用量 " .. seed, not W.metered)
+  pass(200)
+  check("刚用过不关 " .. seed, not W.closed)
+  pass(400)
+  check("闲置后关掉 " .. seed, W.closed)
 end
 
 print(count .. " 项，失败 " .. fails)

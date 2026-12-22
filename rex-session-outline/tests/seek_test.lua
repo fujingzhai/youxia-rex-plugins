@@ -174,5 +174,22 @@ do
   check("Pi 不看画面", not seek.fresh(page{ "", banners.claude }, keys, "pi"))
 end
 
+-- 这时按键该不该让给 agent
+do
+  local foot = "\n\n  Enter toggle · Ctrl+A all · Ctrl+X clear · Ctrl+P provider · %s reorder · Ctrl+S save · 3/40 enabled\n────\n~/AI-Space\n↑1k ↓2k  Opus 5.6\n"
+  local sorting = "Model Configuration\n" .. foot:format("Alt+Up/Alt+Down")
+  for _, name in ipairs{ "prev", "next" } do
+    check("Pi 排模型顺序时让给它 " .. name, seek.claims(sorting, "pi", name))
+    check("窄栏里折了行也认得 " .. name, seek.claims(foot:format("Alt+Up/Alt+Down"):gsub(" reorder", "\n  reorder"), "pi", name))
+    check("别家不看这句 " .. name, not seek.claims(sorting, "codex", name) and not seek.claims(sorting, "claude", name))
+    check("对话里谈到不算 " .. name, not seek.claims("用 alt+up/alt+down reorder 模型\nqueued message\n────\n>\n────\n~/AI-Space\n", "pi", name))
+    check("读不到画面 " .. name, not seek.claims(nil, "pi", name))
+  end
+  local queued = " Follow-up: 再看看\n ↳ Alt+Up to edit all queued messages\n────\n\n────\n~/AI-Space\n↑1k\n"
+  check("Pi 有排队的消息", seek.claims(queued, "pi", "prev") and not seek.claims(queued, "pi", "next"))
+  check("Codex 有排队的消息", seek.claims("• Queued follow-up inputs\n  ↳ 继续\n    ⌥ + ↑ edit last queued message\n\n› \n", "codex", "prev"))
+  check("翻上去的旧提示不算", not seek.claims(queued .. ("一行回答\n"):rep(20), "pi", "prev"))
+end
+
 print(("%d 项，失败 %d"):format(count, fails))
 os.exit(fails == 0)

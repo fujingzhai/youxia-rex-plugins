@@ -1,0 +1,110 @@
+-- 用假的 Rex 测按键归谁管：⌥↑⌥↓ 和打开大纲。luajit tests/keys_test.lua
+local root = arg[0]:match("^(.*)/tests/") or "."
+local NAME = "rex-session-outline"
+local fails, count = 0, 0
+local function check(name, ok, info)
+  count = count + 1
+  if not ok then fails = fails + 1; print("失败 " .. name .. "  " .. tostring(info or "")) end
+end
+
+local function world(options)
+  for _, name in ipairs{ "status", "agents", "names", "width", "dock", "seek" } do
+    package.loaded[NAME .. "." .. name] = nil
+    package.preload[NAME .. "." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))(NAME .. "." .. name) end
+  end
+  package.loaded[NAME .. ".width"] = { load = function() end }
+  local W = { panes = { a = "claude-code", b = "codex", c = "pi", d = "antigravity", sh = false }, screen = {}, outlines = {}, made = 0, calls = {}, passed = {}, ids = 0 }
+  local actions = {}
+  local function made(o) W.ids = W.ids + 1; local id = "o" .. W.ids; W.outlines[id] = o; return id end
+  rex = {
+    plugin = function(p) W.settings = p.settings end,
+    action = function(a) actions[a.name] = a.run end,
+    bind = function() end, exec = function() return { ok = true } end,
+    layout = { block = function(t) return t end },
+    call = function(name, args) if name == "block.close" then W.outlines[args.block_id] = nil end return {} end,
+    block = { call = function(creator, name, args)
+      local o = W.outlines[args.block_id]
+      if creator == "com.youxia.outline" then
+        if not o then return nil, "没有了" end
+        if name == "about" then return { from = o.from } end
+        W.calls[#W.calls + 1] = name .. " " .. o.from .. (o.hidden and " 隐形" or "")
+        return {}
+      end
+      local app = W.panes[args.block_id]
+      if app == nil then return nil, "没有这个窗格" end
+      if name == "program_status" then return { records = app and { { app = app, owner = { pid = 5 } } } or {} }
+      elseif name == "process" then return { foreground = { pid = 5 } }
+      elseif name == "format" then return { content = W.screen[args.block_id] or "" }
+      elseif name == "size" then return { columns = 200, rows = 50 }
+      elseif name == "title" then return { title = "标题" }
+      elseif name == "input" then W.passed[#W.passed + 1] = args.block_id .. " " .. args.parts[1].key end
+      return {}
+    end },
+    session = {
+      focus_block = function() end, zoom_block = function() end,
+      view = function()
+        local blocks = {}
+        for id in pairs(W.panes) do blocks[#blocks + 1] = { block_id = id } end
+        for id, o in pairs(W.outlines) do if not o.hidden then blocks[#blocks + 1] = { block_id = id, flavor = "com.youxia.outline.list" } end end
+        return { windows = { { window_id = "w", layers = { { kind = "tiled", blocks = blocks } } } } }
+      end,
+      new_block = function(a)
+        W.made = W.made + 1
+        if W.during then local f = W.during; W.during = nil; f() end
+        return { block_id = made(a.options) }
+      end,
+      new_layer = function(a) W.bounds = a.bounds; made(a.layout.options); return {} end,
+    },
+  }
+  assert(loadfile(root .. "/init.lua"))(NAME).setup(options)
+  function W.press(name, block) W.calls, W.passed = {}, {}; actions["session_outline" .. name]({ session_id = "s", block_id = block }) end
+  function W.got() return table.concat(W.calls, ",") .. "|" .. table.concat(W.passed, ",") end
+  W.made_outline = made
+  return W
+end
+
+local W = world{ agents = { antigravity = false } }
+W.press("_prev", "a")
+check("分着栏、没开大纲也能跳", W.got() == "prev a 隐形|", W.got())
+W.press("_next", "a")
+check("接着用同一个", W.got() == "next a 隐形|" and W.made == 1, W.got() .. W.made)
+W.press("_next", "b")
+check("另一个窗格另起一个", W.got() == "next b 隐形|" and W.made == 2, W.got() .. W.made)
+W.outlines = {}
+W.press("_prev", "a")
+check("闲置关掉以后重新起", W.got() == "prev a 隐形|" and W.made == 3, W.got() .. W.made)
+W.press("_prev", "sh")
+check("普通窗格原样放行", W.got() == "|sh alt+up", W.got())
+W.press("_next", "d")
+check("关掉的 agent 原样放行", W.got() == "|d alt+down", W.got())
+W.press("", "d")
+check("关掉的 agent 不开大纲", next(W.outlines) ~= nil and W.bounds == nil)
+
+W = world{}
+W.during = function() W.press("_prev", "a") end      -- 第一下还没起好，第二下又来了
+W.press("_prev", "a")
+check("连按不会起两个", W.made == 1, W.made)
+
+W = world{}
+local o = W.made_outline{ from = "a" }
+W.press("_prev", "a"); check("开着大纲就用它", W.got() == "prev a|" and W.made == 0, W.got())
+W.press("_prev", o); check("焦点在大纲上", W.got() == "prev a|", W.got())
+W.press("_prev", "b"); check("大纲对着别的窗格", W.got() == "prev b 隐形|", W.got())
+
+W = world{}
+W.screen.b = "  ↳ 继续\n    ⌥ + ↑ edit last queued message\n\n› \n"
+W.press("_prev", "b"); check("Codex 有排队的消息就放行", W.got() == "|b alt+up", W.got())
+W.press("_next", "b"); check("往下不受影响", W.got() == "next b 隐形|", W.got())
+W.screen.c = "  Enter toggle · Alt+Up/Alt+Down reorder · Ctrl+S save\n───\n"
+W.press("_prev", "c"); check("Pi 排模型顺序时 ⌥↑ 放行", W.got() == "|c alt+up", W.got())
+W.press("_next", "c"); check("Pi 排模型顺序时 ⌥↓ 放行", W.got() == "|c alt+down", W.got())
+
+W = world{}
+W.press("", "a"); local wide = W.bounds[3]
+W = world{ status = false }
+W.press("", "a"); check("旁边要显示用量才开得宽", wide > W.bounds[3], wide .. " " .. W.bounds[3])
+check("全都不常驻就不载入常驻", world{ always_open = false }.settings.always_open == false)
+check("有一家常驻就载入", world{ always_open = false, agents = { pi = { always_open = true } } }.settings.always_open == true)
+
+print(count .. " 项，失败 " .. fails)
+os.exit(fails == 0)

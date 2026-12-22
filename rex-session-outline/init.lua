@@ -3,9 +3,11 @@
 
 local NAME = ... or "rex-session-outline"      -- 自己的模块名，随安装位置而变
 local dock = require(NAME .. ".dock")
+local agents = require(NAME .. ".agents")
+local seek = require(NAME .. ".seek")
 
 local M = {}
-local FLOAT = 38           -- 浮出时的列数
+local FLOAT, BOTH = 38, 72      -- 浮出时的列数；后者是旁边还要显示用量时
 
 -- 某个窗格在标签里的位置 {x, y, w, h}，按标签大小的比例
 local function rect_of(node, id)
@@ -38,18 +40,38 @@ local function target(outline)
   return about.from, about.who
 end
 
--- 上一条、下一条。返回 false 表示这个键不归大纲管：没开大纲，或有排队的消息
-local function step(ctx, name)
+-- 旁边没有大纲时，起一个不放进窗口的来跳转，闲置一阵会自己关掉
+local spare, making = {}, {}      -- agent 窗格 → 替它跳转的大纲
+local function stand_in(session_id, from)
+  local id = spare[from]
+  if id and rex.block.call("com.youxia.outline", "about", { session_id = session_id, block_id = id }) then return id end
+  if making[from] then return nil end      -- 连按时上一下还没起好
+  making[from] = true
+  local got = rex.session.new_block{
+    session_id = session_id, flavor = dock.FLAVOR, label = "对话大纲", options = { from = from, hidden = true } }
+  spare[from], making[from] = got and got.block_id, nil
+  return spare[from]
+end
+
+-- 上一条、下一条，大纲开没开着都行。返回 false 表示这个键不归大纲管：不是 agent、设成了不起作用，或 agent 自己正要用
+local function step(ctx, name, each)
   local at = look(ctx.session_id, ctx.block_id)
-  if not at or not at.open then return false end
-  local from, who = target(at.open)
-  if at.open ~= ctx.block_id and from ~= ctx.block_id then return false end
-  if name == "prev" and (who == "codex" or who == "pi") then      -- 这两家用同一个键取回排队的消息，有排队时让给它们
+  if not at then return false end
+  local from, outline = ctx.block_id, nil
+  if at.open then
+    local beside = target(at.open)
+    if at.open == ctx.block_id then from = beside end
+    if from == beside then outline = at.open end
+  end
+  local who = from and agents.present(from, ctx.session_id)
+  if not outline and not (who and each[who]) then return false end
+  if who == "codex" or who == "pi" then
     local got = rex.block.call("com.superlogical.terminal", "format", {
       block_id = from, format = "text", area = { from = { tag = "active", x = 0, y = 0 } } })
-    if got and (got.content or ""):sub(-2500):find("queued message", 1, true) then return false end
+    if seek.claims(got and got.content, who, name) then return false end
   end
-  rex.block.call("com.youxia.outline", name, { block_id = at.open })
+  outline = outline or stand_in(ctx.session_id, from)
+  if outline then rex.block.call("com.youxia.outline", name, { session_id = ctx.session_id, block_id = outline }) end
   return true
 end
 
@@ -57,12 +79,15 @@ local function nap(seconds) rex.exec({ "/bin/sleep", tostring(seconds) }, { time
 
 function M.setup(options)
   options = options or {}
+  local each = agents.resolve(options)
+  local always = false
+  for _, own in pairs(each) do always = always or own and own.always_open end
   rex.plugin{
     name = "session-outline",
     module = NAME .. ".block",
     settings = {
-      module = NAME, python = options.python or "python3", width = options.width, always_open = options.always_open ~= false,
-      single_click = options.single_click ~= false, time = options.time ~= false,
+      module = NAME, python = options.python or "python3", width = options.width, always_open = always,
+      single_click = options.single_click ~= false, agents = each, prices = options.prices,
     },
   }
   rex.action{
@@ -84,6 +109,9 @@ function M.setup(options)
         end
       end
 
+      local who = agents.present(ctx.block_id, ctx.session_id)
+      local own = who and each[who]
+      if own == false then return end      -- 设成了对这家不起作用
       local size = rex.block.call("com.superlogical.terminal", "size", { block_id = ctx.block_id })
       local cols = size and size.columns or 80
       local share = dock.share(cols, options.width)
@@ -93,7 +121,8 @@ function M.setup(options)
         return
       end
       local r = at.rect or { 0, 0, 1, 1 }
-      local w, h = math.min(r[3] * 0.9, r[3] * FLOAT / cols), r[4] * 0.7
+      local wide = own and #own.status > 0 and BOTH or FLOAT
+      local w, h = math.min(r[3] * 0.9, r[3] * wide / cols), r[4] * 0.7
       local _, err = rex.session.new_layer{
         session_id = ctx.session_id, window_id = at.window_id, focus = true, layout = dock.layout(ctx.session_id, ctx.block_id),
         bounds = { r[1] + (r[3] - w) / 2, r[2] + (r[4] - h) / 2, w, h },      -- agent 窗格的正中
@@ -108,7 +137,7 @@ function M.setup(options)
     rex.action{
       name = "session_outline_" .. name, title = "对话大纲：" .. title, category = "Agents", repeats = true,
       run = function(ctx)
-        if not step(ctx, name) and key then      -- 不归大纲管，就把键原样交给窗格里的程序
+        if not step(ctx, name, each) and key then      -- 不归大纲管，就把键原样交给窗格里的程序
           rex.block.call("com.superlogical.terminal", "input", { block_id = ctx.block_id, parts = { { key = key } } })
         end
       end,

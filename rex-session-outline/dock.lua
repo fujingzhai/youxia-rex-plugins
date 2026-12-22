@@ -7,12 +7,12 @@ local M = { FLAVOR = "com.youxia.outline.list" }
 local MAIN = 80            -- 分出窄栏后，对话至少要留这么多列
 local SHARE = 0.2          -- 窄栏默认占标签宽度的比例
 
-function M.layout(session_id, from, share)
+function M.layout(session_id, from, share, auto)
   local got = rex.block.call("com.superlogical.terminal", "title", { session_id = session_id, block_id = from })
   local title = names.of(got and got.title)
   return rex.layout.block{
     flavor = M.FLAVOR, label = title,
-    options = { from = from, side = share ~= nil or nil, share = share, title = title },
+    options = { from = from, side = share ~= nil or nil, share = share, title = title, auto = auto },
   }
 end
 
@@ -27,7 +27,7 @@ end
 -- 所以先放大对话，在它背后分栏，等 App 画完再还原。按标签放大，不会动焦点和当前标签
 function M.open(session_id, window_id, from, share, nap, yield)
   local function zoom(on) rex.session.zoom_block{ session_id = session_id, window_id = window_id, zoomed = on } end
-  local layout = M.layout(session_id, from, share)
+  local layout = M.layout(session_id, from, share, yield)
   zoom(true)
   local got, err = rex.session.new_split{
     session_id = session_id, anchor_id = from, layout = layout,

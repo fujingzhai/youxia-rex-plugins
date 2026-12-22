@@ -1,0 +1,288 @@
+"""用假的会话记录测 usage.py 和 quota.py：python3 tests/usage_test.py"""
+import importlib.util
+import json
+import os
+import random
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SID = "11111111-2222-3333-4444-555555555555"
+sys.dont_write_bytecode = True
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, name + ".py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+U, Q = load("usage"), load("quota")
+T0 = 1798000000
+
+
+def ts(s):
+    return U.datetime.fromtimestamp(T0 + s, U.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % round(s % 1 * 1000)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.home = self.dir.name
+        self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_STATE_HOME")}
+        self.env["HOME"] = self.home
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, relative, content, mode="w"):
+        path = os.path.join(self.home, relative)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not isinstance(content, str):
+            content = "".join(json.dumps(r) + "\n" for r in content)
+        with open(path, mode, encoding="utf-8") as f:
+            f.write(content)
+        return path
+
+    def ask(self, agent, sid=SID, state=None, prices=None):
+        r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "usage.py"), agent, sid], env=self.env, text=True,
+                           input=json.dumps({"state": state, "prices": prices}), capture_output=True, check=True)
+        got = json.loads(r.stdout)
+        self.state = got["state"]
+        return got["status"]
+
+
+class Claude(Case):
+    PATH = ".claude/projects/-x/%s.jsonl" % SID
+
+    def reply(self, i, at, out, model="claude-opus-5-6", **usage):
+        u = dict({"input_tokens": 10, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 9000, "output_tokens": out,
+                  "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1000}}, **usage)
+        return {"type": "assistant", "timestamp": ts(at), "cwd": "/a/project", "effort": "high", "message": {"id": "m%d" % i, "model": model, "usage": u}}
+
+    def user(self, at, **more):
+        return dict({"type": "user", "timestamp": ts(at), "cwd": "/a/project", "message": {"role": "user", "content": "x"}}, **more)
+
+    def test_counts(self):
+        rows = [self.user(0), self.reply(1, 1, 5), self.reply(1, 3, 200), self.user(3), self.reply(2, 5, 300),
+                self.reply(1, 6, 200),      # 压缩时重写的旧回复，不重复算
+                {"type": "assistant", "timestamp": ts(7), "message": {"id": "s", "model": "<synthetic>", "usage": {"input_tokens": 9}}}]
+        self.write(self.PATH, rows)
+        s = self.ask("claude")
+        self.assertEqual((s["input"], s["output"], s["cache_read"]), (2020, 500, 18000))
+        self.assertEqual(s["speed"], 100.0)      # 500 个，前后 3 秒和 2 秒
+        # Opus 5.6 每百万：输入 4、1h 写 8、读 0.2、输出 20
+        self.assertEqual(s["cost"], [["USD", round((20 * 4 + 2000 * 8 + 18000 * .2 + 500 * 20) / 1e6, 4)]])
+        self.assertEqual((s["workspace"], s["model"], s["effort"], s["context"]), ("project", "Opus 5.6", "high", 95))
+
+    def test_subagents_cost_only(self):
+        self.write(self.PATH, [self.user(0), self.reply(1, 2, 200)])
+        alone = self.ask("claude")
+        self.write(".claude/projects/-x/%s/subagents/agent-1.jsonl" % SID, [self.user(0), self.reply(9, 2, 900)])
+        both = self.ask("claude")
+        self.assertEqual([alone[k] for k in ("input", "output", "speed", "context")], [both[k] for k in ("input", "output", "speed", "context")])
+        self.assertGreater(both["cost"][0][1], alone["cost"][0][1])
+
+    def test_prices(self):
+        self.write(self.PATH, [self.user(0), self.reply(1, 2, 200, model="some-new-model")])
+        self.assertIsNone(self.ask("claude")["cost"])      # 查不到单价就不给数
+        own = {"some-*": {"currency": "CNY", "input": 1, "cache_read": 0, "cache_write": 0, "output": 1000}}
+        s = self.ask("claude", prices=own)
+        self.assertEqual(s["cost"][0][0], "CNY")
+        self.write(".claude.json", json.dumps({"additionalModelCostsCache": {"some-new-model": {
+            "inputTokens": 0, "outputTokens": 5000, "promptCacheReadTokens": 0, "promptCacheWriteTokens": 0, "promptCacheWrite1hTokens": 0}}}))
+        self.assertEqual(self.ask("claude")["cost"], [["USD", 1.0]])      # 没有自定的，就用 Claude Code 自己缓存的官方价
+        self.assertEqual(self.ask("claude", prices=own)["cost"][0][0], "CNY")
+
+    def test_incremental(self):
+        r = random.Random(5)
+        rows, at = [], 0
+        for i in range(60):
+            rows.append(self.user(at))
+            for part in range(r.randint(1, 3)):
+                at += r.random() * 5
+                rows.append(self.reply(i, at, r.randint(1, 900), model=r.choice(["claude-opus-5-6", "claude-sonnet-5-6"])))
+        text = "".join(json.dumps(x) + "\n" for x in rows)
+        self.write(self.PATH, text)
+        whole = self.ask("claude")
+        self.write(self.PATH, "")
+        state, k = None, 0
+        while k < len(text):      # 每次多写一截，常常断在半行
+            step = r.randint(1, 6000)
+            self.write(self.PATH, text[k:k + step], "a")
+            k += step
+            got = self.ask("claude", state=state)
+            state = self.state
+        self.assertEqual(got, whole)
+        self.write(self.PATH, rows[:2])      # 记录被改短：从头再算
+        self.assertEqual(self.ask("claude", state=state)["output"], self.ask("claude")["output"])
+
+    def test_nothing_yet(self):
+        s = self.ask("claude", "-")
+        self.assertEqual((s["input"], s["cost"], s["context"], s["quotas"], s["model"]), (0, [], 100, [], None))
+
+
+class Codex(Case):
+    PATH = ".codex/sessions/2026/12/22/rollout-2026-12-22T00-00-00-%s.jsonl"
+
+    def rows(self, used=30):
+        def event(at, **p):
+            return {"timestamp": ts(at), "type": "event_msg", "payload": p}
+        limits = {"limit_id": "codex", "primary": {"used_percent": used, "window_minutes": 300, "resets_at": 4e9},
+                  "secondary": {"used_percent": 60, "window_minutes": 10080, "resets_at": 4e9}}
+        usage = {"input_tokens": 1000, "cached_input_tokens": 600, "output_tokens": 400}
+        return [
+            {"timestamp": ts(0), "type": "session_meta", "payload": {"cwd": "/a/project"}},
+            {"timestamp": ts(0), "type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "xhigh", "cwd": "/b"}},
+            event(0, type="task_started"),
+            event(3, type="item_completed", item={"type": "AgentMessage"}, started_at_ms=(T0 + 2) * 1000),
+            {"timestamp": ts(10), "type": "token_usage_record", "payload": {"response_id": "r1", "model": "gpt-6.3-astra", "usage": usage}},
+            event(10, type="token_count", info={"last_token_usage": usage, "total_token_usage": {"total_tokens": 1400}, "model_context_window": 10000}, rate_limits=limits),
+        ]
+
+    def test_counts(self):
+        self.write(self.PATH % SID, self.rows())
+        s = self.ask("codex")
+        self.assertEqual((s["input"], s["output"], s["cache_read"], s["speed"]), (400, 400, 600, 40.0))
+        self.assertEqual(s["cost"], [["USD", round((400 * 8 + 600 * .4 + 400 * 40) / 1e6, 4)]])
+        self.assertEqual((s["workspace"], s["model"], s["effort"], s["context"]), ("project", "GPT-6.3-Astra", "xhigh", 90))
+        self.assertEqual([(q["left"], q["minutes"]) for q in s["quotas"]], [(70, 300), (40, 10080)])
+
+    def test_old_records(self):      # 旧版没有逐次用量，从累计里取，重复报的不重算
+        rows = [r for r in self.rows() if r["type"] != "token_usage_record"]
+        self.write(self.PATH % SID, rows + rows[-1:])
+        self.assertEqual(self.ask("codex")["output"], 400)
+
+    def test_shared_quota(self):      # 额度取最近一次报上来的，不管是哪场对话
+        self.write(self.PATH % SID, self.rows(30))
+        later = self.rows(55)
+        for r in later:
+            r["timestamp"] = ts(99)
+        self.write(self.PATH % "99999999-2222-3333-4444-555555555555", later)
+        self.assertEqual(self.ask("codex")["quotas"][0]["left"], 45)
+
+    def test_nothing_yet(self):
+        self.write(".codex/config.toml", 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "high"\n[profiles.x]\nmodel = "other"\n')
+        s = self.ask("codex", "-")
+        self.assertEqual((s["model"], s["effort"], s["input"]), ("GPT-6.3-Astra", "high", 0))
+
+
+class Antigravity(Case):
+    @staticmethod
+    def pack(*pairs):
+        def num(n):
+            out = b""
+            while n > 127:
+                out, n = out + bytes([n & 127 | 128]), n >> 7
+            return out + bytes([n])
+        b = b""
+        for k, v in pairs:
+            b += num(k << 3) + num(v) if isinstance(v, int) else num(k << 3 | 2) + num(len(v)) + v
+        return b
+
+    def test_counts(self):
+        path = self.write(".gemini/antigravity-cli/conversations/%s.db" % SID, "")
+        p = self.pack
+        row = p((1, p((4, p((2, 2000), (3, 500), (5, 8000))), (11, p((1, 1))), (12, p((1, 4))), (19, b"gemini-4-helium"), (21, b"Gemini Helium (XHigh)"))))
+        c = sqlite3.connect(path)
+        c.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB, size INTEGER)")
+        c.executemany("INSERT INTO gen_metadata VALUES (?, ?, 0)", [(0, row), (1, b"\xff\xff"), (2, row)])
+        c.commit()
+        s = self.ask("antigravity")
+        self.assertEqual((s["input"], s["output"], s["cache_read"], s["speed"]), (4000, 1000, 16000, 100.0))
+        self.assertEqual((s["model"], s["effort"]), ("Gemini Helium", "xhigh"))
+        self.assertEqual(s["cost"], [["USD", round((4000 * 1.5 + 16000 * .075 + 1000 * 7.5) / 1e6, 4)]])
+        c.execute("INSERT INTO gen_metadata VALUES (3, ?, 0)", (row,))
+        c.commit()
+        c.close()
+        self.assertEqual(self.ask("antigravity", state=self.state)["output"], 1500)
+
+
+class Rules(unittest.TestCase):
+    def test_book(self):      # 价格表本身：字段齐、没有两个模型抢同一个名字
+        with open(os.path.join(ROOT, "prices.json"), encoding="utf-8") as f:
+            book = json.load(f)
+        seen = set()
+        for m in book["models"]:
+            for i in m["ids"]:
+                self.assertNotIn(i, seen)
+                seen.add(i)
+            for r in m["rules"]:
+                self.assertIn(r["currency"], ("USD", "CNY"))
+                self.assertTrue({"input", "cacheRead", "output"} <= r.keys(), m["name"])
+            self.assertNotIn("when", m["rules"][-1], m["name"] + " 要有一条不分时段的兜底")
+
+    def test_when(self):
+        p = U.Prices({"m": {"input": 1, "output": 1, "cacheRead": 1}})
+        p.models = [(["m"], [{"currency": "CNY", "input": 2, "output": 0, "when": {
+            "weekdays": [1, 2, 3, 4, 5], "excludeDates": ["@cn-holidays"], "intervals": [{"start": "09:00", "end": "12:00"}]}},
+            {"currency": "CNY", "input": 1, "output": 0}])]
+        at = lambda text: U.stamp(text + "+08:00")
+        million = lambda when: p.cost("m", at(when), 10 ** 6, 0, 0, 0, 0)[1]
+        self.assertEqual(million("2026-12-22T10:00:00"), 2)      # 周二上午
+        self.assertEqual(million("2026-12-22T12:00:00"), 1)
+        self.assertEqual(million("2026-12-20T10:00:00"), 1)      # 周日
+        self.assertEqual(million("2026-10-01T10:00:00"), 1)      # 国庆
+
+    def test_long(self):
+        p = U.Prices(None)
+        short, long = p.cost("gpt-6.3-astra", T0, 272000, 0, 0, 0, 0)[1], p.cost("gpt-6.3-astra", T0, 272001, 0, 0, 0, 0)[1]
+        self.assertAlmostEqual(long / short, 2, places=3)
+        self.assertIsNone(p.cost("nobody-knows", T0, 1, 0, 0, 0, 0))
+        self.assertEqual(p.cost("anthropic/claude-opus-5-6-20261101[1m]", T0, 10 ** 6, 0, 0, 0, 0), ("USD", 4))
+
+
+class Quota(Case):
+    def feed(self, agent, d, *command):
+        return subprocess.run([sys.executable, "-I", os.path.join(ROOT, "quota.py"), agent, *command], env=self.env,
+                              input=json.dumps(d), text=True, capture_output=True)
+
+    def claude(self, sid, used, resets):
+        return {"session_id": sid, "rate_limits": {"five_hour": {"used_percentage": used, "resets_at": resets}}}
+
+    def left(self):
+        q = self.ask("claude", "-")["quotas"]
+        return q[0]["left"] if q else None
+
+    def test_claude(self):
+        soon = U.time.time() + 3600
+        r = self.feed("claude", self.claude("a", 20, soon), "/bin/sh", "-c", "cat; exit 3")
+        self.assertEqual(json.loads(r.stdout)["session_id"], "a")      # 原来的状态栏照常
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(self.left(), 80)
+        for sid, used, resets, want in (
+            ("b", 50, soon, 50),              # 另一场报来更新的
+            ("a", 20, soon, 50),              # 闲着的一直重复旧数，不理
+            ("c", 10, soon, 50),              # 头一回见，同一窗口里剩得还多：旧数
+            ("a", 60, soon, 40),              # 它有了新消息
+            ("d", 5, soon + 18000, 95),       # 窗口重置了
+            ("b", 50, soon, 95),
+        ):
+            self.feed("claude", self.claude(sid, used, resets))
+            self.assertEqual(self.left(), want, (sid, used))
+
+    def test_bad_input(self):
+        r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "quota.py"), "claude", "/bin/cat"], env=self.env,
+                           input="不是 JSON", text=True, capture_output=True)
+        self.assertEqual((r.stdout, r.returncode), ("不是 JSON", 0))
+        self.assertIsNone(self.left())
+
+    def test_expired(self):
+        self.feed("claude", self.claude("a", 80, U.time.time() - 60))
+        self.assertEqual(self.left(), 100)
+
+    def test_antigravity(self):
+        reset = U.datetime.fromtimestamp(U.time.time() + 3600, U.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.feed("antigravity", {"session_id": "a", "quota": {"gemini-5h": {"remaining_fraction": .4, "reset_time": reset},
+                                                               "3p-5h": {"remaining_fraction": .9, "reset_time": reset}}})
+        for label, want in (("Gemini Helium (High)", 40), ("Claude Opus 5.5 (Thinking)", 90)):
+            self.write(".gemini/antigravity-cli/settings.json", json.dumps({"model": label}))
+            self.assertEqual(self.ask("antigravity", "-")["quotas"][0]["left"], want)
+
+
+if __name__ == "__main__":
+    unittest.main()

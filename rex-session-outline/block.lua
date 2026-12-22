@@ -1,4 +1,5 @@
--- 大纲窗格：列出一场对话的提问，高亮正在读的，点一条就滚过去。由 init.lua 声明，Rex 在单独的进程里运行。
+-- 大纲窗格：列出一场对话的提问，高亮正在读的，点一条就滚过去；另显示这场对话的用量。
+-- 由 init.lua 声明，Rex 在单独的进程里运行。
 
 local SET = rex.settings or {}
 local NAME = SET.module or "rex-session-outline"
@@ -6,6 +7,9 @@ local fold = require(NAME .. ".fold")
 local seek = require(NAME .. ".seek")
 local names = require(NAME .. ".names")
 local width = require(NAME .. ".width")
+local kinds = require(NAME .. ".agents")
+local status = require(NAME .. ".status")
+local panel = require(NAME .. ".panel")
 local always = SET.always_open and require(NAME .. ".always") or nil
 
 local PYTHON = SET.python or "python3"
@@ -18,6 +22,11 @@ local SHOW = 1           -- 停止滚动后，滚动条再显示几秒
 local AGAIN = 0.6        -- 这么短的时间里又点同一处，算同一次点击
 local LINGER = 3         -- 焦点落在窄栏上又没有下文时，过几秒还给对话
 local HEAD = 2           -- 顶上留给 ▲▼ 和计数的行数
+local IDLE = 60          -- 记录没变时，隔这么久也重算一次用量：别的对话会用掉同一份额度
+local TONE = 5           -- 多久看一次主题换没换深浅
+local BESIDE = 60        -- 浮出时至少这么宽，用量才排在大纲右边，否则排在下面
+local ASIDE = 28         -- 排在右边时占的列数
+local SPARE = 300        -- 不显示、只管跳转的那种，这么多秒没人按就关掉
 
 local style = rex.tui.style
 local dim, warn = style{ dim = true }, style{ fg = "red" }
@@ -44,6 +53,18 @@ local function size_of(path)
   local n = f:seek("end")
   f:close()
   return n
+end
+
+-- 文件变没变：看大小；小文件会原地改写，连内容一起比
+local function trace(paths)
+  local out = {}
+  for i, path in ipairs(paths) do
+    local size, f = size_of(path), nil
+    if size and size < 65536 then f = io.open(path, "rb") end
+    out[i] = (size or "") .. ":" .. (f and f:read("*a") or "")
+    if f then f:close() end
+  end
+  return table.concat(out, "\n")
 end
 
 local List = rex.block_type({
@@ -91,6 +112,10 @@ local function identify(self)
   if sid and who then return who, sid end
 end
 
+-- 对这家 agent 生效的设置
+local NONE = { time = true, gauge = "ring", status = {} }
+local function own(self) return (SET.agents or {})[self.cache.kind or ""] or NONE end
+
 -- 标题与 agent 窗格一致：顶栏显示的是 label，焦点在大纲上时标签页显示的是 title
 local function entitle(self)
   local got = agent(self, "title")
@@ -108,6 +133,10 @@ local function turn_to(self, who, sid)
   local c = self.cache
   c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
   c.again, c.reading, c.top, c.free, c.open, c.anchor = 0, 0, nil, nil, nil, nil
+  local u = c.usage      -- 模型和额度先照旧，其余从零算起
+  c.meter, c.measuring, c.due = nil, nil, 0
+  c.usage = u and { workspace = u.workspace, model = u.model, effort = u.effort, quotas = u.quotas,
+    input = 0, output = 0, cache_read = 0, cost = {}, context = 100 }
 end
 
 -- 对话换了或记录变长了，就重读提问
@@ -139,6 +168,48 @@ local function refresh(self)
   local n = #c.prompts      -- 在 agent 里撤回过提问，条数会变少
   if c.at and c.at.to > n then c.at, c.landed = nil, nil end
   if c.pick then c.pick = n > 0 and math.min(c.pick, n) or nil end
+end
+
+-- 算用量。记录变长就重算，每次只读新增的部分：上次读到哪里记在 meter.state 里
+local function measure(self)
+  local c, now = self.cache, rex.time.monotonic()
+  if now < (c.measuring or 0) or now < (c.due or 0) then return end
+  local m, before = c.meter, nil
+  if m then
+    before = trace(m.watch)
+    if before == m.trace and now < m.at + IDLE then return end
+  end
+  c.measuring = now + 20
+  local sid = c.sid
+  local kind, cwd = kinds.present(self.options.from)
+  if sid ~= c.sid then return end      -- 问的工夫里换了对话，由新的一轮去算
+  c.kind, c.cwd = c.who or kind or c.kind, cwd or c.cwd
+  if c.kind and #own(self).status > 0 then
+    local r = rex.exec({ PYTHON, "-I", script("usage.py") or "usage.py", c.kind, sid or "-" },
+      { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices } })
+    if sid ~= c.sid then return end
+    local got = r and r.ok and rex.json.decode(r.stdout)
+    if got then
+      local watch = got.watch or {}
+      watch[#watch + 1] = c.path
+      local same = m and table.concat(m.watch, "\n") == table.concat(watch, "\n")
+      c.meter = { state = got.state, watch = watch, trace = same and before or nil, at = now }
+      local u, last = got.status, c.usage
+      if not u.model and last then u.model, u.effort = last.model, last.effort end      -- 新对话还没有记录，先照旧
+      c.usage = u
+    end
+  end
+  local done = rex.time.monotonic()
+  c.measuring, c.due = nil, done + math.max(2, (done - now) * 20)
+end
+
+-- 主题是深是浅，决定用哪套颜色
+local function tone(self)
+  if #own(self).status == 0 then return end
+  local corner = { from = { tag = "screen", x = 0, y = 0 }, to = { tag = "screen", x = 1, y = 0 } }
+  local got = agent(self, "format", { format = "vt", extra_palette = true, area = corner })
+  local dark = status.dark(got and got.content)
+  if dark ~= nil then self.cache.dark = dark end
 end
 
 -- 凭画面认出刚开了新对话。会话编号要晚一阵才报上来（Codex 最慢），不等它，先把大纲清空
@@ -264,21 +335,34 @@ hear("terminal.program_status_changed", function(me, e)
   c.state = state
 end)
 
+local ready      -- 提问头一次读完，补上之前按的
+
 function List:create()
+  self.cache.asked = rex.time.monotonic()
   self.cache.prompts, self.cache.keys = {}, {}
   outlines[self.id] = self
-  if always and self.options.side then always.opened(self.id, self.options.from) end
+  if always and self.options.side then always.opened(self.id, self.options.from, self.options.auto) end
   if self.options.title then self:set_title(self.options.title) end
   self:after(1.5, function(me) me.state.settled, me.cache.sized = true, true end)
   self:after(0.01, function(me)
     refresh(me)
     follow(me)
+    ready(me)
     local got = agent(me, "program_status")
     for _, r in ipairs(got and got.records or {}) do
       if (r.id or "") == "" then me.cache.state = me.cache.state or r.state end
     end
     me:every(LOOK, follow)
     me:every(CHECK, refresh)
+    if me.options.hidden then
+      return me:every(SPARE / 5, function(m)
+        if rex.time.monotonic() - (m.cache.asked or 0) > SPARE then m:close() end
+      end)
+    end
+    measure(me)
+    tone(me)
+    me:every(CHECK, measure)
+    me:every(TONE, tone)
   end)
 end
 
@@ -349,11 +433,20 @@ local function neighbor(self, delta)
   return i
 end
 
--- 跳转途中又按了，就记下最终要去的那条，跳完接着走
+-- 跳转途中又按了，就记下最终要去的那条，跳完接着走；提问还没读进来，也先记着
 local function step(self, delta)
   local c = self.cache
-  if c.busy then c.next = math.max(1, math.min(#c.prompts + 1, (c.next or c.busy) + delta))
+  c.asked = rex.time.monotonic()
+  if not c.ready then c.pending = (c.pending or 0) + delta
+  elseif c.busy then c.next = math.max(1, math.min(#c.prompts + 1, (c.next or c.busy) + delta))
   else jump(self, neighbor(self, delta), true) end
+end
+
+function ready(self)
+  local c = self.cache
+  local n = c.pending or 0
+  c.ready, c.pending = true, nil
+  for _ = 1, math.abs(n) do step(self, n > 0 and 1 or -1) end
 end
 
 List.methods.about = { run = function(self) return { from = self.options.from, who = self.cache.who, busy = self.cache.busy ~= nil, click = self.cache.click } end }
@@ -467,32 +560,63 @@ end
 
 List.on.mouse = function(self, e)
   local c = self.cache
+  local row = c.rows and e.x <= c.wide_list and c.rows[e.y] or nil      -- 点在哪一条上；用量那边不算
   if e.kind == "wheel" then
     if c.top and c.most > 0 then scroll_to(self, c.top + e.dy) end      -- 滚得快时几格并成一次，dy 是格数
   elseif e.kind == "move" then
     if c.grab and c.bar then slide(self, e.y) end
   elseif e.button == "right" then
-    local i = c.rows and c.rows[e.y]
-    if e.kind == "press" then unfold(self, i, c.open ~= i)
+    if e.kind == "press" then unfold(self, row, c.open ~= row)
     elseif self.options.side and not c.hover then back(self) end
   elseif (e.kind == "press" or e.kind == "release") and e.button == "left" then
     local click = e.kind == "press" or not c.pressed      -- 只等到松开的（按下那一下被 App 拿去切换焦点了）也算点击
     c.pressed = e.kind == "press"
     local held = c.grab
-    c.grab = c.pressed and c.bar ~= nil and e.x >= c.bar.x and e.y > HEAD
+    c.grab = c.pressed and c.bar ~= nil and e.x == c.bar.x and e.y > HEAD and e.y <= HEAD + c.bar.room
     if c.grab then slide(self, e.y)
     elseif held then scroll_to(self, c.top)      -- 松开滑块，重新计时隐去
     elseif not click or repeated(self, e.y) then
     elseif e.y == 1 and e.x <= 3 then step(self, -1)
     elseif e.y == 1 and e.x <= 6 then step(self, 1)
     else
-      local i = c.rows and c.rows[e.y]
-      if c.open then unfold(self, i, false) end
-      jump(self, i)
+      if c.open then unfold(self, row, false) end
+      jump(self, row)
     end
     -- 松开了再还焦点：按着时还，App 会在松开时又切回来
     if e.kind == "release" and self.options.side and not c.hover then back(self) end
   end
+end
+
+local PAINT = { dark = status.palette(true, style), light = status.palette(false, style) }
+
+-- 画用量，返回留给大纲的宽和高。平时在下面；浮出又够宽时在右边
+local function board(self, frame)
+  local c, w, h = self.cache, frame.width, frame.height
+  local set = own(self)
+  if not c.usage or #set.status == 0 or h < 12 or w < 14 then return w, h end
+  local beside = not self.options.side and w >= BESIDE
+  local W, H = beside and ASIDE or w - 2, beside and h - 2 or math.floor(h * 0.45)
+  local now = os.time()
+  local b = c.board
+  if not b or b.usage ~= c.usage or b.W ~= W or b.H ~= H or b.minute ~= math.floor(now / 60) or b.set ~= set then
+    local d = status.items(c.usage, set.status, c.cwd, now)
+    b = { usage = c.usage, W = W, H = H, minute = math.floor(now / 60), set = set, rows = panel.layout(d, W, H, rex.text.width, set.gauge) }
+    c.board = b
+  end
+  if #b.rows == 0 then return w, h end
+  local paint = c.dark == false and PAINT.light or PAINT.dark
+  local x, y = 2, h - #b.rows
+  if beside then
+    x, y = w - W, 2
+    for i = 1, h do frame:print(x - 2, i, paint.track("│")) end
+  else frame:print(2, y - 1, paint.track(("─"):rep(W))) end
+  for i, row in ipairs(b.rows) do
+    for _, s in ipairs(row) do
+      if s[2] ~= "" then frame:print(x + s[1], y + i - 1, s[3] and paint[s[3]](s[2]) or s[2]) end
+    end
+  end
+  if beside then return x - 3, h end
+  return w, y - 2
 end
 
 function List:draw(frame)
@@ -502,6 +626,9 @@ function List:draw(frame)
   c.rows, c.bar, c.frame = {}, nil, { w = w, h = h }
   -- 窗格刚开时先按默认的 80×24 画，App 随后才给真实大小。先空着，免得排好又重排
   if not c.sized and w == 80 and h == 24 then return end
+  w, h = board(self, frame)
+  c.wide_list = w
+  local timed = own(self).time
   local note = c.note or c.failed
   if n == 0 then
     for i, l in ipairs(note and text.wrap(note, math.max(4, w - 4)) or {}) do
@@ -519,15 +646,15 @@ function List:draw(frame)
   local digits = #tostring(n)
   local left = digits + 3
   local wide = math.max(4, w - left - 1)
-  if c.laid ~= c.prompts or c.wide ~= wide or c.opened ~= c.open then
-    c.laid, c.wide, c.opened, c.items, c.times = c.prompts, wide, c.open, {}, {}
+  if c.laid ~= c.prompts or c.wide ~= wide or c.opened ~= c.open or c.timed ~= timed then
+    c.laid, c.wide, c.opened, c.timed, c.items, c.times = c.prompts, wide, c.open, timed, {}, {}
     local before
     for i, q in ipairs(c.prompts) do
       c.items[i] = i == c.open and fold.full(q.text, wide, text.width) or fold.fold(q.text, wide, 2, text.width)
-      c.times[i] = SET.time and fold.clock(q.time, before, wide) or nil
+      c.times[i] = timed and fold.clock(q.time, before, wide) or nil
       before = q.time or before
     end
-    c.spots, c.total = fold.stack(c.items, SET.time)
+    c.spots, c.total = fold.stack(c.items, timed)
   end
   local room = math.max(1, h - HEAD - (note and 2 or 0))
   local focus = c.pick or math.min(c.busy or at and at.to or n, n)
@@ -538,7 +665,7 @@ function List:draw(frame)
     c.top, c.free, c.anchor = math.max(spot - math.max(0, y), spot + tall - room), true, nil
   end
   local first = c.spots[focus]
-  local tall = math.max(1, math.min(#c.items[focus] + (SET.time and 1 or 0), room))
+  local tall = math.max(1, math.min(#c.items[focus] + (timed and 1 or 0), room))
   local top, most = fold.scroll(c.top, first, first + tall - 1, room, c.total)
   if c.free then top = math.max(0, math.min(most, c.top)) end      -- 用户自己滚过，就停在那里
   c.top, c.most = top, most
