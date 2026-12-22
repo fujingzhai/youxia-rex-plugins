@@ -154,6 +154,8 @@ end
 
 function List:create()
   self.cache.prompts, self.cache.keys = {}, {}
+  -- 窗格顶栏优先显示标签，清掉才轮到标题
+  self:after(0.01, function(me) rex.session.set_block_label{ block_id = me.id, label = "" } end)
   if self.options.share then self:after(0.03, function(me) fit(me, 20) end) end
   self:after(0.01, function(me)
     refresh(me)
