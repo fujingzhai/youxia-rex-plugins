@@ -754,5 +754,33 @@ function List:draw(frame)
   if note then frame:print(2, h, warn(fold.fold(note, w - 2, 1, text.width)[1])) end
 end
 
+-- 插件改名后，用旧名字开着的大纲已经失效，留着只是一块空白。隔一会儿看两次都这样才收掉，常驻的会再开出来
+local function sweep(before)
+  local dead = {}
+  local got = rex.call("session.list", {})
+  for _, s in ipairs(got and got.sessions or {}) do
+    local view = rex.session.view{ session_id = s.session_id }
+    for _, w in ipairs(view and view.windows or {}) do
+      for _, layer in ipairs(w.layers or {}) do
+        for _, b in ipairs(layer.blocks or {}) do
+          if b.flavor == "com.youxia.outline.list" then
+            local at = { session_id = s.session_id, block_id = b.block_id }
+            local ok, err = rex.block.call("com.youxia.outline", "about", at)
+            if not ok and tostring(type(err) == "table" and err.message or err):find("plugin was removed", 1, true) then
+              dead[b.block_id] = true
+              if before and before[b.block_id] then
+                if always then always.leaving(b.block_id) end
+                rex.call("block.close", at)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if not before and next(dead) then rex.after(1, function() sweep(dead) end) end
+end
+
+rex.after(1, function() sweep() end)
 rex.after(3, function() tell(true) end)      -- 重新载入后，上次没收尾的不算数
 if always then always.start() end

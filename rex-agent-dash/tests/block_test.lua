@@ -316,4 +316,31 @@ for seed = 1, 20 do
   open(false, "关了")
 end
 
+-- 改名前开着的大纲：两次都说插件没了才收掉，正常的、只断了一下的都不动
+do
+  world(1)
+  local tasks, shut, asked, blocks = {}, {}, {}, {}
+  for i, id in ipairs{ "dead", "live", "blink", "shell" } do
+    blocks[i] = { block_id = id, flavor = id == "shell" and "com.superlogical.terminal.shell" or "com.youxia.outline.list" }
+  end
+  rex.after = function(_, f) tasks[#tasks + 1] = f end
+  rex.call = function(name, args)
+    if name == "session.list" then return { sessions = { { session_id = "s" } } } end
+    if name == "block.close" then shut[#shut + 1] = args.block_id end
+  end
+  rex.session.view = function() return { windows = { { layers = { { kind = "tiled", blocks = blocks } } } } } end
+  rex.block.call = function(_, name, args)
+    if name ~= "about" then return {} end
+    local id = args.block_id
+    asked[id] = (asked[id] or 0) + 1
+    if id == "dead" or id == "blink" and asked[id] == 1 then return nil, "block " .. id .. " is unavailable: the plugin was removed" end
+    return {}
+  end
+  dofile(root .. "/block.lua")
+  local i = 1
+  while tasks[i] and i < 20 do tasks[i](); i = i + 1 end
+  check("只收失效的", table.concat(shut, " ") == "dead", table.concat(shut, " "))
+  check("不问别的窗格", not asked.shell)
+end
+
 print(count .. " 项，失败 " .. fails)
