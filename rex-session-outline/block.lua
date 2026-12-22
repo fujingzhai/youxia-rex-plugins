@@ -408,8 +408,10 @@ function List:draw(frame)
   local count = current(self) .. "/" .. n
   if w > 14 then frame:print(w - text.width(count), 1, dim(count)) end
 
-  -- 每条至多两行，条间空一行；放不下就滚动
-  local wide = math.max(4, w - 5)
+  -- 每条前面是序号，至多两行，条间空一行；放不下就滚动
+  local digits = #tostring(n)
+  local left = digits + 3
+  local wide = math.max(4, w - left - 1)
   if c.laid ~= c.prompts or c.wide ~= wide then
     c.laid, c.wide, c.items = c.prompts, wide, {}
     for i, q in ipairs(c.prompts) do c.items[i] = fold.fold(q.text, wide, 2, text.width) end
@@ -429,9 +431,12 @@ function List:draw(frame)
       local y = c.spots[i] + k - top
       if y >= 0 and y < room then
         y = y + HEAD + 1
-        if k == 0 then frame:print(2, y, on and mark("━") or dim("─")) end
+        if k == 0 then
+          local number = ("%" .. digits .. "d"):format(i)
+          frame:print(2, y, on and mark(number) or dim(number))
+        end
         local l = lines[k + 1]
-        if l then frame:print(4, y, i == c.pick and chosen(l) or on and accent(l) or l) end
+        if l then frame:print(left, y, i == c.pick and chosen(l) or on and accent(l) or l) end
         c.rows[y] = i
       end
     end
