@@ -230,6 +230,13 @@ class Entries(Home):
             self.assertEqual(self.agy(*command, REX_BLOCK="block:x").strip(), "")
             self.assertEqual(json.loads(self.read(".local/state/rex-agent-dash/seats/x.json")), {"agent": "antigravity", "sid": SID, "pid": os.getpid()})
             os.unlink(os.path.join(self.home, ".local/state/rex-agent-dash/seats/x.json"))
+        seat = {"agent": "claude", "sid": "另一场", "pid": os.getppid()}      # 登记着的是本进程的上级：窗格里的 agent 又起了一个，不顶替它
+        self.write(".local/state/rex-agent-dash/seats/x.json", seat)
+        self.agy(REX_BLOCK="block:x")
+        self.assertEqual(json.loads(self.read(".local/state/rex-agent-dash/seats/x.json")), seat)
+        self.write(".local/state/rex-agent-dash/seats/x.json", dict(seat, pid=99999999))      # 上一次运行留下的，照常换掉
+        self.agy(REX_BLOCK="block:x")
+        self.assertEqual(json.loads(self.read(".local/state/rex-agent-dash/seats/x.json"))["sid"], SID)
         self.beside(b="")
         self.assertEqual(self.agy("/bin/echo", "自己的", REX_BLOCK="b").strip(), "")
         self.assertEqual(self.agy("/bin/echo", "自己的", REX_BLOCK="c").strip(), "自己的")

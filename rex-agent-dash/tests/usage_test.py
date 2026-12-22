@@ -724,6 +724,7 @@ class Quota(Case):
         self.assertEqual(self.ask("claude")["cost"], [["USD", 0.5]])
         self.write(".claude/settings.json", json.dumps({"model": "opus", "effortLevel": "high"}))
         self.assertEqual(opening("claude-sonnet-5-6"), ("Sonnet 5.6", "high", 400000))      # 启动时另指定了模型，以报的为准
+        self.assertTrue(self.ask("claude")["cache_lasts"])      # 还没读过缓存也知道会有时限，好留出位置
         self.assertEqual(opening("glm-5.4", window=128000)[::2], ("glm-5.4", 128000))      # 别家的模型
         self.write(Claude.PATH, [Claude.reply(self, 1, 2, 200, model="claude-opus-5-5")])
         self.assertEqual(self.ask("claude")["model"], "Opus 5.5")      # 有了回复以记录为准

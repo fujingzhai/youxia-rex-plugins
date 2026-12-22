@@ -191,14 +191,18 @@ function M.items(u, set, now)
     more[#more + 1] = { ")", "dim" }
     input = input or add("cache_read", 1, 0, { "", "dim" }) or add("cache_left", 1, 0, { "", "dim" })
     if not show.input then input.label = "" end
-    input.more, input.room = more, 2 + (show.cache_read and 4 or 0) + (left and 5 or 0)
+    input.more = more
   end
+  -- 眼下没有括注也留出位置，免得新对话先写成一行，有了括注又变两行
+  local lasts = show.cache_left and (left or u.cache_lasts)
+  if input and (show.cache_read or lasts) then input.room = 2 + (show.cache_read and 4 or 0) + (lasts and 5 or 0) end
   local ratio = add("cache_hit", 1, 5, hit and { percent(hit), tier("cache_hit", hit) }, 3, hit and math.floor(hit) .. "%")
   if show.cache_miss and (u.misses or 0) > 0 then      -- 整段对话重新读了几次
     ratio = ratio or add("cache_miss", 1, 0, { "", "dim" })
     if not show.cache_hit then ratio.label = "" end
     ratio.more = { { labels.cache_miss .. u.misses, "dim" } }
   end
+  if ratio and show.cache_miss and lasts then ratio.room = 2 end
   add("output", 2, 4, tokens(u.output))
   add("speed", 2, 3, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) })
 

@@ -24,7 +24,7 @@ local function wide(s)      -- 显示宽度，带变体符的表情按两格算
   local n, last = 0, 0
   for c in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
     if c == "\239\184\143" then n, last = n + 2 - last, 2
-    else last = (#c >= 3 and not ("…▲▼▕⬆⬇─│■↑↓"):find(c, 1, true) and not c:find("^\226[\160-\163]")) and 2 or 1; n = n + last end
+    else last = (#c >= 3 and not ("…▲▼▕⬆⬇─│■↑↓●━◉○"):find(c, 1, true) and not c:find("^\226[\160-\163]")) and 2 or 1; n = n + last end
   end
   return n
 end
@@ -268,6 +268,27 @@ for seed = 1, 30 do
   W.prompts, W.size = { "换个说法" }, 4
   pass(150)
   check("撤回到开头重说 " .. seed, listed(1), #self.cache.prompts)
+end
+-- 换对话时最下面的用量不晃：该有的几样一样不少；以前算过的直接写上，不等重算
+for seed = 1, 12 do
+  local W, self, pass = talk(seed)
+  local kept = { workspace = "AI-Space", model = "Opus 5.6", effort = "xhigh", level = { 4, 5 }, input = 5, output = 6, cache_read = 7, used = 8, size = 400000,
+    cost = { { "CNY", 9 } }, spend = { { 1 } }, cache_lasts = true, quotas = { { left = 50, minutes = 300 } } }
+  self.cache.usage = kept
+  local known = seed % 2 == 0
+  local name = ("usage/claude-%08x-0000-0000-0000-000000000000.json"):format(W.sid + 1)
+  told[name] = known and { state = ("%08x-0000-0000-0000-000000000000"):format(W.sid + 1), watch = {},
+    status = { model = "Sonnet 5.6", input = 77, output = 1, cache_read = 0, used = 1, size = 400000, cost = {}, spend = { { 2 } }, quotas = {} } } or nil
+  W.sid, W.prompts, W.size = W.sid + 1, { "另一场的提问" }, 3
+  W.fire("terminal.program_resume_changed", {})
+  pass(0.02)
+  local u = self.cache.usage
+  if known then check("算过的直接写上 " .. seed, u.input == 77 and u.model == "Sonnet 5.6" and u.quotas == kept.quotas, u.input)
+  else
+    check("没算过的从零开始 " .. seed, u.input == 0 and u.cost[1][1] == "CNY" and u.cost[1][2] == 0, u.input)
+    for _, k in ipairs{ "level", "effort", "model", "spend", "quotas", "size", "cache_lasts" } do check("换对话时不缺 " .. k .. " " .. seed, u[k]) end
+  end
+  told[name] = nil
 end
 -- Codex 不向 Rex 报会话编号，从标题里认；标题里的编号不属于 Codex 时不认
 for seed = 1, 20 do

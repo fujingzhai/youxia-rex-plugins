@@ -295,6 +295,21 @@ def palette(content):
     return sorted(0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) for _, r, g, b in found)
 
 
+def within(pid, above):
+    """pid 是不是 above 底下的进程。"""
+    try:
+        got = subprocess.run(["ps", "-axo", "pid=,ppid="], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    parents, seen = dict(map(int, l.split()) for l in got.splitlines() if len(l.split()) == 2), set()
+    while pid in parents and pid not in seen:
+        seen.add(pid)
+        pid = parents[pid]
+        if pid == above:
+            return True
+    return False
+
+
 class Feed:
     """一场对话的底栏该写什么。"""
 
@@ -313,7 +328,8 @@ class Feed:
     def tell(self):
         """告诉大纲这个窗格里是哪场对话：不是每家都会报给 Rex。带上 agent 的进程号，换了一次运行就不算数。"""
         name, mine = path("seats", self.block.split(":")[-1] + ".json"), {"agent": self.agent, "sid": self.sid, "pid": AGENT}
-        if usage.load(name) != mine:
+        old = usage.load(name)
+        if old != mine and not (isinstance(old, dict) and old.get("pid") != AGENT and within(AGENT, old.get("pid"))):      # 窗格里的 agent 又起了一个，如 claude -p，不算
             usage.save(name, mine)
 
     def config(self):

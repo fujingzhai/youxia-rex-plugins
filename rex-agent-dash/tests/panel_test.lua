@@ -209,6 +209,18 @@ do
   end
   check("只要工作目录就什么都不画", page(usage(), { show = { "workspace" } }) == "")
   check("没有中文", not page(usage()):find("[\228-\233]"))
+  -- 有缓存时限的几家：新对话、刚切过来的、读过缓存又重读过的、缓存过期的，行数都一样，切换时才不晃
+  local spend = { { .3, .2 }, { .1 } }
+  for W = 20, 80 do
+    local want
+    for i, more in ipairs{ { spend = {}, input = 0, output = 0, cache_read = 0, speed = false, cost = { { "USD", 0 } }, used = 0 }, { spend = spend, cache_until = NOW + 2550, misses = 2 },
+      { spend = spend, cache_until = NOW - 9, cache_gone = true }, { spend = spend, cache_until = NOW - 9, cache_gone = false }, { spend = spend, input = 1200, cache_read = 20000, cache_until = NOW + 20 } } do
+      more.cache_lasts = true
+      local n = #lay(usage(more), set(), W, 18)
+      want = want or n
+      check("换对话行数不变 " .. W, n == want, i .. "：" .. want .. " → " .. n)
+    end
+  end
 
   local long = usage{ model = "claude-some-unknown-model-20270101" }
   local function both(u, o, W) local t = text(lay(u, set(o), W or 27, 18)) return t[2] .. "\n" .. t[3] end

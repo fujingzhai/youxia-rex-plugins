@@ -545,6 +545,7 @@ def claude(sid, tally, now):
     model = s.get("model")
     if not model:
         model, effort = claude_default(scopes, [m.get("id") or "" for m in newest], told.get("model") or "")
+        result.s["model"] = model
         result.s["effort"] = told.get("effort") or effort or ((catalog.get(model) or {}).get("runtime") or {}).get("default_effort")
     window = told.get("window") if model and re.sub(r"\[1m\]$", "", told.get("model") or "") == model else None
     size = ((catalog.get(model) or {}).get("runtime") or {}).get("max_input_tokens") or window or 200000
@@ -1023,12 +1024,16 @@ def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, e
         watch = watch + [path]
     speed, effort = s["speed"].get(tally.key or s.get("model") or ""), s.get("effort") if efforts else None
     rule = (prices.rules(s.get("model") or "") or prices.borrow(s.get("model") or "") or [])[:1]      # 还没花钱时，按这个模型的币种写 0
+    # 以后会不会写缓存还能留多久，还没读过缓存时也要知道，好留出位置。Claude 的模型都有时限，Antigravity 不写明
+    model = s.get("model") or ""
+    lasts = agent != "antigravity" and bool(s.get("life") or "claude" in model.lower() or prices.life(model))
     status = {
         "workspace": place(s.get("cwd") or ""),
         "model": name or None, "provider": tally.provider or None, "effort": effort,
         "level": [0 if effort == "off" else efforts.index(effort) + 1, len(efforts)] if effort in efforts + ["off"] else None,      # 第几档、共几档
         "input": s["sum"][0], "output": s["sum"][1], "cache_read": s["sum"][2],
-        "cache_until": s["until"], "cache_gone": s["sure"], "misses": s["misses"], "folded": s["folded"],
+        "cache_until": s["until"], "cache_gone": s["sure"], "cache_lasts": lasts,
+        "misses": s["misses"], "folded": s["folded"],
         "speed": round(speed[0] / speed[1], 1) if speed else None,
         "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)] or [[r.get("currency", "USD"), 0] for r in rule],
         "spend": [] if s["missing"] else [t[3] for t in s["turns"] if t[3]],      # 每条提问花了多少，各分成几段，折成美元

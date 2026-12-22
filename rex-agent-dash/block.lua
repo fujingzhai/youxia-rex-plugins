@@ -163,16 +163,37 @@ local function entitle(self)
   end
 end
 
--- 换成另一场对话，提问待读；sid 为 nil 就是空白对话
+-- 以前算过的用量：大纲和底栏每次算完都存一份，回到那场对话时先拿来写
+local function saved(who, sid)
+  local text = who and sid and store.read("usage/" .. who .. "-" .. sid .. ".json")
+  local got = text and rex.json.decode(text)
+  local u = got and got.status
+  return u and u.input and u.spend and got or nil
+end
+
+-- 从零算起的用量。模型、档位和额度照旧；该有的几样都给零，不留空，行数才不会先少后多
+local function blank(u)
+  local money = u.cost and u.cost[1]
+  return { workspace = u.workspace, model = u.model, provider = u.provider, effort = u.effort, level = u.level, size = u.size,
+    quotas = u.quotas, balance = u.balance, cache_lasts = u.cache_lasts,
+    input = 0, output = 0, cache_read = 0, used = 0, cost = { { money and money[1] or "USD", 0 } }, spend = {} }
+end
+
+local measure
+
+-- 换成另一场对话，提问待读；sid 为 nil 就是空白对话。画面只变这一次：算过的直接写上，没算过的从零开始，随即去算
 local function turn_to(self, who, sid)
   local c = self.cache
   c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
   c.again, c.reading, c.top, c.free, c.open, c.anchor = 0, 0, nil, nil, nil, nil
-  local u = c.usage      -- 模型和额度先照旧，其余从零算起
-  c.meter, c.measuring, c.due = nil, nil, 0
-  c.usage = u and { workspace = u.workspace, model = u.model, effort = u.effort, quotas = u.quotas,
-    input = 0, output = 0, cache_read = 0, cost = {}, used = 0, size = u.size }
+  local u, old = c.usage, saved(who, sid)
+  c.meter, c.measuring, c.due = old and { state = old.state, watch = old.watch or {}, at = 0 }, nil, 0
+  if old then
+    c.usage = old.status
+    if u then c.usage.quotas, c.usage.balance = u.quotas, u.balance end      -- 额度各场共用，眼前的更新
+  else c.usage = u and blank(u) end
   tell()
+  if not self.options.hidden then self:after(0, measure) end
 end
 
 -- 对话换了或记录变长了，就重读提问
@@ -207,7 +228,7 @@ local function refresh(self)
 end
 
 -- 算用量。记录变长就重算，每次只读新增的部分：上次读到哪里记在 meter.state 里
-local function measure(self)
+function measure(self)
   local c, now = self.cache, rex.time.monotonic()
   if now < (c.measuring or 0) or now < (c.due or 0) then return end
   local m, before = c.meter, nil
