@@ -1,9 +1,10 @@
 -- 用量的排版：给定宽高，返回一行行的 { {x, 文字, 颜色名}, … }，x 从 0 数。measure(s) 给显示宽度，便于脱离 Rex 测试。
 -- d = { model = {名称, 渐变色名, 供应商}, effort = { at = 第几档, of = 共几档, text, color }, nums = {数据…},
---       cost = {一种货币一段…}, cost_label, cost_more = 金额后面的记号, balance = {label, value}, gauges = {余量…} }
+--       cost = {一种货币一段…}, cost_label, cost_more = 金额后面的记号,
+--       spend = 每条提问花了多少，各分成几段, tint = 柱子用的渐变色名, balance = {label, value}, gauges = {余量…} }
 --   数据 = { label, value = {文字, 颜色名}, more = 紧跟在后面的几段文字, room = 它们至少按几列算, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
 --   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列, more = 小字后面的括注或次数 }
--- 从上到下：分隔线，模型与档位，一行数据，几个圆环，余额，金额
+-- 从上到下：分隔线，模型与档位，一行数据，几个圆环，余额，金额与每条提问的花费
 local M = {}
 
 local atan2 = math.atan2 or math.atan
@@ -171,8 +172,62 @@ local function centre(lines, W)
   return rows
 end
 
--- 余额和金额各写一行，居中。几种货币用加号连着，放不下就分行
-local function money(d, W)
+local function braille(bits)
+  local v = 0x2800 + bits
+  return string.char(0xE0 + floor(v / 4096), 0x80 + floor(v / 64) % 64, 0x80 + v % 64)
+end
+local DOTS = { 64, 4, 2, 1 }      -- 盲文左边一列，从下往上
+local BARS = 6      -- 至少要画得下这么多根
+
+-- 整场对话的花费分成至多 N 段：{ 高低, 渐变色里的位置 }。条数少时一条提问拆成几段，每段是一次或几次请求；
+-- 条数多时几条并成一段，取平均。所以总是从头画到尾，两头都不缺
+local function slices(spend, N)
+  local out, n = {}, #spend
+  if n >= N then
+    for j = 1, N do
+      local from, to, sum = floor(n * (j - 1) / N) + 1, floor(n * j / N), 0
+      for i = from, to do for _, v in ipairs(spend[i]) do sum = sum + v end end
+      out[j] = { sum / (to - from + 1), (j - 1) / max(1, N - 1) }
+    end
+    return out
+  end
+  local share, free = {}, N - n
+  for i = 1, n do share[i] = 1 end
+  while free > 0 do      -- 每条先占一根，余下的轮流给拆得最粗的
+    local at, low
+    for i, v in ipairs(spend) do
+      if share[i] < #v and (not low or share[i] / #v < low) then at, low = i, share[i] / #v end
+    end
+    if not at then break end
+    share[at], free = share[at] + 1, free - 1
+  end
+  for i, v in ipairs(spend) do
+    for j = 1, share[i] do
+      local from, to, sum = floor(#v * (j - 1) / share[i]) + 1, floor(#v * j / share[i]), 0
+      for k = from, to do sum = sum + v[k] end
+      out[#out + 1] = { sum / (to - from + 1) * #v / share[i], n > 1 and (i - 1) / (n - 1) or #out / max(1, N - 1) }
+    end
+  end
+  return out
+end
+
+-- 点阵细柱，两行高，一段一根，从第 x 列画起。还没用到的位置留一个暗点。高低差压小一些，便宜的也看得见
+local function chart(d, x, N, upper, lower)
+  local list, top = slices(d.spend, N), 0
+  for _, s in ipairs(list) do top = max(top, s[1]) end
+  for i = 1, N do
+    local s = list[i]
+    local tall = s and max(1, floor(8 * (top > 0 and s[1] / top or 0) ^ 0.6 + 0.5)) or 0
+    local bits = { 0, 0 }
+    for k = 1, tall do bits[k > 4 and 2 or 1] = bits[k > 4 and 2 or 1] + DOTS[(k - 1) % 4 + 1] end
+    local color = s and ("%s~%.2f"):format(d.tint, s[2]) or "track"
+    lower[#lower + 1] = { x + i - 1, braille(max(bits[1], 64)), color }
+    if bits[2] > 0 then upper[#upper + 1] = { x + i - 1, braille(bits[2]), color } end
+  end
+end
+
+-- 金额写在最下面，右边画每条提问的花费；放不下，或 flat 为真时，金额单独居中。余额另写一行。几种货币用加号连着，放不下就分行
+local function money(d, W, flat)
   local lines, all = {}, nil
   if #d.cost > 0 then
     all = word{ label = d.cost_label, value = d.cost[1] }
@@ -187,16 +242,19 @@ local function money(d, W)
     end
   end
   if d.cost_more and lines[1] and span(lines[#lines]) < W then table.insert(lines[#lines], d.cost_more) end
+  local left = lines[1] and max(7, span(lines[1])) + 2 or 0      -- 金额按七列算，免得多一位数柱子就挪动
+  if d.spend and not flat and #lines < 2 and W - left >= BARS then
+    local upper, lower = {}, {}
+    if lines[1] then put(lower, 0, lines[1]) end
+    chart(d, left, W - left, upper, lower)
+    return stack(centre({ d.balance and word(d.balance) }, W), { upper, lower })
+  end
   if d.balance then table.insert(lines, 1, word(d.balance)) end
   return centre(lines, W)
 end
 
 -- ---- 余量 ----
 
-local function braille(bits)
-  local v = 0x2800 + bits
-  return string.char(0xE0 + floor(v / 4096), 0x80 + floor(v / 64) % 64, 0x80 + v % 64)
-end
 local BIT = { { 1, 8 }, { 2, 16 }, { 4, 32 }, { 64, 128 } }
 local RING = 6      -- 圆环多宽
 
@@ -314,10 +372,10 @@ end
 
 local GAP, HALF = 4, 27      -- 够宽时余量挪到右边：和左边隔开多少、占多宽
 
--- H 是最多能占的行数，连分隔线在内。放不下就依次把圆环改成进度格、改成一行数字，再不行舍掉 token、舍掉余量
+-- H 是最多能占的行数，连分隔线在内。放不下就依次去掉柱子、把圆环改成进度格、改成一行数字，再不行舍掉 token、舍掉余量
 function M.layout(d, W, H, measure, gauge)
   width = measure
-  if not (d.model or d.effort or #d.nums + #d.gauges + #d.cost > 0 or d.balance) then return {} end
+  if not (d.model or d.effort or #d.nums + #d.gauges + #d.cost > 0 or d.balance or d.spend) then return {} end
   local rule = { { { 0, ("─"):rep(W), "track" } } }
   local function gauges(w)
     return gauge == "ring" and rings(d, w) or cells(d, w, gauge ~= "text")
@@ -335,9 +393,9 @@ function M.layout(d, W, H, measure, gauge)
     if #rows < H then return stack(rule, rows) end
   end
 
-  local top, nums, cost = head(d, W), numbers(d.nums, W), money(d, W)
+  local top, nums, cost = head(d, W), numbers(d.nums, W), money(d, W, true)
   local short = line(d, W) or cells(d, W, false)
-  for _, rows in ipairs{ stack(rule, top, nums, gauges(W), cost), stack(rule, top, nums, cells(d, W, gauge ~= "text"), cost),
+  for _, rows in ipairs{ stack(rule, top, nums, gauges(W), money(d, W)), stack(rule, top, nums, gauges(W), cost), stack(rule, top, nums, cells(d, W, gauge ~= "text"), cost),
     stack(rule, top, nums, short, cost), stack(rule, top, short, cost), stack(rule, top, short), stack(rule, top) } do
     if #rows <= H then return rows end
   end

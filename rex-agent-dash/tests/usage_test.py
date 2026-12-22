@@ -87,6 +87,29 @@ class Claude(Case):
         self.assertEqual([alone[k] for k in ("input", "output", "speed", "used")], [both[k] for k in ("input", "output", "speed", "used")])
         self.assertGreater(both["cost"][0][1], alone["cost"][0][1])
 
+    def test_spend(self):
+        """每条提问花了多少：按请求分段，子 agent 的按时间归到当时那条提问，工具结果和斜杠命令的输出不算提问。"""
+        def look(state=None):
+            self.write(self.PATH, rows)
+            s = self.ask("claude", state=state)
+            self.assertAlmostEqual(sum(map(sum, s["spend"])), s["cost"][0][1], 3)
+            return [len(x) for x in s["spend"]]
+        tool = self.user(5, toolUseResult={}, message={"role": "user", "content": [{"type": "tool_result"}]})
+        rows = [self.user(0), self.reply(1, 2, 200), tool, self.reply(2, 8, 200), self.user(20), self.user(21, isMeta=True),
+                self.user(22, message={"role": "user", "content": "<local-command-stdout>x"}), self.reply(3, 25, 200)]
+        self.assertEqual(look(), [2, 1])
+        self.write(".claude/projects/-x/%s/subagents/agent-1.jsonl" % SID, [self.user(3), self.reply(8, 4, 200), self.reply(9, 6, 200)])
+        self.assertEqual(look(), [4, 1])
+        state = self.state
+        rows += [self.user(30, message={"role": "user", "content": [{"type": "text", "text": "x"}]})] + [self.reply(100 + i, 31 + i, 200) for i in range(70)]
+        self.assertEqual(look(state), [4, 1, 18])      # 段数有上限，满了就两段并一段
+        rows += [r for i in range(100) for r in (self.user(200 + 2 * i), self.reply(500 + i, 201 + 2 * i, 200))]
+        self.assertEqual(look()[:3], [1, 1, 1])      # 条数多了，早先的只留总数
+        rows = [self.user(0), self.reply(1, 2, 200), {"type": "attachment", "timestamp": ts(10), "attachment": {"type": "queued_command", "prompt": "x"}}, self.reply(2, 12, 200),
+                self.user(20, message={"role": "user", "content": "<task-notification>x"}), self.reply(3, 22, 200)]
+        self.assertEqual(look(), [3, 2])      # 忙时排队发出的算提问，后台任务的通知不算
+        self.assertLess(len(self.state), 20000)
+
     def test_prices(self):
         self.write(self.PATH, [self.user(0), self.reply(1, 2, 200)])
         known = self.ask("claude")
@@ -236,6 +259,17 @@ class Codex(Case):
         self.assertEqual(s["cost"], [["USD", round((400 * 8 + 600 * .4 + 400 * 40) / 1e6, 4)]])
         self.assertEqual((s["workspace"], s["model"], s["effort"], s["used"], s["size"]), ("project", "GPT-6.3-Astra", "xhigh", 1000, 10000))
         self.assertEqual([(q["left"], q["minutes"]) for q in s["quotas"]], [(70, 300), (40, 10080)])
+        self.assertEqual([[round(v, 4) for v in x] for x in s["spend"]], [[s["cost"][0][1]]])
+
+    def test_spend(self):
+        """回答途中插进来的话也算一条提问，开头自动带上的说明不算。"""
+        def said(at, text):
+            return {"timestamp": ts(at), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
+        def used(i, at):
+            return {"timestamp": ts(at), "type": "token_usage_record", "payload": {"response_id": "s%d" % i, "model": "gpt-6.3-astra", "usage": {"input_tokens": 1000, "output_tokens": 9}}}
+        head = self.rows()[:3]
+        self.write(self.PATH % SID, head + [said(1, "# AGENTS.md instructions"), said(2, "x"), used(1, 3), used(2, 4), said(5, "y"), used(3, 6)])
+        self.assertEqual([len(x) for x in self.ask("codex")["spend"]], [2, 1])
 
     def test_old_records(self):      # 旧版没有逐次用量，从累计里取，重复报的不重算
         rows = [r for r in self.rows() if r["type"] != "token_usage_record"]
@@ -390,6 +424,20 @@ class Antigravity(Case):
         c.close()
         self.assertEqual(self.ask("antigravity", state=self.state)["output"], 5500)
 
+    def test_spend(self):
+        """请求写出的头一步在哪条提问后面，就算哪条的。"""
+        path = self.write(".gemini/antigravity-cli/conversations/%s.db" % SID, "")
+        p, c = self.pack, sqlite3.connect(path)
+        c.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB, size INTEGER)")
+        c.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB)")
+        c.executemany("INSERT INTO steps VALUES (?, ?, ?)", [(i, 14 if i in (0, 200) else 15, b"") for i in (0, 1, 2, 200, 201)])
+        for i, step in enumerate((1, 2, 201)):
+            packed = p((1, step))[1:]
+            c.execute("INSERT INTO gen_metadata VALUES (?, ?, 0)", (i, p((1, p((3, 1535), (4, p((2, 2000), (3, 500), (5, 8000))), (19, b"gemini-4-helium"))), (2, packed))))
+        c.commit()
+        c.close()
+        self.assertEqual([len(x) for x in self.ask("antigravity")["spend"]], [2, 1])
+
 
 class Pi(Case):
     PATH = ".pi/agent/sessions/--x--/2026-12-22T00-00-00-000Z_%s.jsonl" % SID
@@ -427,6 +475,10 @@ class Pi(Case):
         self.assertEqual((s["workspace"], s["model"], s["provider"], s["effort"], s["level"]), ("project", "DeepSeek V4.1 Flash", "qoder-cn", "high", [2, 3]))
         self.assertEqual((s["used"], s["size"], s["quotas"], s["balance"]), (10300, 1000000, [], None))
         self.assertEqual(s["cost"][0][0], "CNY")
+        self.assertAlmostEqual(sum(map(sum, s["spend"])) * U.YUAN, s["cost"][0][1], 3)      # 折成美元
+        ask = {"type": "message", "message": {"role": "user", "content": "x"}}
+        self.raw(self.PATH, self.start() + [dict(ask, timestamp=ts(0)), self.reply(1, 2, 200), self.reply(4, 2, 200), dict(ask, timestamp=ts(20)), self.reply(21, 2, 200)])
+        self.assertEqual([len(x) for x in self.ask("pi")["spend"]], [2, 1])
 
     def test_cost(self):      # 表里没有的用 Pi 自己算的；自动选模型的按实际用的那个；都没有就不给总数
         self.raw(self.PATH, self.start() + [self.reply(1, 1, 200, "x", "unheard-of", cost=0.5)])

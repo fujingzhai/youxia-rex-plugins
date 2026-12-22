@@ -5,7 +5,7 @@ local max, min = math.max, math.min
 -- 能显示的数据，默认要不要
 M.SHOW = {
   workspace = true, model = true, provider = true, effort = true, input = true, cache_read = true, cache_left = true, cache_hit = true, cache_miss = true, output = true, speed = true,
-  context = true, compact = true, cost = true, five_hour = true, week = true, balance = true,
+  context = true, compact = true, cost = true, spend = true, five_hour = true, week = true, balance = true,
 }
 -- 标在数字旁边的字。上下文和额度默认不标：圆环的次序固定，下面写的总量和重置时间也认得出来
 M.LABELS = {
@@ -78,9 +78,9 @@ function M.palette(colors, style)
   local out = {}
   for name, color in pairs(colors) do if type(color) == "string" then out[name] = style{ fg = color } end end
   return setmetatable(out, { __index = function(all, key)
-    local name, t = key:match("^(.*)@(.*)$")
+    local name, kind, t = key:match("^(.*)([@~])(.*)$")      -- 渐变色里的一点。@ 用于模型名，加粗；~ 用于柱子
     if not name then return nil end
-    local made = style{ fg = M.blend(colors[name], tonumber(t)), bold = true }
+    local made = style{ fg = M.blend(colors[name], tonumber(t)), bold = kind == "@" or nil }
     rawset(all, key, made)
     return made
   end })
@@ -210,6 +210,8 @@ function M.items(u, set, now)
     if u.cost_guess and #d.cost > 0 then d.cost_more = { "*", "dim" } end      -- 有的型号还没有单价，按上一代的算
     if #d.cost == 0 then d.cost[1] = { u.cost and "$0.00" or "$--", "dim" } end      -- 有一次请求查不到单价，就不给总数
   end
+
+  if show.spend then d.spend, d.tint = u.spend, maker(u.model or "") end
 
   if show.context then
     local g = { name = labels.context, room = 4 }

@@ -80,6 +80,26 @@ def branch(entries, leaf):
     return seen
 
 
+def claude_prompt(d):
+    """Claude 的这条记录里用户提问的文字；不是提问就给空串。忙时排队发出的提问记在 attachment 里。"""
+    if d.get("type") == "user":
+        a, content = d, (d.get("message") or {}).get("content")
+        if d.get("isCompactSummary") or d.get("isVisibleInTranscriptOnly"):
+            return ""
+    elif d.get("type") == "attachment" and (d.get("attachment") or {}).get("type") == "queued_command":
+        a = d["attachment"]
+        content = a.get("prompt")
+    else:
+        return ""
+    if a.get("isMeta") or (a.get("origin") or {}).get("kind", "human") != "human":
+        return ""
+    text = blocks_text(content).strip()
+    command = COMMAND.search(text) if d["type"] == "user" and text.startswith("<command-") else None
+    if command and command.group(2).strip():
+        text = command.group(1).strip() + " " + command.group(2).strip()
+    return "" if text.startswith(CLAUDE_SKIP) else text
+
+
 def claude(sid):
     base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
     path = newest(glob.glob(os.path.join(base, "projects", "*", sid + ".jsonl")))
@@ -97,25 +117,20 @@ def claude(sid):
         kind = d.get("type")
         if kind in ("user", "assistant") and uid:
             leaf = uid
-        if kind == "user":
-            origin = (d.get("origin") or {}).get("kind", "human")
-            if d.get("isMeta") or d.get("isCompactSummary") or d.get("isVisibleInTranscriptOnly") or origin != "human":
-                continue
-            text = blocks_text((d.get("message") or {}).get("content")).strip()
-            command = COMMAND.search(text) if text.startswith("<command-") else None
-            if command and command.group(2).strip():
-                text = command.group(1).strip() + " " + command.group(2).strip()
-        elif kind == "attachment" and (d.get("attachment") or {}).get("type") == "queued_command":
-            a = d["attachment"]
-            if a.get("isMeta") or (a.get("origin") or {}).get("kind", "human") != "human":
-                continue
-            text = blocks_text(a.get("prompt")).strip()
-        else:
-            continue
-        if text and not text.startswith(CLAUDE_SKIP):
+        text = claude_prompt(d)
+        if text:
             found.append((uid, (text, d.get("timestamp"))))
     live = set().union(*(branch(parents, end) for end in ends + [leaf]))
     return path, [t for u, t in found if u in live] or [t for _, t in found]
+
+
+def codex_prompt(d):
+    """Codex 的这条记录里用户提问的文字；不是提问就给空串。"""
+    p = d.get("payload")
+    if d.get("type") != "response_item" or not isinstance(p, dict) or p.get("type") != "message" or p.get("role") != "user":
+        return ""
+    text = blocks_text(p.get("content"), ("input_text", "text"), ("input_image", "image")).strip()
+    return "" if CODEX_SKIP.match(text) else text
 
 
 def codex(sid):
@@ -131,10 +146,8 @@ def codex(sid):
         if p.get("type") == "thread_rolled_back":
             n = int(p.get("num_turns") or 0)
             out = out[:-n] if n else out
-        if d.get("type") != "response_item" or p.get("type") != "message" or p.get("role") != "user":
-            continue
-        text = blocks_text(p.get("content"), ("input_text", "text"), ("input_image", "image")).strip()
-        if text and not CODEX_SKIP.match(text):
+        text = codex_prompt(d)
+        if text:
             out.append((text, d.get("timestamp")))
     return path, out
 

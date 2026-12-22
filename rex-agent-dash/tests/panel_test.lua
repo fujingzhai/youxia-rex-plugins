@@ -252,6 +252,57 @@ do
   check("渐变样式", paint["model_gpt@0.00"].bold and paint["model_gpt@0.00"].fg == "#7be0c3" and paint.red.fg == status.COLORS.dark.red and paint.nothing == nil)
 end
 
+-- 每条提问的花费：金额右边一排细柱
+do
+  local function bars(spend, W, more)      -- 每一列有多高、什么颜色；没用到的位置高 0
+    local u = usage{ spend = spend }
+    for k, v in pairs(more or {}) do u[k] = v end
+    local rows, out = lay(u, set(), W or 29, 18), {}
+    for k, row in ipairs{ rows[#rows], rows[#rows - 1] } do
+      for _, s in ipairs(row) do
+        if s[2]:byte() == 226 and s[2]:byte(2) >= 160 and s[2]:byte(2) < 164 then
+          local bits, n = (s[2]:byte(2) - 160) * 64 + s[2]:byte(3) - 128, 0
+          for _, b in ipairs{ 64, 4, 2, 1 } do if math.floor(bits / b) % 2 == 1 then n = n + 1 end end
+          local at = out[s[1]] or { tall = 0, color = s[3] }
+          out[s[1]], at.tall = at, at.tall + (s[3] == "track" and 0 or n)
+          check("上半截接着下半截", k == 1 or at.tall == 4 + n and at.color == s[3], s[1])
+        end
+      end
+    end
+    local list = {}
+    for x = 0, (W or 29) - 1 do if out[x] then list[#list + 1] = out[x] end end
+    return list, rows
+  end
+  local function tall(list) local t = {} for i, b in ipairs(list) do t[i] = b.tall end return table.concat(t, " ") end
+  local flat = lay(usage(), set(), 29, 18)
+  local list, rows = bars({})
+  check("还没花钱是一排暗点", #list == 20 and tall(list) == ("0 "):rep(19) .. "0" and list[1].color == "track", tall(list))
+  check("比单写金额多一行", #rows == #flat + 1, #rows)
+  check("金额在左边", rows[#rows][1][1] == 0 and rows[#rows][1][2] == "≈" and rows[#rows][2][2] == "$1.53")
+  list = bars{ { 1, 1, 1 }, { 8 } }
+  check("一次请求一根，越贵越高", tall(list) == "2 2 2 8" .. (" 0"):rep(16), tall(list))
+  check("同一条提问同一个颜色", list[1].color == "model_gpt~0.00" and list[3].color == list[1].color and list[4].color == "model_gpt~1.00", list[4].color)
+  local many = {}
+  for i = 1, 40 do many[i] = 1 end
+  list = bars{ many, many }
+  check("请求多了就并，每条提问分到一样多", tall(list) == ("8 "):rep(19) .. "8" and list[10].color == "model_gpt~0.00" and list[11].color == "model_gpt~1.00", tall(list))
+  list = bars{ { 1, 1, 1, 1, 1, 1, 1 }, many }
+  check("并得不匀也不改变高低", tall(list):gsub("8", "") == (" "):rep(19), tall(list))
+  local long = {}
+  for i = 1, 300 do long[i] = { i == 1 and 40 or i == 300 and 40 or 1, 0 } end
+  list = bars(long)
+  check("几百条也从头画到尾", #list == 20 and list[1].tall == 8 and list[20].tall == 8 and list[10].tall < 8, tall(list))
+  local a, b = bars({ { 1 } }, 29, { cost = { { "USD", 1 } } }), bars({ { 1 } }, 29, { cost = { { "USD", 99 } } })
+  check("金额多一位，柱子不挪动", #a == #b, #a .. " " .. #b)
+  check("两种货币，柱子让出位置", #bars({ { 1 } }, 29, { cost = { { "USD", 22.9 }, { "CNY", 6.2 } } }) == 12)
+  check("太窄就只写金额", #(select(2, bars({ { 1 } }, 14))) == #lay(usage(), set(), 14, 18))
+  check("不够高也只写金额", #lay(usage{ spend = { { 1 } } }, set(), 29, #flat) == #flat)
+  check("可以不要柱子", #lay(usage{ spend = { { 1 } } }, set{ show = { spend = false } }, 29, 18) == #flat)
+  check("只要柱子就铺满", #lay(usage{ spend = { { 1 } } }, set{ show = { "spend" } }, 29, 18)[3] == 29)
+  local paint = status.palette(status.COLORS.dark, function(x) return x end)
+  check("柱子不加粗", not paint["model_gpt~0.50"].bold and paint["model_gpt@0.50"].bold and paint["model_gpt~0.50"].fg == paint["model_gpt@0.50"].fg)
+end
+
 -- 剩余与已用：数字和圆环换个说法，颜色只看还剩多少
 do
   local a, b = status.items(usage(), set(), NOW).gauges, status.items(usage(), set{ quota = "used" }, NOW).gauges
@@ -399,6 +450,10 @@ for i = 1, runs do
   local u = usage{ workspace = WS[R(#WS)], model = MODELS[R(#MODELS)], provider = PROVIDERS[R(#PROVIDERS)], effort = EFFORTS[R(#EFFORTS)], level = R(5) > 1 and ({ { 2, 3 }, { 4, 4 }, { 1, 5 }, { 6, 7 }, { 1, 1 } })[R(5)], input = big(), output = big(), cache_read = R(4) == 1 and 0 or big(),
     speed = R(5) > 1 and R() * 400, cost = R(9) > 1 and ({ {}, { { "USD", 10 ^ (R() * 5) } }, { { "USD", 10 ^ (R() * 4) }, { "CNY", 10 ^ (R() * 4) } } })[R(3)], used = R(9) > 1 and 10 ^ (R() * 6), balance = ({ false, false, R() * 1e6, R(9999), "$12.50" })[R(5)], size = ({ 200000, 400000, 1048576, 0 })[R(4)] }
   u.cache_until, u.cache_gone, u.misses, u.folded, u.cost_guess = R(3) > 1 and NOW + R(-60, 3700) or nil, R(2) == 1, ({ 0, 3, 120 })[R(3)], ({ 0, 2, 34 })[R(3)], R(3) == 1
+  if R(3) > 1 then
+    u.spend = {}
+    for k = 1, math.floor(10 ^ (R() * 2.3)) - 1 do u.spend[k] = {} for j = 1, R(R(32)) do u.spend[k][j] = R(5) == 1 and 0 or 10 ^ (R() * 4 - 3) end end
+  end
   u.quotas = {}
   if R(4) > 1 then u.quotas[1] = { left = R(0, 100), resets_at = R(3) > 1 and NOW + R(18000) or nil, minutes = 300 } end
   if R(4) > 1 then u.quotas[#u.quotas + 1] = { left = R(0, 100), resets_at = NOW + R(604800), minutes = R(9) == 1 and 43200 or 10080 } end

@@ -26,9 +26,14 @@ import zlib
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)      # 用 python3 -I 运行时不会自己找这里
+sys.dont_write_bytecode = True
+from collect import claude_prompt, codex_prompt      # 什么算一条提问，与大纲用同一套判断
 HOME = os.path.expanduser("~")
-VERSION = 5
+VERSION = 6
 SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
+PIECES = 32          # 一条提问的花费最多分几段记
+YUAN = 7             # 人民币折成美元再比高低
 MISS_MIN = 2000      # 能从缓存拿到的不到这么多 token，重读了也不计较
 WEEK = 7 * 86400
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]      # 查不到某个模型有几档思考时按这个
@@ -186,7 +191,7 @@ class Tally:
     def __init__(self, sid, state, prices):
         self.prices = prices
         if not state or state.get("v") != VERSION or state.get("sid") != sid or state.get("mark") != prices.mark:
-            state = {"v": VERSION, "sid": sid, "mark": prices.mark, "files": {}, "sum": [0, 0, 0], "speed": {}, "cost": {}, "missing": False, "borrowed": False, "models": [],
+            state = {"v": VERSION, "sid": sid, "mark": prices.mark, "files": {}, "sum": [0, 0, 0], "speed": {}, "cost": {}, "missing": False, "borrowed": False, "models": [], "turns": [],
                      "before": None, "hot": [], "misses": 0, "folded": 0, "until": None, "sure": True}
         self.s = state
 
@@ -213,7 +218,30 @@ class Tally:
                     if isinstance(record, dict):
                         yield record, mine
 
-    def add(self, model, at, fresh, write, write_1h, read, out, fast=False, tokens=True, spent=None):
+    def prompt(self, at):
+        """新的一条提问。at 是时间或步骤号，只要先后可比，和 add 的 where 是同一种。"""
+        turns = self.s["turns"]
+        if at is None or turns and at <= turns[-1][0]:
+            return
+        if len(turns) >= 60:      # 条数一多，早先的只留总数，晚到的也并进去
+            old = turns[-60]
+            old[1:] = [1 << 30, min(1, old[2]), [round(sum(old[3]), 5)] if old[3] else []]
+        turns.append([at, 1, 0, []])      # 从哪里开始、几次请求并成一段、共几次请求、每段花了多少
+
+    def spend(self, where, usd):
+        """把一次请求的花费记到它所属的那条提问里。"""
+        turns = self.s["turns"]
+        if not turns:
+            turns.append([0, 1, 0, []])
+        t = next((t for t in reversed(turns) if where is None or t[0] <= where), turns[0])
+        if len(t[3]) == PIECES and t[2] % t[1] == 0:
+            t[1], t[3] = t[1] * 2, [round(a + b, 5) for a, b in zip(t[3][::2], t[3][1::2])]
+        if t[2] % t[1] == 0:
+            t[3].append(0)
+        t[3][-1] = round(t[3][-1] + usd, 5)
+        t[2] += 1
+
+    def add(self, model, at, fresh, write, write_1h, read, out, fast=False, tokens=True, spent=None, where=None):
         if tokens:
             for i, n in enumerate((fresh + write + write_1h, out, read)):
                 self.s["sum"][i] += n
@@ -228,6 +256,7 @@ class Tally:
             self.s["borrowed"] = self.s["borrowed"] or bool(got)
         if got:
             self.s["cost"][got[0]] = self.s["cost"].get(got[0], 0) + got[1]
+            self.spend(at if where is None else where, got[1] / YUAN if got[0] == "CNY" else got[1])
         else:
             self.s["missing"] = True
 
@@ -454,10 +483,12 @@ def claude(sid, tally, now):
         subs = glob.glob(os.path.join(glob.escape(path[:-6]), "**", "*.jsonl"), recursive=True)
         watch = [path]
         for one in [path] + sorted(subs):
-            for d, mine in tally.lines(one, (b'"usage"', b'"user"', b'"compact_boundary"')):
+            for d, mine in tally.lines(one, (b'"usage"', b'"user"', b'"queued_command"', b'"compact_boundary"')):
                 if d.get("cwd") and one == path:      # 开场时所在的目录；之后 cd 到哪里不算
                     s.setdefault("cwd", d["cwd"])
                 side = one != path or bool(d.get("isSidechain"))
+                if not side and claude_prompt(d):
+                    tally.prompt(stamp(d.get("timestamp")))
                 if d.get("type") == "user":      # 提问或工具结果写进来，就是下一次请求发出
                     if not side:
                         mine["asked"] = stamp(d.get("timestamp"))
@@ -637,7 +668,7 @@ def codex(sid, tally, now):
         for one in [path] + codex_children(base, sid):
             side = one != path
             for d, mine in tally.lines(one, (b'"session_meta"', b'"turn_context"', b'"token_usage_record"', b'"token_count"',
-                                            b'"task_started"', b'"thread_settings_applied"', b'"item_completed"', b'"compacted"')):
+                                            b'"task_started"', b'"thread_settings_applied"', b'"item_completed"', b'"compacted"', b'"user"')):
                 codex_line(tally, d, mine, side)
     # 额度是账号的，各场对话共用，取最近一次报上来的
     newest = s.get("limits")
@@ -684,6 +715,9 @@ def codex_line(tally, d, mine, side):
         if not side:
             s.update(model=mine["model"], effort=p.get("effort"), guess=False)
             tally.switch(mine["model"])
+    elif kind == "response_item":
+        if not side and codex_prompt(d):
+            tally.prompt(stamp(d.get("timestamp")))
     elif kind == "compacted":
         if not side:
             tally.fold()
@@ -817,6 +851,8 @@ def antigravity(sid, tally, now):
             try:
                 rows = c.execute("SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx", (s.get("row", -1),)).fetchall()
                 folds = c.execute("SELECT metadata FROM steps WHERE step_type = 23").fetchall()      # 压缩对话的请求只记在步骤里
+                for step, in c.execute("SELECT idx FROM steps WHERE step_type = 14 ORDER BY idx").fetchall():      # 用户的提问
+                    tally.prompt(step)
             finally:
                 c.close()
         except sqlite3.Error:
@@ -825,14 +861,16 @@ def antigravity(sid, tally, now):
         for idx, data in rows:
             s["row"] = idx
             try:
-                m = fields(fields(data).get(1, b""))
+                outer = fields(data)
+                m, steps = fields(outer.get(1, b"")), outer.get(2)      # 后者是这次请求写出的各步的序号
+                step = varint(steps, 0)[0] if isinstance(steps, bytes) and steps else steps if isinstance(steps, int) else when
                 u = fields(m.get(4, b""))
                 took = seconds(m.get(11)) + seconds(m.get(12))
                 model, label = m.get(19, b"").decode(errors="replace"), m.get(21, b"").decode(errors="replace")
             except (IndexError, KeyError, TypeError, AttributeError):
                 continue
             fresh, read, out = number(u.get(2)), number(u.get(5)), number(u.get(3))
-            tally.add(model, when, fresh, 0, 0, read, out)
+            tally.add(model, when, fresh, 0, 0, read, out, where=step)
             tally.pace(model, out, took)
             tally.turn(model, when, fresh + read, read)
             s["model"], s["label"] = model, label or s.get("label")
@@ -849,7 +887,7 @@ def antigravity(sid, tally, now):
                 continue
             s["folds"].append(code)
             s["folded"] += 1      # 重读与否靠提示变没变短来判断，不用管先后
-            tally.add(s.get("codes", {}).get(str(u.get(1))) or s.get("model"), when, number(u.get(2)), 0, 0, number(u.get(5)), number(u.get(3)))
+            tally.add(s.get("codes", {}).get(str(u.get(1))) or s.get("model"), when, number(u.get(2)), 0, 0, number(u.get(5)), number(u.get(3)), where=when)
     label = s.get("label") or (load(os.path.join(base, "settings.json")) or {}).get("model") or ""
     m = re.match(r"(.*?)\s*\((low|medium|high|xhigh|max|thinking)\)$", label, re.I)
     if m:
@@ -885,7 +923,7 @@ def pi(sid, tally, now):
     base = os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(HOME, ".pi", "agent")
     paths = glob.glob(os.path.join(glob.escape(base), "sessions", "*", "*_%s.jsonl" % sid)) if sid else []
     s, path = tally.s, max(paths, key=os.path.getmtime) if paths else None
-    for d, mine in tally.lines(path, (b'"usage"', b'"type":"session"', b'"model_change"', b'"thinking_level_change"', b'"compaction"')) if path else ():
+    for d, mine in tally.lines(path, (b'"usage"', b'"type":"session"', b'"model_change"', b'"thinking_level_change"', b'"compaction"', b'"role":"user"')) if path else ():
         kind, m = d.get("type"), d.get("message") or {}
         if kind == "session":
             s.setdefault("cwd", d.get("cwd"))
@@ -897,6 +935,8 @@ def pi(sid, tally, now):
         elif kind == "compaction":      # 压缩之后占了多少，要等下一次回复才知道
             s["used"] = None
             tally.fold()
+        if m.get("role") == "user":
+            tally.prompt(stamp(d.get("timestamp")))
         u = m.get("usage") if kind == "message" else d.get("usage")
         if not isinstance(u, dict):
             continue
@@ -978,6 +1018,7 @@ def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, e
         "cache_until": s["until"], "cache_gone": s["sure"], "misses": s["misses"], "folded": s["folded"],
         "speed": round(speed[0] / speed[1], 1) if speed else None,
         "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)] or [[r.get("currency", "USD"), 0] for r in rule],
+        "spend": [] if s["missing"] else [t[3] for t in s["turns"] if t[3]],      # 每条提问花了多少，各分成几段，折成美元
         "cost_guess": s["borrowed"],      # 有的型号还没有单价，借了上一代的
         "used": s.get("used", 0), "size": size or 0,
         "quotas": quotas, "balance": balance,

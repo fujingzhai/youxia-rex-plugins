@@ -86,9 +86,10 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 | | `compact` | ⊟ 这场对话压缩过几次，写在上下文总量后面，没有就不写 |
 | | `five_hour`、`week` | 5 小时与每周额度还剩百分之几，下面写多久后重置 |
 | 最下面一行 | `cost` | ≈ 按 API 单价折算的金额，Claude Code 和 Codex 的子代理也算在内。订阅用户并不会被收这笔钱。美国模型用美元，中国模型用人民币，都用过就分别列出 |
+| | `spend` | 金额右边的一排细柱，从左到右是整场对话，越高花得越多，同一条提问用同一个颜色。提问少时，一次请求一根；提问多时，几条并成一根取平均 |
 | | `balance` | 供应商那里的余额或剩余积分：属于某项额度的，写在它的重置时间后面的括号里；其他的单独一行，¤ 开头。要自己[接来源](#自己接额度来源) |
 
-还是零的用淡色。每一行都铺满窗格的宽度：模型和档位写不下时，档位另起一行；数据行挤的时候省去命中率的小数，再窄就分成两行。窗格很窄或只有一项余量时，圆环改成一行进度格；窗格矮时余量合写成一行数字。
+还是零的用淡色。每一行都铺满窗格的宽度：模型和档位写不下时，档位另起一行；数据行挤的时候省去命中率的小数，再窄就分成两行。窗格很窄或只有一项余量时，圆环改成一行进度格；窗格矮时去掉细柱，再矮就把余量合写成一行数字。
 
 思考档位有几档、上下文总共多少，取自 Claude Code、Codex 和 Pi 存在本机的模型表和设置，查不到档位的按五档；Antigravity 不提供这张表，由插件内置。
 
@@ -190,7 +191,7 @@ agents = {
 
 每家只接管一次。之后你自己又改了 agent 的底栏配置，插件不会改回去；想重新接管，运行一次 `python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py`。
 
-内容分成四组：模型与思考档位、token 与速度、上下文与额度、金额。宽的窗格写成一行；放不下时只在组与组之间折行，先是前两组一行、后两组一行，再窄就让模型单独一行。圆环在这里改成细线条，`gauge = "text"` 时只写数字。[显示哪些](#显示哪些内容)、文字和颜色都与大纲用同一套设置。
+内容分成四组：模型与思考档位、token 与速度、上下文与额度、金额。宽的窗格写成一行；放不下时只在组与组之间折行，先是前两组一行、后两组一行，再窄就让模型单独一行。圆环在这里改成细线条，`gauge = "text"` 时只写数字；金额右边没有细柱。[显示哪些](#显示哪些内容)、文字和颜色都与大纲用同一套设置。
 
 | | 接管时改什么 | 要求 |
 |---|---|---|
@@ -308,7 +309,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
     input = true, cache_read = true, cache_left = true, cache_hit = true, cache_miss = true,
     output = true, speed = true,
     context = true, compact = true, five_hour = true, week = true,
-    cost = true, balance = true,
+    cost = true, spend = true, balance = true,
   },
   quota = "left",          -- 额度写剩余；"used" 写已用
   context = "left",        -- 上下文写剩余；"used" 写已用
@@ -503,9 +504,10 @@ The bottom of the outline shows the usage of the conversation, for all four agen
 | | `compact` | ⊟ how many times the conversation was compacted, after the size of the context window; not shown when there were none |
 | | `five_hour`, `week` | Percentage left of the 5-hour and weekly limits, with the time until they reset below |
 | Bottom line | `cost` | ≈ what the tokens would cost at API prices, including subagents in Claude Code and Codex. Subscribers are not charged this. US models are in US dollars and Chinese models in yuan; if you used both, both are shown |
+| | `spend` | The thin bars to the right of the cost: the whole conversation from left to right, taller where more was spent, with one color for each prompt. With few prompts there is a bar for each request; with many, several prompts share a bar that shows their average |
 | | `balance` | Balance or credits left with the provider: in parentheses after the reset time when it belongs to a limit, otherwise on its own line, marked ¤. You need to [connect a source](#connecting-your-own-source) for it |
 
-Anything still at zero is dimmed. Every line fills the width of the pane: when the model and the effort do not fit together, the effort takes its own line; when the figures are tight the cache hit rate loses its decimal, and in a narrower pane they take two lines. In a very narrow pane, or when there is only one of them, the rings become rows of cells; in a short pane they become one line of numbers.
+Anything still at zero is dimmed. Every line fills the width of the pane: when the model and the effort do not fit together, the effort takes its own line; when the figures are tight the cache hit rate loses its decimal, and in a narrower pane they take two lines. In a very narrow pane, or when there is only one of them, the rings become rows of cells; a short pane drops the bars next to the cost first, and then turns the rings into one line of numbers.
 
 The levels of reasoning effort and the size of the context window come from the model lists and settings that Claude Code, Codex and Pi keep on your machine; models whose levels are not listed are taken to have five. Antigravity has no such list, so its levels are built into the plugin.
 
@@ -607,7 +609,7 @@ Some status line scripts do more than display, such as setting the tab title or 
 
 Each agent is taken over only once. If you later change its status line settings yourself, the plugin does not change them back. To take over again, run `python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py`.
 
-The figures form four groups: model and reasoning effort, tokens and speed, context and limits, cost. A wide pane shows them on one line. When they do not fit, lines break only between groups: first two groups on each line, and in a narrower pane the model gets its own line. The rings become thin bars here, or numbers only with `gauge = "text"`. [What is shown](#what-is-shown), the labels and the colors follow the same settings as the outline.
+The figures form four groups: model and reasoning effort, tokens and speed, context and limits, cost. A wide pane shows them on one line. When they do not fit, lines break only between groups: first two groups on each line, and in a narrower pane the model gets its own line. The rings become thin lines here, or numbers only with `gauge = "text"`, and there are no bars next to the cost. [What is shown](#what-is-shown), the labels and the colors follow the same settings as the outline.
 
 | | What is changed | Requires |
 |---|---|---|
@@ -725,7 +727,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
     input = true, cache_read = true, cache_left = true, cache_hit = true, cache_miss = true,
     output = true, speed = true,
     context = true, compact = true, five_hour = true, week = true,
-    cost = true, balance = true,
+    cost = true, spend = true, balance = true,
   },
   quota = "left",          -- limits show what is left; "used" shows what is used
   context = "left",        -- context shows what is left; "used" shows what is used
