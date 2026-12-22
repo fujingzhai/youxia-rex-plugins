@@ -9,7 +9,8 @@ Claude Code 和 Antigravity 只把额度交给状态栏脚本，不写进会话�
 存到 ~/.local/state/rex-agent-dash/quota-<agent>.json，格式：
     {"five_hour": {"left": 剩余百分比, "resets_at": 重置时刻的秒数}, "week": {…}}
 Antigravity 的 Gemini 与其他模型分开计额度，上面这层外再分 "gemini" 和 "3p"；另有 "windows"：{会话 ID: [模型, 到多少 token 自动压缩]}。
-Claude Code 自己累计的总金额按对话存到 cost/<会话 ID>.json：{"usd": 金额}。压缩对话、网页搜索等请求不写进会话记录，只有它算得全。
+Claude Code 自己报的几样按对话存到 cost/<会话 ID>.json：{"usd": 总金额, "model": 模型, "effort": 思考档位, "window": 模型的上下文上限}。
+压缩对话、网页搜索等请求不写进会话记录，总金额只有它算得全；模型等几样是第一次回复之前用的，那时还没有会话记录。
 """
 import json
 import os
@@ -91,21 +92,31 @@ def write(path, data):
     os.replace(draft, path)
 
 
-def save_cost(d):
-    """总金额只增不减，变小了就是没接上原来的数，不记。"""
+def save_session(d):
+    """总金额只增不减，变小了就是没接上原来的数，不记。没报档位的，同一个模型就留着原来的。"""
     sid, total = str(d.get("session_id") or ""), (d.get("cost") or {}).get("total_cost_usd")
-    if not sid.replace("-", "").isalnum() or not isinstance(total, (int, float)) or total <= 0:
+    if not sid.replace("-", "").isalnum():
         return
     path = os.path.join(folder(), "cost", sid + ".json")
     try:
         with open(path, encoding="utf-8") as f:
-            if json.load(f)["usd"] >= total:
-                return
-    except (OSError, ValueError, KeyError, TypeError):      # 这场对话头一次记，顺便清掉很旧的
+            old = json.load(f)
+    except (OSError, ValueError):
+        old = None
+    new = dict(old) if isinstance(old, dict) else {}
+    if isinstance(total, (int, float)) and total > (new.get("usd") or 0):
+        new["usd"] = total
+    model = (d.get("model") or {}).get("id")
+    if model:
+        effort = (d.get("effort") or {}).get("level") or (new.get("effort") if new.get("model") == model else None)
+        new.update(model=model, effort=effort, window=(d.get("context_window") or {}).get("context_window_size"))
+    if not new or new == old:
+        return
+    if old is None:      # 这场对话头一次记，顺便清掉很旧的
         for f in os.scandir(os.path.dirname(path)) if os.path.isdir(os.path.dirname(path)) else ():
             if time.time() - f.stat().st_mtime > KEEP * 86400:
                 os.unlink(f.path)
-    write(path, {"usd": total})
+    write(path, new)
 
 
 def save(agent, d, now=None):
@@ -159,7 +170,7 @@ def hand_over(raw, command):
 
 
 def keep(agent, d):
-    for part in (save, lambda agent, d: agent == "claude" and save_cost(d)):
+    for part in (save, lambda agent, d: agent == "claude" and save_session(d)):
         try:
             part(agent, d)
         except Exception:      # 转存失败也不能耽误状态栏

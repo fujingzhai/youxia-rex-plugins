@@ -1,8 +1,11 @@
 // Claude Code 的底栏。画在输入框下面那一处，不设 statusLine 命令：设了命令，全屏时没内容也占着一行。
-// 写什么由 footer.py 决定，这里只管画；另把额度和总金额交给 quota.py 存下。
+// 写什么由 footer.py 决定，这里只管画；另把额度、总金额和正在用的模型交给 quota.py 存下。
 let view = { show: false, sizes: [] }
 let sid = null      // 正在跟着哪场对话
 let turn = 0
+let effort = null      // 思考档位只写在画面开头的抬头里
+let told = ''
+let queue = Promise.resolve()      // 一份一份地存，免得互相盖掉
 let python = 'python3'
 
 async function settings($) {
@@ -33,18 +36,46 @@ async function follow($, id) {
   if (mine === turn) view = { show: false, sizes: [] }
 }
 
-async function record($, usage) {
+function record($, usage) {
+  return queue = queue.then(() => store($, usage)).catch(() => {})
+}
+
+async function store($, usage) {
   const windows = {}
   for (const w of usage.rateLimits ?? []) {
     windows[w.kind] = { used_percentage: w.percentUsed, resets_at: w.resetsAt ? Date.parse(w.resetsAt) / 1000 : 0 }
   }
-  const stdin = JSON.stringify({ session_id: await $.session.id(), rate_limits: windows, cost: { total_cost_usd: usage.cost?.usd } })
+  const stdin = JSON.stringify({
+    session_id: await $.session.id(), rate_limits: windows, cost: { total_cost_usd: usage.cost?.usd },
+    model: { id: await $.session.model() }, effort: { level: effort }, context_window: { context_window_size: usage.context?.window },
+  })
   await $.process.run([python, '-I', `${$.plugin.root}/../quota.py`, 'claude'], { stdin, timeoutMs: 5000 }).catch(() => {})
+}
+
+// 第一次回复之前没有会话记录，模型和档位由这里报；中途换了也报
+async function tell($) {
+  const now = [await $.session.id(), await $.session.model(), effort].join(' ')
+  if (now === told) return
+  told = now
+  await settings($)
+  await record($, await $.session.usage())
 }
 
 export function register(on) {
   on('classic.SessionStart', ($, e, next) => {      // /clear 或换到别的对话后，不等重画就跟上
     void follow($, e.session_id)
+    void tell($).catch(() => {})
+    return next(e)
+  })
+  on('classic.PostModelSwitch', ($, e, next) => {
+    void tell($).catch(() => {})
+    return next(e)
+  })
+  on('ui.render', { component: 'Welcome' }, ($, e, next) => {
+    if (e.props.isLive) {
+      effort = / with (\w+) effort/.exec(e.props.model)?.[1] ?? null
+      void tell($).catch(() => {})
+    }
     return next(e)
   })
   on('session.measure', async ($, e, next) => {

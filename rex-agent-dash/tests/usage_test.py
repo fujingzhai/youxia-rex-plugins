@@ -708,6 +708,26 @@ class Quota(Case):
         feed(3)
         self.assertEqual(self.ask("claude")["cost"], [["USD", 3]])
 
+    def test_told(self):
+        """第一次回复之前，用 Claude Code 自己报的模型：设置里没写、本机也没有模型目录，照样认得出。"""
+        def opening(model="", effort=None, window=1000000, **more):
+            if model:
+                self.feed("claude", dict({"session_id": SID, "model": {"id": model}, "effort": {"level": effort}, "context_window": {"context_window_size": window}}, **more))
+            s = self.ask("claude")
+            return s["model"], s["effort"], s["size"]
+        self.write(".claude/settings.json", "{}")
+        self.assertEqual(opening(), (None, None, 0))
+        self.assertEqual(opening("claude-opus-5-6[1m]", "xhigh"), ("Opus 5.6", "xhigh", 400000))
+        self.assertEqual(opening("claude-opus-5-6[1m]", cost={"total_cost_usd": 0.5}), ("Opus 5.6", "xhigh", 400000))      # 没报档位，留着原来的
+        self.assertEqual(self.ask("claude")["cost"], [["USD", 0.5]])
+        self.assertEqual(opening("claude-haiku-5-5", window=200000), ("Haiku 5.5", None, 200000))      # 换了模型，档位不沿用
+        self.assertEqual(self.ask("claude")["cost"], [["USD", 0.5]])
+        self.write(".claude/settings.json", json.dumps({"model": "opus", "effortLevel": "high"}))
+        self.assertEqual(opening("claude-sonnet-5-6"), ("Sonnet 5.6", "high", 400000))      # 启动时另指定了模型，以报的为准
+        self.assertEqual(opening("glm-5.4", window=128000)[::2], ("glm-5.4", 128000))      # 别家的模型
+        self.write(Claude.PATH, [Claude.reply(self, 1, 2, 200, model="claude-opus-5-5")])
+        self.assertEqual(self.ask("claude")["model"], "Opus 5.5")      # 有了回复以记录为准
+
     def test_bad_input(self):
         r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "quota.py"), "claude", "/bin/cat"], env=self.env,
                            input="不是 JSON", text=True, capture_output=True)

@@ -441,11 +441,11 @@ def claude_settings(base, cwd):
     return files, [d for d in map(load, files) if isinstance(d, dict)]
 
 
-def claude_default(scopes, newest):
-    """还没有回复时，按设置推出会用的模型和思考档位。newest 是最近一份模型表，新的型号在前。"""
-    model = next((d["model"] for d in scopes if isinstance(d.get("model"), str)), "")
-    model = re.sub(r"\[1m\]$", "", model.lower())
-    if not model.startswith("claude-"):      # opus、sonnet 这样的别名，指最新的那个
+def claude_default(scopes, newest, told=""):
+    """还没有回复时用的模型和思考档位。told 是 Claude Code 自己报的模型，没报才按设置推。newest 是最近一份模型表，新的型号在前。"""
+    model = told or next((d["model"] for d in scopes if isinstance(d.get("model"), str)), "")
+    model = re.sub(r"\[1m\]$", "", model if told else model.lower())
+    if not told and not model.startswith("claude-"):      # opus、sonnet 这样的别名，指最新的那个
         family = "opus" if model == "opusplan" else model
         model = next((m for m in newest if family and m.startswith("claude-%s-" % family)), "")
     name = re.sub(r"-\d{8}$", "", model)
@@ -531,7 +531,8 @@ def claude(sid, tally, now):
         close(result, mine)
     # 压缩对话、网页搜索等请求不在记录里，以 Claude Code 自己累计的总额为准（quota.py 存的）。
     # 刚回复完它会慢一拍，那时记录算出的可能更大。别家的模型它不知道单价，用户自定了单价的也不能用它
-    total = number((load(cost_file(sid)) or {}).get("usd")) if sid else 0
+    told = (load(cost_file(sid)) if sid else None) or {}
+    total = number(told.get("usd"))
     if total and all("claude" in (m or "").lower() and not tally.prices.custom(m) for m in result.s["models"]):
         result.s["cost"]["USD"] = total if result.s["borrowed"] else max(total, result.s["cost"].get("USD", 0))
         result.s["missing"] = result.s["borrowed"] = False
@@ -543,9 +544,10 @@ def claude(sid, tally, now):
     files, scopes = claude_settings(base, s.get("cwd") or tally.cwd)
     model = s.get("model")
     if not model:
-        model, result.s["effort"] = claude_default(scopes, [m.get("id") or "" for m in newest])
-        result.s["effort"] = result.s["effort"] or ((catalog.get(model) or {}).get("runtime") or {}).get("default_effort")
-    size = ((catalog.get(model) or {}).get("runtime") or {}).get("max_input_tokens") or 200000
+        model, effort = claude_default(scopes, [m.get("id") or "" for m in newest], told.get("model") or "")
+        result.s["effort"] = told.get("effort") or effort or ((catalog.get(model) or {}).get("runtime") or {}).get("default_effort")
+    window = told.get("window") if model and re.sub(r"\[1m\]$", "", told.get("model") or "") == model else None
+    size = ((catalog.get(model) or {}).get("runtime") or {}).get("max_input_tokens") or window or 200000
     if s.get("used", 0) > size:
         size = 1000000
     version = tuple(int(n) for n in re.findall(r"\d+", s.get("version") or "")[:3]) or AUTO_SINCE

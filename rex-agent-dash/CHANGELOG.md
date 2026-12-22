@@ -1,5 +1,9 @@
 # 变更记录
 
+## [0.12.2] - 2026-12-23
+
+- 修复：Claude Code 的设置文件里没写 `model` 时（用默认模型就是这样），第一次回复之前不显示模型、思考档位和上下文总量。现在由 Claude Code 自己报，启动时用 `--model`、`--effort` 指定的也立即显示对。新开的 Claude Code 会话生效。
+
 ## [0.12.1] - 2026-12-23
 
 - 修复：Codex 和 Antigravity 不向 Rex 登记会话编号，大纲列不出它们的提问；没装 Rex 钩子的 Claude Code、1.6.1 及以前的 Pi 也是这样。现在由底栏程序告诉大纲；Codex 的写在窗格标题里，接管时在 `config.toml` 的 `terminal_title` 末尾加上 `thread-id`，Rex 的标签和窗格上不显示这串编号，别的终端里会看到。已经接管过的会自动补上，新开的 Codex 会话生效。

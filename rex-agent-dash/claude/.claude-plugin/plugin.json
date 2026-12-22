@@ -1,6 +1,6 @@
 {
   "name": "rex-agent-dash",
-  "version": "0.12.0",
+  "version": "0.12.2",
   "description": "Shows the rex-agent-dash status under the prompt while its side panel is not open, and records the plan limits and session cost for that panel.",
   "license": "MIT",
   "repository": "https://github.com/fujingzhai/youxia-rex-plugins"
