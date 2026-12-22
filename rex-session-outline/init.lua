@@ -7,7 +7,7 @@ local agents = require(NAME .. ".agents")
 local seek = require(NAME .. ".seek")
 
 local M = {}
-local FLOAT, BOTH = 38, 72      -- 浮出时的列数；后者是旁边还要显示用量时
+local FLOAT = 38      -- 浮出时的列数
 
 -- 某个窗格在标签里的位置 {x, y, w, h}，按标签大小的比例
 local function rect_of(node, id)
@@ -34,7 +34,7 @@ local function look(session_id, block_id)
   end
 end
 
--- 大纲对着哪个窗格、是哪家 agent
+-- 大纲对着哪个窗格、那里是哪家 agent
 local function target(outline)
   local about = rex.block.call("com.youxia.outline", "about", { block_id = outline }) or {}
   return about.from, about.who
@@ -57,15 +57,16 @@ end
 local function step(ctx, name, each)
   local at = look(ctx.session_id, ctx.block_id)
   if not at then return false end
-  local from, outline = ctx.block_id, nil
+  local from, outline, known = ctx.block_id, nil, nil
   if at.open then
-    local beside = target(at.open)
+    local beside, kind = target(at.open)
     if at.open == ctx.block_id then from = beside end
-    if from == beside then outline = at.open end
+    if from == beside then outline, known = at.open, kind end
   end
   local who = from and agents.present(from, ctx.session_id)
   if not outline and not (who and each[who]) then return false end
-  if who == "codex" or who == "pi" then
+  who = who or known
+  if seek.wary(who) then
     local got = rex.block.call("com.superlogical.terminal", "format", {
       block_id = from, format = "text", area = { from = { tag = "active", x = 0, y = 0 } } })
     if seek.claims(got and got.content, who, name) then return false end
@@ -121,8 +122,7 @@ function M.setup(options)
         return
       end
       local r = at.rect or { 0, 0, 1, 1 }
-      local wide = own and #own.status > 0 and BOTH or FLOAT
-      local w, h = math.min(r[3] * 0.9, r[3] * wide / cols), r[4] * 0.7
+      local w, h = math.min(r[3] * 0.9, r[3] * (options.float or FLOAT) / cols), r[4] * 0.7
       local _, err = rex.session.new_layer{
         session_id = ctx.session_id, window_id = at.window_id, focus = true, layout = dock.layout(ctx.session_id, ctx.block_id),
         bounds = { r[1] + (r[3] - w) / 2, r[2] + (r[4] - h) / 2, w, h },      -- agent 窗格的正中

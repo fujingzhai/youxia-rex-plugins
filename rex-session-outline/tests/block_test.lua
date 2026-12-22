@@ -63,7 +63,9 @@ local function world(seed)
   local function spawn(at, f) W.tasks[#W.tasks + 1] = { at = at, co = coroutine.create(f) } end
   local style = function(s) return s end
   local types
-  W.set = agents.resolve{ time = seed % 4 ~= 0, gauge = seed % 5 == 0 and "cells" or "ring", status = seed % 7 ~= 0 }
+  W.set = agents.resolve{ time = seed % 4 ~= 0, gauge = ({ "ring", "cells", "text" })[seed % 5] or "ring", show = seed % 7 ~= 0,
+    lines = 1 + seed % 3, count = seed % 5 ~= 1, arrows = seed % 6 ~= 1, quota = seed % 2 == 0 and "used" or "left" }
+  if seed % 11 == 0 then W.set.claude.show.workspace = false end
   io.open = function(path, ...)      -- 会话记录的大小
     if path ~= "假记录" then return open(path, ...) end
     return { seek = function() return W.size end, read = function() return "" end, close = function() end }
@@ -89,7 +91,7 @@ local function world(seed)
         W.metered = true
         return { ok = true, stdout = { state = argv[5], watch = { "假记录" }, status = {
           workspace = "AI-Space", model = "Opus 5.6", effort = R(4) > 1 and "xhigh" or nil, input = size, output = size, cache_read = 10 ^ R(0, 9),
-          speed = R(3) > 1 and 98.5 or nil, cost = R(5) > 1 and { { "USD", 10 ^ (R() * 4) } } or nil, context = R(0, 100),
+          speed = R(3) > 1 and 98.5 or nil, cost = R(5) > 1 and { { "USD", 10 ^ (R() * 4) } } or nil, used = R(0, 400000), size = 400000,
           quotas = R(3) > 1 and { { left = R(0, 100), minutes = 300, resets_at = os.time() + R(18000) } } or {} } } }
       end
       nap(R() * 2)
@@ -209,7 +211,7 @@ for seed = first, first + runs - 1 do
     check("条数对不上 " .. seed, #c.prompts == #W.prompts, #c.prompts .. " / " .. #W.prompts)
     check("还卡在跳转里 " .. seed, not c.busy)
     check("报错提示没有消掉 " .. seed, not c.note, c.note)
-    if #W.set.claude.status > 0 then
+    if status.wanted(W.set.claude.show) then
       check("用量不是最新的 " .. seed, c.usage and c.usage.input == W.size and c.meter.state == (c.sid or "-"), (c.usage and c.usage.input or "没有") .. " / " .. W.size .. " " .. tostring(c.meter and c.meter.state) .. " " .. tostring(c.sid))
     else check("关了还在算用量 " .. seed, not W.metered) end
   end

@@ -21,11 +21,10 @@ local DOUBT = 5          -- 凭画面断定换了对话，过这么久还对不�
 local SHOW = 1           -- 停止滚动后，滚动条再显示几秒
 local AGAIN = 0.6        -- 这么短的时间里又点同一处，算同一次点击
 local LINGER = 3         -- 焦点落在窄栏上又没有下文时，过几秒还给对话
-local HEAD = 2           -- 顶上留给 ▲▼ 和计数的行数
+local HEAD = 2           -- 顶上留给工作目录、▲▼ 和计数的行数，都不显示就不留
 local IDLE = 60          -- 记录没变时，隔这么久也重算一次用量：别的对话会用掉同一份额度
 local TONE = 5           -- 多久看一次主题换没换深浅
-local BESIDE = 60        -- 浮出时至少这么宽，用量才排在大纲右边，否则排在下面
-local ASIDE = 28         -- 排在右边时占的列数
+local SHARE = 0.45       -- 用量最多占窗格高度的比例
 local SPARE = 300        -- 不显示、只管跳转的那种，这么多秒没人按就关掉
 
 local style = rex.tui.style
@@ -112,9 +111,15 @@ local function identify(self)
   if sid and who then return who, sid end
 end
 
--- 对这家 agent 生效的设置
-local NONE = { time = true, gauge = "ring", status = {} }
-local function own(self) return (SET.agents or {})[self.cache.kind or ""] or NONE end
+-- 对这家 agent 生效的设置。还没认出是哪家时，按不显示用量的 Pi 来
+local NONE = kinds.resolve{}.pi
+local function own(self)
+  local c, all = self.cache, SET.agents or {}
+  return all[c.kind or c.who or ""] or all.pi or NONE
+end
+
+-- 顶上占几行
+local function head(set) return (set.show.workspace or set.arrows or set.count) and HEAD or 0 end
 
 -- 标题与 agent 窗格一致：顶栏显示的是 label，焦点在大纲上时标签页显示的是 title
 local function entitle(self)
@@ -136,7 +141,7 @@ local function turn_to(self, who, sid)
   local u = c.usage      -- 模型和额度先照旧，其余从零算起
   c.meter, c.measuring, c.due = nil, nil, 0
   c.usage = u and { workspace = u.workspace, model = u.model, effort = u.effort, quotas = u.quotas,
-    input = 0, output = 0, cache_read = 0, cost = {}, context = 100 }
+    input = 0, output = 0, cache_read = 0, cost = {}, used = 0, size = u.size }
 end
 
 -- 对话换了或记录变长了，就重读提问
@@ -184,7 +189,7 @@ local function measure(self)
   local kind, cwd = kinds.present(self.options.from)
   if sid ~= c.sid then return end      -- 问的工夫里换了对话，由新的一轮去算
   c.kind, c.cwd = c.who or kind or c.kind, cwd or c.cwd
-  if c.kind and #own(self).status > 0 then
+  if c.kind and status.wanted(own(self).show) then
     local r = rex.exec({ PYTHON, "-I", script("usage.py") or "usage.py", c.kind, sid or "-" },
       { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices } })
     if sid ~= c.sid then return end
@@ -195,7 +200,7 @@ local function measure(self)
       local same = m and table.concat(m.watch, "\n") == table.concat(watch, "\n")
       c.meter = { state = got.state, watch = watch, trace = same and before or nil, at = now }
       local u, last = got.status, c.usage
-      if not u.model and last then u.model, u.effort = last.model, last.effort end      -- 新对话还没有记录，先照旧
+      if not u.model and last then u.model, u.effort, u.size = last.model, last.effort, last.size end      -- 新对话还没有记录，先照旧
       c.usage = u
     end
   end
@@ -205,7 +210,7 @@ end
 
 -- 主题是深是浅，决定用哪套颜色
 local function tone(self)
-  if #own(self).status == 0 then return end
+  if not status.wanted(own(self).show) then return end
   local corner = { from = { tag = "screen", x = 0, y = 0 }, to = { tag = "screen", x = 1, y = 0 } }
   local got = agent(self, "format", { format = "vt", extra_palette = true, area = corner })
   local dark = status.dark(got and got.content)
@@ -538,7 +543,7 @@ end
 -- 点按或拖动滚动条：滑块中间对准指针
 local function slide(self, y)
   local c, bar = self.cache, self.cache.bar
-  local part = (y - HEAD - 1 - (bar.thumb - 1) / 2) / math.max(1, bar.room - bar.thumb)
+  local part = (y - bar.y - (bar.thumb - 1) / 2) / math.max(1, bar.room - bar.thumb)
   scroll_to(self, math.floor(part * c.most + 0.5))
 end
 
@@ -552,7 +557,7 @@ end
 -- 同一次点击收到了两下：补的一下和用户自己的第二下。▲ ▼ 连点则各算各的
 local function repeated(self, y)
   local c, now = self.cache, rex.time.monotonic()
-  local same = c.hit and now - c.hit < AGAIN and math.abs(y - c.hit_y) <= 1 and (c.used or y ~= 1)
+  local same = c.hit and now - c.hit < AGAIN and math.abs(y - c.hit_y) <= 1 and (c.used or y ~= 1 or not c.arrows)
   c.used = true
   if not same then c.hit, c.hit_y = now, y end
   return same and not c.hover
@@ -560,7 +565,8 @@ end
 
 List.on.mouse = function(self, e)
   local c = self.cache
-  local row = c.rows and e.x <= c.wide_list and c.rows[e.y] or nil      -- 点在哪一条上；用量那边不算
+  local row = c.rows and c.rows[e.y] or nil      -- 点在哪一条上
+  local a = e.y == 1 and c.arrows
   if e.kind == "wheel" then
     if c.top and c.most > 0 then scroll_to(self, c.top + e.dy) end      -- 滚得快时几格并成一次，dy 是格数
   elseif e.kind == "move" then
@@ -572,12 +578,12 @@ List.on.mouse = function(self, e)
     local click = e.kind == "press" or not c.pressed      -- 只等到松开的（按下那一下被 App 拿去切换焦点了）也算点击
     c.pressed = e.kind == "press"
     local held = c.grab
-    c.grab = c.pressed and c.bar ~= nil and e.x == c.bar.x and e.y > HEAD and e.y <= HEAD + c.bar.room
+    c.grab = c.pressed and c.bar ~= nil and e.x == c.bar.x and e.y >= c.bar.y and e.y < c.bar.y + c.bar.room
     if c.grab then slide(self, e.y)
     elseif held then scroll_to(self, c.top)      -- 松开滑块，重新计时隐去
     elseif not click or repeated(self, e.y) then
-    elseif e.y == 1 and e.x <= 3 then step(self, -1)
-    elseif e.y == 1 and e.x <= 6 then step(self, 1)
+    elseif a and e.x >= a[1] - 1 and e.x <= a[1] + 1 then step(self, -1)
+    elseif a and e.x > a[1] and e.x <= a[2] + 1 then step(self, 1)
     else
       if c.open then unfold(self, row, false) end
       jump(self, row)
@@ -587,36 +593,60 @@ List.on.mouse = function(self, e)
   end
 end
 
-local PAINT = { dark = status.palette(true, style), light = status.palette(false, style) }
+local paints = {}      -- 设置 → 深浅两套画法
+local function paint_of(set, dark)
+  local p = paints[set]
+  if not p then
+    p = { dark = status.palette(set.colors.dark, style), light = status.palette(set.colors.light, style) }
+    paints[set] = p
+  end
+  return dark == false and p.light or p.dark
+end
 
--- 画用量，返回留给大纲的宽和高。平时在下面；浮出又够宽时在右边
-local function board(self, frame)
+-- 在最下面画用量，返回留给大纲的高度
+local function board(self, frame, set)
   local c, w, h = self.cache, frame.width, frame.height
-  local set = own(self)
-  if not c.usage or #set.status == 0 or h < 12 or w < 14 then return w, h end
-  local beside = not self.options.side and w >= BESIDE
-  local W, H = beside and ASIDE or w - 2, beside and h - 2 or math.floor(h * 0.45)
+  if not c.usage or not status.wanted(set.show) or h < 12 or w < 14 then return h end
+  local W, H = w - 2, math.floor(h * SHARE)
   local now = os.time()
   local b = c.board
   if not b or b.usage ~= c.usage or b.W ~= W or b.H ~= H or b.minute ~= math.floor(now / 60) or b.set ~= set then
-    local d = status.items(c.usage, set.status, c.cwd, now)
-    b = { usage = c.usage, W = W, H = H, minute = math.floor(now / 60), set = set, rows = panel.layout(d, W, H, rex.text.width, set.gauge) }
+    local rows = panel.layout(status.items(c.usage, set, now), W, H, rex.text.width, set.gauge)
+    b = { usage = c.usage, W = W, H = H, minute = math.floor(now / 60), set = set, rows = rows }
     c.board = b
   end
-  if #b.rows == 0 then return w, h end
-  local paint = c.dark == false and PAINT.light or PAINT.dark
-  local x, y = 2, h - #b.rows
-  if beside then
-    x, y = w - W, 2
-    for i = 1, h do frame:print(x - 2, i, paint.track("│")) end
-  else frame:print(2, y - 1, paint.track(("─"):rep(W))) end
+  if #b.rows == 0 then return h end
+  local paint, y = paint_of(set, c.dark), h - #b.rows
+  frame:print(2, y, paint.track(("─"):rep(W)))
   for i, row in ipairs(b.rows) do
     for _, s in ipairs(row) do
-      if s[2] ~= "" then frame:print(x + s[1], y + i - 1, s[3] and paint[s[3]](s[2]) or s[2]) end
+      if s[2] ~= "" then frame:print(2 + s[1], y + i, s[3] and paint[s[3]](s[2]) or s[2]) end
     end
   end
-  if beside then return x - 3, h end
-  return w, y - 2
+  return y - 1
+end
+
+-- 顶上一行：工作目录靠左，▲▼ 和计数靠右；不显示工作目录时 ▲▼ 靠左
+local function top_line(self, frame, w, set)
+  local c, measure = self.cache, rex.text.width
+  local n = #c.prompts
+  local place = set.show.workspace and status.place(c.usage, c.cwd)
+  local count = set.count and n > 0 and w > 14 and current(self) .. "/" .. n or nil
+  local right = count and w - 2 * #tostring(n) - 1 or w      -- 按最宽的计数留位置，▲▼ 才不会左右挪
+  c.arrows = nil
+  if count then frame:print(w - #count, 1, dim(count)) end
+  if set.arrows and n > 0 then
+    local a, gap = 2, 3
+    if place and right > 14 then
+      if measure(place) > right - 9 then gap = 2 end      -- 名称放不下就挤一挤
+      a = right - (count and 2 or 1) * gap
+    else place = nil end
+    c.arrows = { a, a + gap }
+    frame:print(a, 1, neighbor(self, -1) and "▲" or dim("▲"))
+    frame:print(a + gap, 1, neighbor(self, 1) and "▼" or dim("▼"))
+    right = a
+  end
+  if place and right > 5 then frame:print(2, 1, dim(panel.clip(place, right - 3, measure))) end
 end
 
 function List:draw(frame)
@@ -626,9 +656,10 @@ function List:draw(frame)
   c.rows, c.bar, c.frame = {}, nil, { w = w, h = h }
   -- 窗格刚开时先按默认的 80×24 画，App 随后才给真实大小。先空着，免得排好又重排
   if not c.sized and w == 80 and h == 24 then return end
-  w, h = board(self, frame)
-  c.wide_list = w
-  local timed = own(self).time
+  local set = own(self)
+  h = board(self, frame, set)
+  local HEAD, timed = head(set), set.time
+  if HEAD > 0 then top_line(self, frame, w, set) end
   local note = c.note or c.failed
   if n == 0 then
     for i, l in ipairs(note and text.wrap(note, math.max(4, w - 4)) or {}) do
@@ -637,20 +668,15 @@ function List:draw(frame)
     return
   end
 
-  frame:print(2, 1, neighbor(self, -1) and "▲" or dim("▲"))
-  frame:print(5, 1, neighbor(self, 1) and "▼" or dim("▼"))
-  local count = current(self) .. "/" .. n
-  if w > 14 then frame:print(w - text.width(count), 1, dim(count)) end
-
-  -- 每条前面是序号，至多两行（右键展开的那条除外），条间空一行；放不下就滚动
+  -- 每条前面是序号，行数有限（右键展开的那条除外），条间空一行；放不下就滚动
   local digits = #tostring(n)
   local left = digits + 3
   local wide = math.max(4, w - left - 1)
-  if c.laid ~= c.prompts or c.wide ~= wide or c.opened ~= c.open or c.timed ~= timed then
-    c.laid, c.wide, c.opened, c.timed, c.items, c.times = c.prompts, wide, c.open, timed, {}, {}
+  if c.laid ~= c.prompts or c.wide ~= wide or c.opened ~= c.open or c.set ~= set then
+    c.laid, c.wide, c.opened, c.set, c.items, c.times = c.prompts, wide, c.open, set, {}, {}
     local before
     for i, q in ipairs(c.prompts) do
-      c.items[i] = i == c.open and fold.full(q.text, wide, text.width) or fold.fold(q.text, wide, 2, text.width)
+      c.items[i] = i == c.open and fold.full(q.text, wide, text.width) or fold.fold(q.text, wide, set.lines, text.width)
       c.times[i] = timed and fold.clock(q.time, before, wide) or nil
       before = q.time or before
     end
@@ -694,7 +720,7 @@ function List:draw(frame)
     local thumb = math.min(room, math.max(2, math.floor(room * room / c.total + 0.5)))
     local from = math.floor(top / most * (room - thumb) + 0.5)
     for y = from, from + thumb - 1 do frame:print(w, HEAD + 1 + y, dim("▕")) end
-    c.bar = { x = w, thumb = thumb, room = room }
+    c.bar = { x = w, y = HEAD + 1, thumb = thumb, room = room }
   end
   if note then frame:print(2, h, warn(fold.fold(note, w - 2, 1, text.width)[1])) end
 end

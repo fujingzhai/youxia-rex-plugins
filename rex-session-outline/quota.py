@@ -12,16 +12,16 @@ Antigravity 的 Gemini 与其他模型分开计额度，上面这层外再分 "g
 """
 import json
 import os
-import subprocess
 import sys
 import time
-from datetime import datetime
+import zlib
 
 WINDOWS = {"claude": (("five_hour", "five_hour"), ("seven_day", "week")), "antigravity": (("5h", "five_hour"), ("weekly", "week"))}
 SAME = 120      # 秒。重置时刻差这么点，算同一个窗口
 
 
 def seconds(text):
+    from datetime import datetime      # 只有 Antigravity 用得着，免得每次都载入
     try:
         return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
     except (AttributeError, ValueError):
@@ -78,7 +78,8 @@ def save(agent, d, now=None):
             old = json.load(f)
     except (OSError, ValueError):
         old = {}
-    if not isinstance(old, dict):
+    account = d.get("email") and "%08x" % zlib.crc32(d["email"].encode())      # 换了账号就从头记
+    if not isinstance(old, dict) or account and old.get("account") not in (None, account):
         old = {}
     sid, now, out = str(d.get("session_id") or ""), now or time.time(), dict(old)
     for group, windows in new.items():
@@ -86,6 +87,8 @@ def save(agent, d, now=None):
             out[group] = merge(old.get(group) or {}, windows, sid, now)
         else:
             out = merge(old, windows, sid, now)
+    if account:
+        out["account"] = account
     if out == old:
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -95,6 +98,25 @@ def save(agent, d, now=None):
     os.replace(draft, path)
 
 
+def hand_over(raw, command):
+    """换成原来的状态栏命令继续跑。进程号和父进程都不变，靠它们认 agent 的脚本照常能用。"""
+    r, w = os.pipe()
+    if len(raw) > 8192:      # 管道一次装不下，由子进程慢慢写
+        if os.fork() == 0:
+            os.close(r)
+            try:
+                with os.fdopen(w, "wb") as f:
+                    f.write(raw)
+            finally:
+                os._exit(0)
+    else:
+        os.write(w, raw)
+    os.close(w)
+    os.dup2(r, 0)
+    os.close(r)
+    os.execvp(command[0], command)
+
+
 def main():
     raw = sys.stdin.buffer.read()
     try:
@@ -102,7 +124,7 @@ def main():
     except Exception:      # 转存失败也不能耽误状态栏
         pass
     if sys.argv[2:]:
-        sys.exit(subprocess.run(sys.argv[2:], input=raw).returncode)
+        hand_over(raw, sys.argv[2:])
 
 
 if __name__ == "__main__":

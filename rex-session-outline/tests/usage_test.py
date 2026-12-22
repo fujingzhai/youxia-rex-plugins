@@ -77,14 +77,14 @@ class Claude(Case):
         self.assertEqual(s["speed"], 100.0)      # 500 个，前后 3 秒和 2 秒
         # Opus 5.6 每百万：输入 4、1h 写 8、读 0.2、输出 20
         self.assertEqual(s["cost"], [["USD", round((20 * 4 + 2000 * 8 + 18000 * .2 + 500 * 20) / 1e6, 4)]])
-        self.assertEqual((s["workspace"], s["model"], s["effort"], s["context"]), ("project", "Opus 5.6", "high", 95))
+        self.assertEqual((s["workspace"], s["model"], s["effort"], s["used"], s["size"]), ("project", "Opus 5.6", "high", 10010, 200000))
 
     def test_subagents_cost_only(self):
         self.write(self.PATH, [self.user(0), self.reply(1, 2, 200)])
         alone = self.ask("claude")
         self.write(".claude/projects/-x/%s/subagents/agent-1.jsonl" % SID, [self.user(0), self.reply(9, 2, 900)])
         both = self.ask("claude")
-        self.assertEqual([alone[k] for k in ("input", "output", "speed", "context")], [both[k] for k in ("input", "output", "speed", "context")])
+        self.assertEqual([alone[k] for k in ("input", "output", "speed", "used")], [both[k] for k in ("input", "output", "speed", "used")])
         self.assertGreater(both["cost"][0][1], alone["cost"][0][1])
 
     def test_prices(self):
@@ -123,7 +123,32 @@ class Claude(Case):
 
     def test_nothing_yet(self):
         s = self.ask("claude", "-")
-        self.assertEqual((s["input"], s["cost"], s["context"], s["quotas"], s["model"]), (0, [], 100, [], None))
+        self.assertEqual((s["input"], s["cost"], s["used"], s["quotas"], s["model"]), (0, [], 0, [], None))
+
+    def test_window(self):
+        """上下文按实际生效的自动压缩窗口算，不按模型的上限。"""
+        def size(settings=None, used=9000, version="2.1.355", model="claude-opus-5-6", local=None, home=None):
+            self.write(".claude/cache/model-catalog/a.json", json.dumps({"catalog": {"config": {"models": [
+                {"id": m, "runtime": {"max_input_tokens": 1000000}} for m in ("claude-opus-5-6", "claude-opus-4-6")]}}}))
+            self.write(".claude/settings.json", json.dumps(settings or {}))
+            self.write("project/.claude/settings.local.json", json.dumps(local or {}))
+            self.write(".claude.json", json.dumps(home or {}))
+            row = dict(self.reply(1, 1, 5, model=model, cache_read_input_tokens=used), version=version, cwd=os.path.join(self.home, "project"))
+            self.write(self.PATH, [row])
+            return self.ask("claude")["size"]
+        mine = {"modelSettings": {"claude-opus-5-6": {"autoCompactWindow": 1000000}}}
+        self.assertEqual(size(), 400000)      # 什么都没设，就是默认的 auto
+        self.assertEqual(size(mine), 1000000)
+        self.assertEqual(size({"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 1000000}, "claude-opus-5-6": {"effortLevel": "high"}}}), 400000)      # 别的模型的不算
+        self.assertEqual(size({"autoCompactWindow": 300000}), 300000)
+        self.assertEqual(size(dict(mine, autoCompactWindow=300000)), 1000000)      # 单给这个模型写的优先
+        self.assertEqual(size(mine, local={"autoCompactWindow": 250000}), 250000)      # 项目里的优先
+        self.assertEqual(size(dict(mine, env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200k"})), 200000)
+        self.assertEqual(size({"autoCompactWindow": 5000000}), 1000000)      # 不超过模型的上限
+        self.assertEqual(size(used=500000), 1000000)      # 续接了更长的对话，压缩之前按上限
+        self.assertEqual(size(version="2.1.300"), 1000000)      # 旧版没有这个默认
+        self.assertEqual(size(model="claude-opus-4-6"), 1000000)
+        self.assertEqual(size(home={"cachedGrowthBookFeatures": {"x": {"windows": {"claude-opus-5-6": 500000}}, "y": True}}), 500000)      # 官方调过
 
 
 class Codex(Case):
@@ -149,7 +174,7 @@ class Codex(Case):
         s = self.ask("codex")
         self.assertEqual((s["input"], s["output"], s["cache_read"], s["speed"]), (400, 400, 600, 40.0))
         self.assertEqual(s["cost"], [["USD", round((400 * 8 + 600 * .4 + 400 * 40) / 1e6, 4)]])
-        self.assertEqual((s["workspace"], s["model"], s["effort"], s["context"]), ("project", "GPT-6.3-Astra", "xhigh", 90))
+        self.assertEqual((s["workspace"], s["model"], s["effort"], s["used"], s["size"]), ("project", "GPT-6.3-Astra", "xhigh", 1000, 10000))
         self.assertEqual([(q["left"], q["minutes"]) for q in s["quotas"]], [(70, 300), (40, 10080)])
 
     def test_old_records(self):      # 旧版没有逐次用量，从累计里取，重复报的不重算
@@ -270,6 +295,25 @@ class Quota(Case):
                            input="不是 JSON", text=True, capture_output=True)
         self.assertEqual((r.stdout, r.returncode), ("不是 JSON", 0))
         self.assertIsNone(self.left())
+
+    def test_hand_over(self):
+        """后面接着的命令像是直接被 agent 叫起来的：输入一字不差，父进程不变。"""
+        d = dict(self.claude("a", 20, U.time.time() + 3600), padding="字" * 60000)
+        r = self.feed("claude", d, "/bin/sh", "-c", "echo $PPID; cat")
+        parent, _, rest = r.stdout.partition("\n")
+        self.assertEqual((int(parent), json.loads(rest)), (os.getpid(), d))
+        self.assertEqual(self.left(), 80)
+
+    def test_account(self):
+        def feed(sid, email, left, hours):
+            reset = U.datetime.fromtimestamp(U.time.time() + hours * 3600, U.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.feed("antigravity", {"session_id": sid, "email": email, "quota": {"gemini-5h": {"remaining_fraction": left, "reset_time": reset}}})
+            return self.ask("antigravity", "-")["quotas"][0]["left"]
+        self.assertEqual(feed("a", "one@example.com", .1, 4), 10)
+        self.assertEqual(feed("b", "one@example.com", .9, 2), 10)      # 同一个账号，更早的窗口是旧数
+        self.assertEqual(feed("c", "two@example.com", .9, 2), 90)      # 换了账号，从头记
+        with open(os.path.join(self.home, ".local/state/rex-session-outline/quota-antigravity.json")) as f:
+            self.assertNotIn("example.com", f.read())
 
     def test_expired(self):
         self.feed("claude", self.claude("a", 80, U.time.time() - 60))

@@ -26,7 +26,7 @@ local function world(options)
       local o = W.outlines[args.block_id]
       if creator == "com.youxia.outline" then
         if not o then return nil, "没有了" end
-        if name == "about" then return { from = o.from } end
+        if name == "about" then return { from = o.from, who = W.kind } end
         W.calls[#W.calls + 1] = name .. " " .. o.from .. (o.hidden and " 隐形" or "")
         return {}
       end
@@ -100,9 +100,21 @@ W.press("_prev", "c"); check("Pi 排模型顺序时 ⌥↑ 放行", W.got() == "
 W.press("_next", "c"); check("Pi 排模型顺序时 ⌥↓ 放行", W.got() == "|c alt+down", W.got())
 
 W = world{}
-W.press("", "a"); local wide = W.bounds[3]
-W = world{ status = false }
-W.press("", "a"); check("旁边要显示用量才开得宽", wide > W.bounds[3], wide .. " " .. W.bounds[3])
+W.screen.a = (" "):rep(90) .. "│                         ✕ \n" .. (" "):rep(90) .. "│↓ 42 more below (opt+↓ to  \n❯ \n"
+W.press("_prev", "a"); check("Claude 的 diff 面板要翻时 ⌥↑ 放行", W.got() == "|a alt+up", W.got())
+W.press("_next", "a"); check("Claude 的 diff 面板要翻时 ⌥↓ 放行", W.got() == "|a alt+down", W.got())
+W.screen.a = "❯ \n"
+W.press("_next", "a"); check("面板关了照常跳", W.got() == "next a 隐形|", W.got())
+W = world{}      -- Claude 的会话列表里不报状态，旁边的大纲知道那是谁
+W.panes.a, W.kind = false, "claude"
+W.made_outline{ from = "a" }
+W.screen.a = "───\n❯ describe a task for a new session\n───\n"
+W.press("_next", "a"); check("会话列表里放行", W.got() == "|a alt+down", W.got())
+
+W = world{}
+W.press("", "a"); check("浮出的宽度", math.abs(W.bounds[3] - 38 / 200) < 1e-9, W.bounds[3])
+W = world{ float = 50 }
+W.press("", "a"); check("浮出的宽度可以改", math.abs(W.bounds[3] - 50 / 200) < 1e-9, W.bounds[3])
 check("全都不常驻就不载入常驻", world{ always_open = false }.settings.always_open == false)
 check("有一家常驻就载入", world{ always_open = false, agents = { pi = { always_open = true } } }.settings.always_open == true)
 

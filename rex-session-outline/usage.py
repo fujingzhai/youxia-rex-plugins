@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
-VERSION = 1
+VERSION = 2
 SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
 WEEK = 7 * 86400
 TAIL = 256 * 1024    # 从别的 Codex 会话末尾读这么多，找最近一次额度
@@ -185,6 +185,10 @@ def window(left, resets_at, minutes, now):
             "resets_at": resets_at if live else None, "minutes": minutes}
 
 
+def place(cwd):
+    return "~" if cwd.rstrip("/") == HOME else os.path.basename(cwd.rstrip("/")) or None
+
+
 def quota_file(agent):
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
     return os.path.join(base, "rex-session-outline", "quota-%s.json" % agent)
@@ -211,6 +215,41 @@ def claude_name(model, catalog):
         return catalog[model]["name"]
     m = re.match(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)", model)
     return "%s %s" % (m.group(1).capitalize(), ".".join(filter(None, m.groups()[1:]))) if m else model
+
+
+MANAGED = ("/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json")
+AUTO = 400000               # Claude Code 给原生 1M 模型定的自动压缩窗口
+AUTO_SINCE = (2, 1, 334)    # 从这一版起
+
+
+def tokens(v):
+    """设置里写的窗口大小：200000、"500k"、"1M"。"""
+    m = re.match(r"(\d+(?:\.\d+)?)([km]?)$", str(v).strip().lower())
+    return max(100000, int(float(m.group(1)) * {"": 1, "k": 1000, "m": 1000000}[m.group(2)])) if m else 0
+
+
+def claude_window(base, model, size, used, cwd, version):
+    """(这场对话实际能用多大的上下文, 看过的设置文件)。
+
+    Claude Code 到了自动压缩窗口就压缩，那往往比模型的上限小。先看环境变量，再按优先级看各级设置，
+    同一份设置里单给这个模型写的优先；都没有就是默认的 auto。
+    """
+    files = list(MANAGED) + [os.path.join(cwd, ".claude", n) for n in ("settings.local.json", "settings.json") if cwd]
+    files = [f for f in files + [os.path.join(base, "settings.json")] if os.path.isfile(f)]
+    name, scopes = re.sub(r"-\d{8}$|\[1m\]$", "", model), [load(f) for f in files]
+    scopes = [d for d in scopes if isinstance(d, dict)]
+    asked = [tokens((d.get("env") or {}).get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")) for d in scopes]
+    for d in scopes:
+        mine = (d.get("modelSettings") or {}).get(name)
+        asked += [tokens((mine if isinstance(mine, dict) else {}).get("autoCompactWindow")), tokens(d.get("autoCompactWindow"))]
+    found = next(filter(None, asked), 0)
+    if not found and size >= 1000000 and version >= AUTO_SINCE and not re.search(r"-4-6$", name):
+        home = load(os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or HOME, ".claude.json"))      # 官方随时会调，本机存着最近一份
+        flags = home.get("cachedGrowthBookFeatures") if isinstance(home, dict) else None
+        tuned = [f["windows"].get(name) for f in (flags or {}).values() if isinstance(f, dict) and isinstance(f.get("windows"), dict)]
+        found = next((w for w in tuned if isinstance(w, int) and w >= 100000), AUTO)
+    # 已经超过窗口却没压缩：续接了一场更长的对话，压缩之前按模型的上限来
+    return found if found and used <= found < size else size, files
 
 
 def claude(sid, tally, now):
@@ -253,6 +292,7 @@ def claude(sid, tally, now):
                     mine["last"] = {"code": code, "row": row, "side": side, "start": mine.get("asked"), "end": at}
                 if not side:
                     s["model"], s["effort"] = m.get("model"), d.get("effort") or s.get("effort")
+                    s["version"] = d.get("version") or s.get("version")
                     s["used"] = row[2] + row[3] + row[4] + row[5]
     # 每个文件最后那条还没定稿，算进这次的结果，不算进进度
     result = Tally(sid, json.loads(json.dumps(s)), tally.prices)
@@ -267,7 +307,9 @@ def claude(sid, tally, now):
     size = ((catalog.get(model) or {}).get("runtime") or {}).get("max_input_tokens") or 200000
     if s.get("used", 0) > size:
         size = 1000000
-    return result, watch + [quota_file("claude")], claude_name(model, catalog), size, saved_quotas("claude", None, now)
+    version = tuple(int(n) for n in re.findall(r"\d+", s.get("version") or "")[:3]) or AUTO_SINCE
+    size, seen = claude_window(base, model, size, s.get("used", 0), s.get("cwd") or "", version)
+    return result, watch + seen + [quota_file("claude")], claude_name(model, catalog), size, saved_quotas("claude", None, now)
 
 
 def close(tally, mine):
@@ -504,12 +546,12 @@ def measure(agent, sid, state, own, now=None):
     s = result.s
     speed = s["speed"].get(s.get("model") or "")
     status = {
-        "workspace": os.path.basename((s.get("cwd") or "").rstrip("/")) or None,
+        "workspace": place(s.get("cwd") or ""),
         "model": name or None, "effort": s.get("effort"),
         "input": s["sum"][0], "output": s["sum"][1], "cache_read": s["sum"][2],
         "speed": round(speed[0] / speed[1], 1) if speed else None,
         "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)],
-        "context": max(0, min(100, round(100 - 100 * s["used"] / size))) if s.get("used") and size else 100,
+        "used": s.get("used") or 0, "size": size or 0,
         "quotas": quotas,
     }
     return {"state": json.dumps(tally.s, separators=(",", ":")), "watch": watch, "status": status}

@@ -190,6 +190,28 @@ do
   check("Codex 有排队的消息", seek.claims("• Queued follow-up inputs\n  ↳ 继续\n    ⌥ + ↑ edit last queued message\n\n› \n", "codex", "prev"))
   check("翻上去的旧提示不算", not seek.claims(queued .. ("一行回答\n"):rep(20), "pi", "prev"))
 end
+do      -- Claude 的 /diff 面板：右侧一栏，列表放不下时两个键都归它；放得下、没开、或只是对话里提到就不归它
+  local function panel(first, list)
+    local out = { (" "):rep(90) .. first }
+    for i = 1, 30 do out[i + 1] = ("  回答第 %d 行"):format(i) .. (" "):rep(75) .. (list[i] or "│") end
+    out[#out + 1] = ("─"):rep(118) .. "\n❯ \n" .. ("─"):rep(118)
+    return table.concat(out, "\n")
+  end
+  local shut, files = "│                         ✕ ", { "│60 files changed +60       ", "│file_1.txt              +1 " }
+  for _, name in ipairs{ "prev", "next" } do
+    local function claims(first, list) return seek.claims(panel(first, list), "claude", name) end
+    check("列表下面还有 " .. name, claims(shut, { files[1], files[2], "│↓ 42 more below (opt+↓ to  ", "│scroll) · 10 not shown     " }))
+    check("翻到底上面还有 " .. name, claims(shut, { files[1], "│↑ 42 more above            ", files[2] }))
+    check("列表放得下 " .. name, not claims(shut, files))
+    check("没开面板只是谈到 " .. name, not claims("", { "↓ 42 more below", "│↓ 42 more below (opt+↓ to  " }))
+    local list = "  Completed\n%s\n❯ %s\n───\n  ⏵⏵ bypass permissions · %s"
+    check("Claude 的会话列表 " .. name, seek.claims(list:format("───", "describe a task for a new session", "? for shortcuts"), "claude", name)
+      and seek.claims(list:format("───", "abc", "enter to create · esc twice to clear · ctrl+f to find"), "claude", name)
+      and seek.claims(list:format("───", "", "enter to open · space to reply · ctrl+x to remove"), "claude", name))
+    check("平常的输入框 " .. name, not seek.claims(list:format("───", "继续", "(shift+tab to cycle) · ← for agents"), "claude", name))
+  end
+  check("只有会抢键的几家才读屏", seek.wary("claude") and seek.wary("codex") and seek.wary("pi") and not seek.wary("antigravity") and not seek.wary(nil))
+end
 
 print(("%d 项，失败 %d"):format(count, fails))
 os.exit(fails == 0)
