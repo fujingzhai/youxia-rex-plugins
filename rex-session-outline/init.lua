@@ -1,8 +1,9 @@
 -- rex-session-outline：当前这场 agent 对话的大纲。平时是右侧一条窄栏，标签已分栏或太窄时改为浮出。
--- 用法（~/.config/rex/init.lua）：require("rex-session-outline").setup{ key = "alt+cmd+o" }
+-- 用法（~/.config/rex/init.lua）：require("youxia-rex-plugins.rex-session-outline").setup()
 
-local names = require("rex-session-outline.names")
-local width = require("rex-session-outline.width")
+local NAME = ... or "rex-session-outline"      -- 自己的模块名，随安装位置而变
+local names = require(NAME .. ".names")
+local width = require(NAME .. ".width")
 
 local M = {}
 local FLAVOR = "com.youxia.outline.list"
@@ -77,8 +78,8 @@ function M.setup(options)
   end
   rex.plugin{
     name = "session-outline",
-    module = "rex-session-outline.block",
-    settings = { python = options.python or "python3", single_click = options.single_click ~= false },
+    module = NAME .. ".block",
+    settings = { module = NAME, python = options.python or "python3", single_click = options.single_click ~= false },
   }
   rex.action{
     name = "session_outline",

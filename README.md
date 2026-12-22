@@ -1,0 +1,118 @@
+# youxia-rex-plugins
+
+[![检查](https://github.com/fujingzhai/youxia-rex-plugins/actions/workflows/check.yml/badge.svg)](https://github.com/fujingzhai/youxia-rex-plugins/actions/workflows/check.yml)
+
+中文 | [English](#english)
+
+自用并持续维护的 [Rex](https://www.superlogical.com/rex) 终端插件合集。整个仓库克隆一次，用哪个就启用哪个。
+
+| 插件 | 当前版本 | 作用 |
+|---|---|---|
+| [rex-session-outline](rex-session-outline) | 0.9.0 | agent 对话的目录：在右侧列出这场对话的每条提问，点一条就滚回原处。支持 Claude Code、Codex、Antigravity 和 Pi |
+
+用法、设置与限制见各插件目录。
+
+## 安装
+
+1. 把仓库克隆到 Rex 的配置目录：
+
+   ```sh
+   git clone https://github.com/fujingzhai/youxia-rex-plugins.git ~/.config/rex/youxia-rex-plugins
+   ```
+
+2. 在 `~/.config/rex/init.lua` 里为要用的插件各加一行：
+
+   ```lua
+   require("youxia-rex-plugins.rex-session-outline").setup()
+   ```
+
+3. 检查并载入：
+
+   ```sh
+   rex config check && rex config reload
+   ```
+
+## 更新
+
+```sh
+git -C ~/.config/rex/youxia-rex-plugins pull --ff-only && rex config reload
+```
+
+插件不会自动更新。每个版本都有标签 `<插件名>@<版本>`，想停在某个版本，就检出对应的标签：
+
+```sh
+git -C ~/.config/rex/youxia-rex-plugins checkout rex-session-outline@0.9.0
+```
+
+恢复更新时先执行 `git -C ~/.config/rex/youxia-rex-plugins checkout main`。
+
+## 卸载
+
+从 `init.lua` 里删掉对应的那一行，执行 `rex config reload`。全都不用了，再删除克隆的目录。
+
+## 反馈与维护
+
+- 遇到问题请提 [Issue](https://github.com/fujingzhai/youxia-rex-plugins/issues)，写明 macOS、Rex 和插件的版本，以及复现步骤。请勿上传密钥或完整的对话记录。
+- 各插件的变更见各自目录的 `CHANGELOG.md`，合集本身的变更见[合集变更](CHANGELOG.md)，参与维护见[维护约定](CONTRIBUTING.md)。
+
+## 许可
+
+[MIT](LICENSE)
+
+---
+
+## English
+
+A collection of plugins for the [Rex](https://www.superlogical.com/rex) terminal that I use every day and keep maintaining. Clone the repository once, then enable only the plugins you want.
+
+| Plugin | Version | What it does |
+|---|---|---|
+| [rex-session-outline](rex-session-outline#english) | 0.9.0 | A table of contents for agent conversations: lists every prompt in a narrow pane on the right; click one to scroll back to it. Works with Claude Code, Codex, Antigravity and Pi |
+
+See each plugin's directory for usage, settings and limitations.
+
+### Install
+
+1. Clone the repository into your Rex config directory:
+
+   ```sh
+   git clone https://github.com/fujingzhai/youxia-rex-plugins.git ~/.config/rex/youxia-rex-plugins
+   ```
+
+2. Add one line per plugin to `~/.config/rex/init.lua`:
+
+   ```lua
+   require("youxia-rex-plugins.rex-session-outline").setup()
+   ```
+
+3. Check and load it:
+
+   ```sh
+   rex config check && rex config reload
+   ```
+
+### Update
+
+```sh
+git -C ~/.config/rex/youxia-rex-plugins pull --ff-only && rex config reload
+```
+
+Nothing updates by itself. Every release is tagged `<plugin>@<version>`; check out a tag to stay on that version:
+
+```sh
+git -C ~/.config/rex/youxia-rex-plugins checkout rex-session-outline@0.9.0
+```
+
+To follow updates again, run `git -C ~/.config/rex/youxia-rex-plugins checkout main` first.
+
+### Uninstall
+
+Delete the plugin's line from `init.lua` and run `rex config reload`. Once you no longer use any of the plugins, delete the cloned directory too.
+
+### Feedback
+
+Please open an [issue](https://github.com/fujingzhai/youxia-rex-plugins/issues) with your macOS, Rex and plugin versions and the steps to reproduce. Do not upload keys or full conversation transcripts. Changelogs and contributor notes are in Chinese.
+
+### License
+
+[MIT](LICENSE)

@@ -1,11 +1,13 @@
 -- 大纲窗格：列出一场对话的提问，高亮正在读的，点一条就滚过去。由 init.lua 声明，Rex 在单独的进程里运行。
 
-local fold = require("rex-session-outline.fold")
-local seek = require("rex-session-outline.seek")
-local names = require("rex-session-outline.names")
-local width = require("rex-session-outline.width")
+local SET = rex.settings or {}
+local NAME = SET.module or "rex-session-outline"
+local fold = require(NAME .. ".fold")
+local seek = require(NAME .. ".seek")
+local names = require(NAME .. ".names")
+local width = require(NAME .. ".width")
 
-local PYTHON = (rex.settings or {}).python or "python3"
+local PYTHON = SET.python or "python3"
 local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
 local CHECK = 1.2        -- 多久查一次有没有换对话、有没有新提问
 local SHOW = 1           -- 停止滚动后，滚动条再显示几秒
@@ -26,7 +28,7 @@ local PROGRAMS = {
 
 local function script(name)
   for template in package.path:gmatch("[^;]+") do
-    local path = template:gsub("%?.*$", "") .. "rex-session-outline/" .. name
+    local path = template:gsub("%?.*$", "") .. NAME:gsub("%.", "/") .. "/" .. name
     local f = io.open(path)
     if f then f:close(); return path end
   end
@@ -318,7 +320,7 @@ end
 local function click_again(self)
   local hit = self.cache.hit
   if hit and rex.time.monotonic() - hit < 0.08 then return end      -- 从别的程序点进来时 App 会放行，不用补
-  local path = (rex.settings or {}).single_click ~= false and script("click.py")
+  local path = SET.single_click ~= false and script("click.py")
   local size = path and self.cache.frame and agent(self, "size")
   if not (size and size.cell_width_px) then return end
   local got = rex.exec({ PYTHON, "-I", path, tostring(self.cache.frame.w), tostring(self.cache.frame.h),
