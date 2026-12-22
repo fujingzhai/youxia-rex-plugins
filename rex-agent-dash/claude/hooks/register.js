@@ -11,8 +11,8 @@ async function settings($) {
   try { python = JSON.parse(text).python || python } catch {}
 }
 
-async function follow($) {
-  const id = await $.session.id()
+async function follow($, id) {
+  id ??= await $.session.id()
   if (id === sid) return
   sid = id
   const mine = ++turn
@@ -43,6 +43,10 @@ async function record($, usage) {
 }
 
 export function register(on) {
+  on('classic.SessionStart', ($, e, next) => {      // /clear 或换到别的对话后，不等重画就跟上
+    void follow($, e.session_id)
+    return next(e)
+  })
   on('session.measure', async ($, e, next) => {
     await settings($)
     void $.session.usage().then(usage => record($, usage))
