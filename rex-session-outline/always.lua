@@ -102,7 +102,7 @@ local function look_at(session_id, w)
   local size = terminal(session_id, pane, "size")
   local share = size and dock.share(size.columns, rex.settings.width)
   if not share then return end
-  if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, rex.sleep) then hidden[pane] = true end
+  if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, rex.sleep, true) then hidden[pane] = true end
   return true
 end
 

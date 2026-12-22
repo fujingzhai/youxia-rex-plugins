@@ -96,6 +96,7 @@ local function world(seed)
   end
   function W.dock(w, from, share)
     local o = { id = id("o"), outline = true, from = from, share = share }
+    w.newest = o
     W.always.opened(o.id, from)      -- 即窗格的 create
     W.split(w, o)
   end
@@ -164,6 +165,12 @@ local function world(seed)
         if W.panes(w) ~= 1 and W.now - (w.parted or 0) > 0.29 then W.misplaced = (W.misplaced or 0) + 1 end
         if not w.zoom and (w.touched or 0) <= (w.zoomed or W.now) - 0.3 then W.auto_evened = (W.auto_evened or 0) + 1 end      -- 用户恰好同时在动的不算
         W.dock(w, a.anchor_id, 1 - a.ratio)
+        w.newest.held = true      -- 归创建它的插件进程管
+        W.held = w.newest
+        return { block_ids = { w.newest.id } }
+      end),
+      disown_block = api(function(a)
+        for _, x in ipairs(a.block_ids) do if W.held and W.held.id == x then W.held.held = nil end end
         return {}
       end),
     },
@@ -186,6 +193,7 @@ local function verify(W, when)
     for _, b in ipairs(w.blocks) do if b.outline then outlines = outlines + 1 end end
     local at = W.seed .. " " .. when .. " " .. w.id
     check("一个标签里不止一个大纲", outlines <= 1, at)
+    for _, b in ipairs(w.blocks) do check("自动打开的大纲没有交给 App 管", not b.held, at) end
     if n ~= 1 then check("分栏时还开着大纲", outlines == 0, at)
     elseif not pane.agent then check("没有 agent 却开着大纲", outlines == 0 or pane.manual, at)
     elseif pane.hidden then check("用户收起后又弹开", outlines == 0 or pane.hidden == "不论", at)
