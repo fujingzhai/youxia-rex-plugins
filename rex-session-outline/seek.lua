@@ -1,0 +1,259 @@
+-- 把某个 agent 窗格滚到指定的提问。
+-- agent 都是全屏界面，对话不在 Rex 的回滚区里，只能替用户拨滚轮、读屏幕，看到那句为止。
+-- 只依赖传进来的 io 表，便于脱离窗格测试：
+--   io.screen() → 各行文字，读不到给 nil   io.wheel(up, n)   io.sleep(秒)   io.now() → 秒
+
+local M = {}
+
+-- 各家在提问行首画的记号；没列出的（Pi）不画记号
+local MARK = { claude = "❯", codex = "›", antigravity = ">" }
+-- 滚轮一格走几行、一次最多认几格；没列出的按一格一行、不限
+local PACE = { antigravity = { rows = 3, burst = 5 }, codex = { rows = 1.5 } }
+-- Codex 恢复的长对话分段载入，底部有这句时上面还有；撞到顶它就不载了，要退几行再翻
+local MORE = { codex = "Earlier messages available" }
+
+-- 右缘可能画着滚动条或刻度轨，会粘在提问行末
+local RAIL = { "─", "━", "▲", "▼", "│", "┃", "█", "▐", "▕", "▓", "░" }
+
+local FOOT = 6      -- 屏幕底部留给输入框的行数，里面的草稿不算提问
+local STICKY = 2    -- 顶上这几行可能是吸顶条：只说明正读到哪条，不是原处
+local LONG = 24     -- 字节数；半句至少这么长才敢按开头比对
+local GONE = "读不到那个窗格的画面"
+local LOST = "界面上已经没有这一条了（多半是对话压缩过）"
+local STUCK = "那个窗格滚不动（可能开着对话框，或内容不足一屏）"
+
+-- 去掉空白和会被界面渲染掉的标记，两边才好比对
+function M.canon(s)
+  return (s:gsub("\194\160", ""):gsub("\227\128\128", ""):gsub("[%s%*`_#~]", ""))
+end
+
+local function starts(s, head) return s:sub(1, #head) == head end
+
+local function same(row, key)
+  if row == "" or key == "" then return false end
+  if row == key then return true end
+  local cut = row:match("^(.-)%.%.%.$") or row:match("^(.-)…$")   -- 吸顶条会截断长句
+  if cut then return #cut >= LONG / 2 and starts(key, cut) end
+  if #key >= LONG and starts(row, key) then return true end
+  return #row >= LONG and starts(key, row)
+end
+
+local function trim(line)
+  local cut
+  repeat
+    cut = false
+    line = line:gsub("%s+$", "")
+    for _, g in ipairs(RAIL) do
+      if line:sub(-#g) == g then line, cut = line:sub(1, -#g - 1), true end
+    end
+  until not cut
+  return line
+end
+
+local function body(line, agent)
+  local mark = MARK[agent]
+  line = trim(line):gsub("^[%s\194\160]+", "")
+  if mark then
+    if not starts(line, mark) then return nil end
+    line = line:sub(#mark + 1)
+  end
+  return M.canon(line)
+end
+
+-- 屏幕上每一行可能是哪几条提问：{ {row=, cands={序号…}}, … }
+function M.visible(lines, keys, agent)
+  local out = {}
+  for row = 1, #lines - FOOT do
+    local text = body(lines[row], agent)
+    if text and text ~= "" then
+      local cands = {}
+      local function match(t)
+        for i, key in ipairs(keys) do
+          if same(t, key) then cands[#cands + 1] = i end
+        end
+      end
+      match(text)
+      -- 中英混排的长句会在空格处提前折行，首行太短认不出，接上后两行再比
+      if #cands == 0 and #text < LONG and row > STICKY then
+        local long = text
+        for k = row + 1, math.min(row + 2, #lines - FOOT) do long = long .. M.canon(trim(lines[k])) end
+        if #long >= LONG then match(long) end
+      end
+      if #cands > 0 then out[#out + 1] = { row = row, cands = cands } end
+    end
+  end
+  return out
+end
+
+-- 两屏之间内容往下挪了几行（往回翻为正）；看不出来给 nil。guess 是预计行数，难分时取最近的
+function M.shift(old, new, guess)
+  local top, bottom = STICKY + 1, math.min(#old, #new) - FOOT
+  -- 只拿一屏里不重复的行对位，且不看右缘（那里可能有滚动条）
+  local function pick(lines)
+    local out, count = {}, {}
+    for i = top, bottom do
+      local t = lines[i]:sub(1, 90):gsub("%s+$", "")
+      out[i], count[t] = t, (count[t] or 0) + 1
+    end
+    for i, t in pairs(out) do if #t <= 6 or count[t] > 1 then out[i] = nil end end
+    return out
+  end
+  local was, is = pick(old), pick(new)
+  local best, score = nil, 1
+  for d = -(bottom - top), bottom - top do
+    if not guess or d * guess > 0 and math.abs(d) <= math.abs(guess) * 1.6 + 2 then
+      local n = 0
+      for i = math.max(top, top - d), math.min(bottom, bottom - d) do
+        if was[i] and was[i] == is[i + d] then n = n + 1 end
+      end
+      if n > score or (n == score and best and guess and math.abs(d - guess) < math.abs(best - guess)) then
+        best, score = d, n
+      end
+    end
+  end
+  return best
+end
+
+-- 给每行定序号。重复的提问（如几个“继续”）单看文字分不清，靠它上下已认出的提问推。
+-- seen: 序号 → 虚拟行号（累计滚动量 + 屏幕行）
+local function number(vis, seen, offset)
+  local at = {}
+  for _, v in ipairs(vis) do
+    if #v.cands == 1 then
+      at[v.row] = v.cands[1]
+      if v.row > STICKY then seen[v.cands[1]] = offset + v.row end
+    end
+  end
+  for k = #vis, 1, -1 do
+    local v = vis[k]
+    if #v.cands > 1 and v.row > STICKY then
+      local pos, below, above, pick = offset + v.row, nil, nil, nil
+      for i, p in pairs(seen) do
+        if math.abs(p - pos) <= 1 then pick = i
+        elseif p > pos then below = math.min(below or i, i)
+        else above = math.max(above or i, i) end
+      end
+      if not pick then
+        for _, c in ipairs(v.cands) do
+          if below and c < below and (not above or c > above) then pick = c end
+          if not below and above and c > above then pick = pick or c end
+        end
+      end
+      if pick then at[v.row] = pick; seen[pick] = pos end
+    end
+  end
+  return at
+end
+
+local function changed(a, b)
+  for i = 1, math.max(#a, #b) - FOOT do
+    if a[i] ~= b[i] then return true end
+  end
+  return false
+end
+
+-- keys: 每条提问首行（canon 过）；want: 目标序号。成功给 true，失败给 nil 和原因
+function M.run(io, keys, want, agent, limit)
+  local deadline = io.now() + (limit or 25)
+  local pace = PACE[agent] or { rows = 1 }
+  local s = io.screen()
+  if not s then return nil, GONE end
+  local twins = 0
+  for _, k in ipairs(keys) do
+    if same(k, keys[want]) or same(keys[want], k) then twins = twins + 1 end
+  end
+  -- 有重名的要逐屏对齐才数得准，每步多留些重叠
+  local page = math.max(4, #s - FOOT - STICKY - (twins > 1 and 12 or 5))
+  local seen, offset = {}, 0
+  local budged = false   -- 这一趟到底有没有滚动过
+
+  -- 拨 rows 行，等画面停稳；返回有没有动
+  local function step(up, rows)
+    local before, left = s, math.max(1, math.floor(rows / pace.rows))
+    while left > 0 do
+      local n = math.min(left, pace.burst or left)
+      io.wheel(up, n)
+      left = left - n
+      if left > 0 then io.sleep(0.012) end
+    end
+    local start, moved, last = io.now(), false, before
+    while io.now() - start < (moved and 0.6 or 0.3) do
+      io.sleep(0.008)
+      local new = io.screen()
+      if not new then s = nil; return false end
+      moved = moved or changed(before, new)
+      if moved and not changed(last, new) then last = new; break end
+      last = new
+    end
+    s, budged = last, budged or moved
+    if moved then
+      local d = rows <= page and M.shift(before, s, up and rows or -rows)
+      if d then offset = offset - d else seen, offset = {}, 0 end
+    end
+    return moved
+  end
+
+  local function lost() return nil, budged and LOST or STUCK end
+  local function more() return MORE[agent] and table.concat(s, "\n", #s - 3):find(MORE[agent], 1, true) end
+
+  if twins > 1 then   -- 先回到底部，从最后一条往上数
+    while io.now() < deadline and step(false, page * 6) do end
+    if not s then return nil, GONE end
+    seen, offset = { [#keys + 1] = #s }, 0
+  end
+
+  local known, up = #keys + 1, true   -- 最近认出的序号；开头当作在最底下
+  local topped, turns, edge = false, 0, nil
+  while io.now() < deadline do
+    local at = number(M.visible(s, keys, agent), seen, offset)
+    local here, first, final
+    for row, i in pairs(at) do
+      if i == want and (row > STICKY or edge == "top") then here = row end
+      first, final = math.min(first or i, i), math.max(final or i, i)
+    end
+    if here then
+      -- 收尾：把它挪到靠近顶端的地方，回答才看得全
+      local extra = here - (STICKY + 2)
+      if extra >= pace.rows then step(false, extra) end
+      return true
+    end
+    if first then
+      -- 从顶上往下走，头一个认出的就已经在目标之后：目标不在界面里
+      if topped and known == 0 and first > want then return lost() end
+      known = first > want and first or final < want and final or want
+      -- 前后两条都在眼前，中间那条认不出文字（如只有图片）：就停在这里
+      if first < want and final > want then return true end
+    end
+
+    local was = up
+    up = known >= want
+    if up ~= was then
+      turns = turns + 1
+      if turns > 5 then return lost() end
+    end
+    -- 离得远就大步走；冲过头折回来以后改成一页一页，免得来回跨过它。
+    -- 重名的要数着走、分段载入的翻快了会撞顶，也都不大步
+    local gap = math.abs(known - want)
+    local leap = (twins > 1 or turns > 0 or up and more()) and 1 or gap >= 6 and 6 or gap >= 3 and 3 or 1
+    if step(up, page * leap) then
+      edge = nil
+    elseif not s then
+      return nil, GONE
+    elseif up and more() then
+      step(false, 9)
+      io.sleep(0.15)
+    elseif up then
+      if edge == "top" then return lost() end
+      edge, topped = "top", true
+      local got = number(M.visible(s, keys, agent), seen, offset)
+      if not next(got) then known = 0 end
+      for _, i in pairs(got) do if i > want then return lost() end end
+    else
+      if edge == "bottom" then return lost() end
+      edge, known = "bottom", #keys + 1
+    end
+  end
+  return nil, "滚了太久没找到，已停下"
+end
+
+return M

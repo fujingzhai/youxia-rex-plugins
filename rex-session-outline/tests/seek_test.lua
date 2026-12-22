@@ -1,0 +1,98 @@
+-- 用假界面测跳转：lua tests/seek_test.lua
+package.path = (arg[0]:match("^(.*)/tests/") or ".") .. "/?.lua;" .. package.path
+local seek = require("seek")
+local HEIGHT, FOOT = 40, 6
+local fails, count = 0, 0
+local function check(name, ok, info)
+  count = count + 1
+  if not ok then fails = fails + 1; print("失败 " .. name .. "  " .. tostring(info or "")) end
+end
+
+-- 一场假对话：prompts 是提问，opt 说明这家界面的脾气
+local function fake(prompts, opt)
+  local doc, at = {}, {}
+  for i, p in ipairs(prompts) do
+    if not (opt.missing and opt.missing[i]) then
+      at[i] = #doc + 1
+      for k, l in ipairs(opt.wrap and opt.wrap[i] or { p }) do doc[#doc + 1] = (k == 1 and opt.mark or "  ") .. l end
+    end
+    for n = 1, (opt.gap or 60) + i % 7 do doc[#doc + 1] = n % 5 == 0 and "" or ("  回答 %d 的第 %d 行"):format(i, n) end
+  end
+  local view = HEIGHT - FOOT
+  local last = math.max(0, #doc - view)
+  local pos, clock, loaded = last, 0, opt.chunk and last - opt.chunk or 0
+  local io = {}
+  function io.now() return clock end
+  function io.sleep(s) clock = clock + s end
+  function io.wheel(up, n)
+    if opt.stuck then return end
+    n = math.min(n, opt.burst or n)
+    local d = math.floor(n * (opt.rows or 1))
+    if up and pos == loaded and opt.chunk then return end       -- 撞着顶不载
+    pos = up and math.max(loaded, pos - d) or math.min(last, pos + d)
+    if opt.chunk and not up and pos > loaded then loaded = math.max(0, loaded - opt.chunk) end
+  end
+  function io.screen()
+    clock = clock + 0.002
+    local s = {}
+    for i = 1, view do s[i] = doc[pos + i] or "" end
+    if opt.sticky then
+      local cur
+      for i in pairs(at) do if at[i] <= pos + 1 and (not cur or i > cur) then cur = i end end
+      if cur then s[1] = opt.mark .. prompts[cur]:sub(1, 60) .. "..." end
+    end
+    if opt.rail then for i = 1, view do s[i] = s[i] .. "   " .. (i % 4 == 0 and "━━" or "─") end end
+    for i = view + 1, HEIGHT do s[i] = i == HEIGHT and loaded > 0 and "Earlier messages available" or "" end
+    return s
+  end
+  local function row(i) return at[i] and at[i] - pos end
+  return io, row
+end
+
+local function sweep(name, agent, prompts, opt)
+  local keys = {}
+  for i, p in ipairs(prompts) do keys[i] = seek.canon(p) end
+  local io, row = fake(prompts, opt)
+  local order = {}
+  for i = 1, #prompts do order[i] = (i * 7) % #prompts + 1 end   -- 来回跳
+  for _, w in ipairs(order) do
+    local ok, why = seek.run(io, keys, w, agent, 25)
+    if opt.missing and opt.missing[w] then
+      check(name .. " 缺第" .. w .. "条", not ok or (row(w - 1) and row(w + 1)), "不该说找到")
+    else
+      local r = row(w)
+      check(name .. " 第" .. w .. "条", ok and r >= 1 and r <= HEIGHT - FOOT, ("%s %s 行%s"):format(tostring(ok), tostring(why), tostring(r)))
+    end
+  end
+end
+
+local many = {}
+for i = 1, 16 do many[i] = ("第 %d 个问题，看看这里是怎么回事"):format(i) end
+sweep("Claude", "claude", many, { mark = "❯ ", sticky = true })
+sweep("Codex 分段载入", "codex", many, { mark = "› ", sticky = true, rows = 1.5, chunk = 150 })
+sweep("Pi 右缘刻度轨", "pi", many, { mark = " ", rail = true })
+sweep("agy 三行一格", "antigravity", many, { mark = "> ", sticky = true, rows = 3, burst = 5 })
+
+local short = { "看看", "继续", "改一下标题", "继续", "好", "继续", "收尾" }
+sweep("重名提问", "claude", short, { mark = "❯ ", gap = 45 })
+sweep("重名提问且有刻度轨", "pi", short, { mark = " ", gap = 45, rail = true })
+
+local mixed = { "先看一下", "明确有 单日 10,000 字硬上限，这没法搞啊", "/huidian-fetch 帮我抓一下这部书", "好" }
+sweep("提前折行", "antigravity", mixed, { mark = "> ", rows = 3, burst = 5, wrap = {
+  [2] = { "明确有 单日 10,000", "字硬上限，这没法搞啊" }, [3] = { "/huidian-fetch", "帮我抓一下这部书" } } })
+sweep("压缩掉开头", "claude", many, { mark = "❯ ", missing = { true, true, true } })
+
+local io = fake(many, { mark = "❯ ", stuck = true })
+local keys = {}
+for i, p in ipairs(many) do keys[i] = seek.canon(p) end
+local ok, why = seek.run(io, keys, 3, "claude", 25)
+check("滚不动时说明原因", not ok and why:find("滚不动"), why)
+ok, why = seek.run({ screen = function() end, now = os.clock, sleep = function() end, wheel = function() end }, keys, 3, "claude", 25)
+check("窗格没了", not ok and why:find("读不到"), why)
+
+local a, b = {}, {}
+for i = 1, 40 do a[i] = "这一行的编号是 " .. i; b[i] = "这一行的编号是 " .. i - 9 end
+check("算位移", seek.shift(a, b) == 9, seek.shift(a, b))
+
+print(("%d 项，失败 %d"):format(count, fails))
+os.exit(fails == 0)
