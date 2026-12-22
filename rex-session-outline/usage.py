@@ -822,13 +822,14 @@ def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, e
         quotas, balance, path = custom_quotas(command, every, who, now)
         watch = watch + [path]
     speed, effort = s["speed"].get(tally.key or s.get("model") or ""), s.get("effort") if efforts else None
+    rule = (prices.rules(s.get("model") or "") or [])[:1]      # 还没花钱时，按这个模型的币种写 0
     status = {
         "workspace": place(s.get("cwd") or ""),
         "model": name or None, "provider": tally.provider or None, "effort": effort,
         "level": [0 if effort == "off" else efforts.index(effort) + 1, len(efforts)] if effort in efforts + ["off"] else None,      # 第几档、共几档
         "input": s["sum"][0], "output": s["sum"][1], "cache_read": s["sum"][2],
         "speed": round(speed[0] / speed[1], 1) if speed else None,
-        "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)],
+        "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)] or [[r.get("currency", "USD"), 0] for r in rule],
         "used": s.get("used", 0), "size": size or 0,
         "quotas": quotas, "balance": balance,
     }

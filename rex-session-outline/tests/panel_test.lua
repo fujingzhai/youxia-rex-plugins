@@ -65,6 +65,7 @@ has("速度", usage(), "↯42")
 has("没有速度", usage{ speed = false }, "↯--")
 has("缺单价", usage{ cost = false }, "≈$--")
 has("还没花钱", usage{ cost = {} }, "≈$0.00")
+has("还没花钱，按人民币写", usage{ cost = { { "CNY", 0 } } }, "≈¥0.00")
 has("重置倒计时", usage(), "H 2h42m", { labels = WORDS })
 has("余额跟在金额后面", usage{ balance = 2000 }, "≈$1.53 ¤2000")
 has("余额写短", usage{ balance = 12345.6 }, "¤12k")
@@ -141,7 +142,7 @@ do
     end
   end
   for _, row in ipairs(lay(ZERO, set(), 27, 18)) do
-    for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" then check("还是零的用淡色", s[3] == "dim", s[2]) end end
+    for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" or s[2] == "¥0.00" then check("还是零的用淡色", s[3] == "dim", s[2]) end end
   end
   check("只要工作目录就什么都不画", page(usage(), { show = { "workspace" } }) == "")
   check("没有中文", not page(usage()):find("[\228-\233]"))

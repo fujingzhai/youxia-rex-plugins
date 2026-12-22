@@ -388,7 +388,7 @@ class Pi(Case):
         path = self.write(".pi/agent/settings.json", json.dumps(conf))
         s = self.ask("pi", "-")
         self.assertEqual((s["model"], s["provider"], s["effort"], s["level"], s["size"], s["used"]), ("DeepSeek V4.1 Flash", "qoder-cn", "high", [2, 3], 1000000, 0))
-        self.assertEqual(self.watch, [path])
+        self.assertEqual((self.watch, s["cost"]), ([path], [["CNY", 0]]))
         self.write(".pi/agent/settings.json", json.dumps(dict(conf, modelThinkingLevels={"openai/gpt-6.3-astra": "max"})))
         self.write("p/.pi/settings.json", json.dumps({"defaultProvider": "openai", "defaultModel": "gpt-6.3-astra"}))
         s = self.ask("pi", "-", cwd=os.path.join(self.home, "p"))

@@ -179,7 +179,7 @@ function M.items(u, set, now)
   if show.cost then
     for _, c in ipairs(u.cost or {}) do
       local yuan = c[1] == "CNY"
-      d.cost[#d.cost + 1] = { (yuan and "¥" or "$") .. money(c[2]), tier("cost", yuan and c[2] / YUAN or c[2]) }
+      d.cost[#d.cost + 1] = { (yuan and "¥" or "$") .. money(c[2]), c[2] == 0 and "dim" or tier("cost", yuan and c[2] / YUAN or c[2]) }
     end
     if #d.cost == 0 then d.cost[1] = { u.cost and "$0.00" or "$--", "dim" } end      -- 有一次请求查不到单价，就不给总数
   end
