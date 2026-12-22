@@ -25,6 +25,7 @@ local function fake(prompts, opt)
   function io.now() return clock end
   function io.sleep(s) clock = clock + s end
   function io.wheel(up, n)
+    if n > 80 then opt.stuck = true end      -- 一次写入太多会卡死
     if opt.stuck then return end
     n = math.min(n, opt.burst or n)
     local d = math.floor(n * (opt.rows or 1))
@@ -89,6 +90,37 @@ local ok, why = seek.run(io, keys, 3, "claude", 25)
 check("滚不动时说明原因", not ok and why:find("滚不动"), why)
 ok, why = seek.run({ screen = function() end, now = os.clock, sleep = function() end, wheel = function() end }, keys, 3, "claude", 25)
 check("窗格没了", not ok and why:find("读不到"), why)
+
+-- 高亮：看得到的都算；看不到时算正在读的那轮
+local function blank() local s = {}; for i = 1, HEIGHT do s[i] = "  回答" end; return s end
+local function read(name, set, agent, last, from, to, ks)
+  local s = blank()
+  for row, text in pairs(set) do s[row] = text end
+  local r = seek.reading(s, ks or keys, agent, last)
+  check(name, r.from == from and r.to == to, r.from .. "-" .. r.to)
+  return r
+end
+read("刚打开", {}, "pi", nil, 16, 16)
+read("看得到两条", { [5] = "❯ " .. many[3], [20] = "❯ " .. many[4] }, "claude", nil, 3, 4)
+read("只有吸顶条", { [1] = "❯ " .. many[7] }, "claude", nil, 7, 7)
+read("吸顶条与下一条", { [1] = "❯ " .. many[7], [12] = "❯ " .. many[8] }, "claude", nil, 8, 8)
+local r = read("Pi 看得到", { [4] = " " .. many[5] }, "pi", nil, 5, 5)
+read("Pi 往下读过去", {}, "pi", r, 5, 5)
+r = read("Pi 靠下", { [30] = " " .. many[5] }, "pi", nil, 5, 5)
+r = read("Pi 往回翻走", {}, "pi", r, 4, 4)
+r = read("Pi 离底提示", { [33] = "↓ Jump to latest message" }, "pi", r, 4, 4)
+read("Pi 回到底部", {}, "pi", r, 16, 16)
+local twin = {}
+for i, p in ipairs(short) do twin[i] = seek.canon(p) end
+read("重名夹在中间", { [4] = "❯ 改一下标题", [12] = "❯ 继续", [25] = "❯ 好" }, "claude", nil, 3, 5, twin)
+read("重名取最近", { [9] = "❯ 继续" }, "claude", { from = 3, to = 3 }, 2, 2, twin)
+
+local folded = blank()
+folded[1], folded[2], folded[3], folded[20] = "> 先看一下", "> 明确有 单日 10,000", "字硬上限，这没法搞啊", "> 好"
+local fk = {}
+for i, p in ipairs(mixed) do fk[i] = seek.canon(p) end
+local v = seek.visible(folded, fk, "antigravity")
+check("折行的落在第二行也认得", v[2] and v[2].row == 2 and v[2].cands[1] == 2)
 
 local a, b = {}, {}
 for i = 1, 40 do a[i] = "这一行的编号是 " .. i; b[i] = "这一行的编号是 " .. i - 9 end

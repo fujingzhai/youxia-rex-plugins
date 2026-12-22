@@ -7,7 +7,9 @@ local M = {}
 
 -- 各家在提问行首画的记号；没列出的（Pi）不画记号
 local MARK = { claude = "❯", codex = "›", antigravity = ">" }
--- 滚轮一格走几行、一次最多认几格；没列出的按一格一行、不限
+-- 滚轮一格走几行、一次最多认几格；没列出的按一格一行、一次 BURST 格。
+-- 一次写入别超过 1 KB（约 80 格）：再多 Codex 的输入会卡死，之后滚轮键盘都可能失灵
+local BURST = 40
 local PACE = { antigravity = { rows = 3, burst = 5 }, codex = { rows = 1.5 } }
 -- Codex 恢复的长对话分段载入，底部有这句时上面还有；撞到顶它就不载了，要退几行再翻
 local MORE = { codex = "Earlier messages available" }
@@ -74,7 +76,7 @@ function M.visible(lines, keys, agent)
       end
       match(text)
       -- 中英混排的长句会在空格处提前折行，首行太短认不出，接上后两行再比
-      if #cands == 0 and #text < LONG and row > STICKY then
+      if #cands == 0 and #text < LONG and row > 1 then
         local long = text
         for k = row + 1, math.min(row + 2, #lines - FOOT) do long = long .. M.canon(trim(lines[k])) end
         if #long >= LONG then match(long) end
@@ -145,6 +147,50 @@ local function number(vis, seen, offset)
   return at
 end
 
+-- 正读到哪里。规则：屏幕上看得到的提问都算；一条都看不到时，算正在读的那一轮。
+-- last 是上次的结果（没有就给 nil）。返回 { from=, to=, row=第一条所在行, seen=是否真在屏上 }
+function M.reading(lines, keys, agent, last)
+  if #keys == 0 then return nil end
+  last = last or { from = #keys, to = #keys }
+  local vis = M.visible(lines, keys, agent)
+  local function settle(k)      -- 重名的取夹在上下两条之间、离上次最近的
+    local v = vis[k]
+    if #v.cands == 1 then return v.cands[1] end
+    local low, high = 0, #keys + 1
+    for i, o in ipairs(vis) do
+      if #o.cands == 1 then
+        if i < k then low = math.max(low, o.cands[1]) elseif i > k then high = math.min(high, o.cands[1]) end
+      end
+    end
+    local best
+    for _, c in ipairs(v.cands) do
+      if c > low and c < high and (not best or math.abs(c - last.to) < math.abs(best - last.to)) then best = c end
+    end
+    return best or v.cands[1]
+  end
+  local now, sticky = { seen = false, hinted = last.hinted }, nil
+  for k, v in ipairs(vis) do
+    local i = settle(k)
+    if v.row <= STICKY then sticky = i
+    else
+      if not now.from or i < now.from then now.from, now.row = i, v.row end
+      if not now.to or i > now.to then now.to, now.low = i, v.row end
+    end
+  end
+  -- 有的界面离底时会提示“回到最新”；见过一次以后，没有这句就是在底部
+  local hint = table.concat(lines, "\n"):find("Jump to latest", 1, true) ~= nil
+  now.hinted = now.hinted or hint
+  if now.from then now.seen = true; return now end
+  if sticky then now.from = sticky
+  elseif now.hinted and not hint then now.from = #keys
+  elseif last.seen then
+    -- 上次还看得到、这次没了：靠上的是往下读过去了，靠下的是往回翻走了
+    now.from = last.low <= (#lines - FOOT) / 2 and last.to or math.max(1, last.from - 1)
+  else now.from = math.min(last.from, #keys) end
+  now.to = now.from
+  return now
+end
+
 local function changed(a, b)
   for i = 1, math.max(#a, #b) - FOOT do
     if a[i] ~= b[i] then return true end
@@ -171,10 +217,10 @@ function M.run(io, keys, want, agent, limit)
   local function step(up, rows)
     local before, left = s, math.max(1, math.floor(rows / pace.rows))
     while left > 0 do
-      local n = math.min(left, pace.burst or left)
+      local n = math.min(left, pace.burst or BURST)
       io.wheel(up, n)
       left = left - n
-      if left > 0 then io.sleep(0.012) end
+      if left > 0 then io.sleep(pace.burst and 0.012 or 0.006) end
     end
     local start, moved, last = io.now(), false, before
     while io.now() - start < (moved and 0.6 or 0.3) do
@@ -202,7 +248,7 @@ function M.run(io, keys, want, agent, limit)
     seen, offset = { [#keys + 1] = #s }, 0
   end
 
-  local known, up = #keys + 1, true   -- 最近认出的序号；开头当作在最底下
+  local known, up = #keys + 1, nil   -- 最近认出的序号；开头当作在最底下
   local topped, turns, edge = false, 0, nil
   while io.now() < deadline do
     local at = number(M.visible(s, keys, agent), seen, offset)
@@ -227,14 +273,14 @@ function M.run(io, keys, want, agent, limit)
 
     local was = up
     up = known >= want
-    if up ~= was then
+    if was ~= nil and up ~= was then
       turns = turns + 1
       if turns > 5 then return lost() end
     end
     -- 离得远就大步走；冲过头折回来以后改成一页一页，免得来回跨过它。
     -- 重名的要数着走、分段载入的翻快了会撞顶，也都不大步
     local gap = math.abs(known - want)
-    local leap = (twins > 1 or turns > 0 or up and more()) and 1 or gap >= 6 and 6 or gap >= 3 and 3 or 1
+    local leap = (twins > 1 or turns > 0 or up and more()) and 1 or gap >= 6 and (up and 6 or 20) or gap >= 3 and 3 or 1
     if step(up, page * leap) then
       edge = nil
     elseif not s then

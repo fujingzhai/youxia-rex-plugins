@@ -22,11 +22,10 @@ class Collect(unittest.TestCase):
             env = {k: v for k, v in os.environ.items()
                    if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")}
             env["HOME"] = home
-            jobs = json.dumps([{"id": "w", "agent": agent, "sid": sid}])
-            r = subprocess.run([sys.executable, "-I", SCRIPT], input=jobs, env=env,
+            r = subprocess.run([sys.executable, "-I", SCRIPT, agent, sid], env=env,
                                capture_output=True, text=True, check=True)
-        got = json.loads(r.stdout)["w"]
-        return got if isinstance(got, dict) else [p["line"] for p in got]
+        got = json.loads(r.stdout)
+        return got if "error" in got else [p["line"] for p in got["prompts"]]
 
     def test_claude(self):
         def user(uid, parent, content, **more):

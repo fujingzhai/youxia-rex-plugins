@@ -1,0 +1,62 @@
+-- 把一条提问排成窄栏里的一两行。measure(s) 给显示宽度，便于脱离 Rex 测试。
+
+local M = {}
+
+local NO_HEAD = "，。、；：？！）》」』】〉”’…,.;:?!)]}"     -- 不能落在行首的标点
+local WORD = 12     -- 不超过这么长的英文词不拆开
+
+-- 网址只留域名，后面的话才看得见；整条就是网址的照原样
+function M.flat(text)
+  local s = text:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+  if s:find("^https?://[%w%p]+$") then return s end
+  return (s:gsub("https?://([%w%.%-]+)[%w/%-%._~%%?=&#:+@!]*", "%1/… "):gsub("  +", " "):gsub(" $", ""))
+end
+
+local function chars(s)
+  local out = {}
+  for c in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do out[#out + 1] = c end
+  return out
+end
+
+local function head_ban(c) return c and NO_HEAD:find(c, 1, true) ~= nil end
+
+-- 从第 i 个字起装满一行，返回这行末字的序号
+local function fill(cs, i, width, measure)
+  local used, j = 0, i
+  while cs[j] do
+    local w = measure(cs[j])
+    if used + w > width then break end
+    used, j = used + w, j + 1
+  end
+  if not cs[j] then return j - 1 end
+  local stop = j - 1
+  if cs[j]:match("%w") and cs[stop] and cs[stop]:match("%w") then
+    local k = stop
+    while k > i and cs[k]:match("[%w_%-]") do k = k - 1 end
+    if k > i and stop - k <= WORD then stop = k end
+  end
+  while stop > i and head_ban(cs[stop + 1]) do stop = stop - 1 end
+  return stop
+end
+
+function M.fold(text, width, most, measure)
+  local cs, lines, i = chars(M.flat(text)), {}, 1
+  while cs[i] and #lines < most do
+    while cs[i] == " " do i = i + 1 end
+    if not cs[i] then break end
+    local stop = math.max(i, fill(cs, i, width, measure))
+    if #lines == most - 1 and cs[stop + 1] then      -- 末行放不下，留一格给省略号
+      local used, j = 0, i
+      while cs[j] and used + measure(cs[j]) <= width - 1 do used, j = used + measure(cs[j]), j + 1 end
+      j = j - 1
+      while j > i and (cs[j] == " " or head_ban(cs[j])) do j = j - 1 end
+      lines[#lines + 1] = table.concat(cs, "", i, math.max(i, j)) .. "…"
+      return lines
+    end
+    lines[#lines + 1] = (table.concat(cs, "", i, stop):gsub("%s+$", ""))
+    i = stop + 1
+  end
+  return lines
+end
+
+return M

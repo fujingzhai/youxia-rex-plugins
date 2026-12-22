@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""从各家会话记录里取出用户的提问。
+"""从会话记录里取出用户的提问。
 
-标准输入：JSON 数组 [{"id": 窗格, "agent": "claude|codex|antigravity|pi", "sid": 会话 ID}]
-标准输出：JSON 对象 {窗格: [{"time": "12-22 17:40", "text": 全文, "line": 首行}]}，读不到的给 {"error": 原因}
+用法：collect.py claude|codex|antigravity|pi 会话ID
+输出：{"path": 记录文件, "prompts": [{"text": 全文, "line": 首行}]}，找不到给 {"error": 原因}
 """
 import glob
 import json
 import os
 import re
 import sys
-from datetime import datetime
 
 HOME = os.path.expanduser("~")
 TEXT_MAX = 1200
@@ -28,9 +27,12 @@ def newest(paths):
     return max(paths, key=os.path.getmtime) if paths else None
 
 
-def records(path):
+def records(path, *needles):
+    """逐条读记录；给了 needles 就只解析含其中之一的行，长对话省时间。"""
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            if needles and not any(n in line for n in needles):
+                continue
             try:
                 d = json.loads(line)
             except ValueError:
@@ -98,9 +100,9 @@ def claude(sid):
         else:
             continue
         if text and not text.startswith(CLAUDE_SKIP):
-            found.append((uid, d.get("timestamp"), text))
+            found.append((uid, text))
     live = branch(parents, leaf)
-    return [p[1:] for p in found if p[0] in live] or [p[1:] for p in found]
+    return path, [t for u, t in found if u in live] or [t for _, t in found]
 
 
 def codex(sid):
@@ -109,7 +111,7 @@ def codex(sid):
     if not path:
         return None
     out = []
-    for d in records(path):
+    for d in records(path, '"user"', "thread_rolled_back"):
         p = d.get("payload")
         if not isinstance(p, dict):
             continue
@@ -120,8 +122,8 @@ def codex(sid):
             continue
         text = blocks_text(p.get("content"), ("input_text", "text"), ("input_image", "image")).strip()
         if text and not CODEX_SKIP.match(text):
-            out.append((d.get("timestamp"), text))
-    return out
+            out.append(text)
+    return path, out
 
 
 def antigravity(sid):
@@ -131,15 +133,15 @@ def antigravity(sid):
     if not path:
         return None
     out = []
-    for d in records(path):
+    for d in records(path, "USER_INPUT"):
         raw = d.get("content")
         if d.get("type") != "USER_INPUT" or not isinstance(raw, str):
             continue
         m = AGY_REQUEST.search(raw)
         text = AGY_META.sub("", m.group(1) if m else raw).strip()
         if text:
-            out.append((d.get("created_at"), text))
-    return out
+            out.append(text)
+    return path, out
 
 
 def pi(sid):
@@ -157,37 +159,24 @@ def pi(sid):
         if d.get("type") == "message" and m.get("role") == "user":
             text = blocks_text(m.get("content")).strip()
             if text:
-                found.append((uid, d.get("timestamp"), text))
+                found.append((uid, text))
     live = branch(parents, leaf)
-    return [p[1:] for p in found if p[0] in live]
+    return path, [t for u, t in found if u in live]
 
 
 READERS = {"claude": claude, "codex": codex, "antigravity": antigravity, "pi": pi}
 
 
-def clock(stamp):
-    try:
-        t = datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone()
-    except ValueError:
-        return ""
-    return t.strftime("%H:%M" if t.date() == datetime.now().astimezone().date() else "%m-%d %H:%M")
-
-
 def main():
-    out = {}
-    for job in json.load(sys.stdin):
-        try:
-            rows = READERS[job["agent"]](job["sid"])
-        except Exception as e:  # 一家读坏了不能拖累别家
-            rows, reason = None, "%s: %s" % (type(e).__name__, e)
-        else:
-            reason = "找不到这场对话的记录"
-        if rows is None:
-            out[job["id"]] = {"error": reason}
-            continue
-        out[job["id"]] = [{"time": clock(ts), "text": text[:TEXT_MAX],
-                           "line": next(l for l in text.splitlines() if l.strip()).strip()[:LINE_MAX]}
-                          for ts, text in rows]
+    agent, sid = sys.argv[1:3]
+    got = READERS[agent](sid)
+    if got is None:
+        out = {"error": "找不到这场对话的记录"}
+    else:
+        path, texts = got
+        out = {"path": path, "prompts": [
+            {"text": t[:TEXT_MAX], "line": next(l for l in t.splitlines() if l.strip()).strip()[:LINE_MAX]}
+            for t in texts]}
     json.dump(out, sys.stdout, ensure_ascii=False)
 
 

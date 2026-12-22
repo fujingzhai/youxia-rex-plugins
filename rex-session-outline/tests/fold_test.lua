@@ -1,0 +1,33 @@
+-- 测排行：lua tests/fold_test.lua
+package.path = (arg[0]:match("^(.*)/tests/") or ".") .. "/?.lua;" .. package.path
+local fold = require("fold")
+local function measure(s)
+  local n = 0
+  for c in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do n = n + (#c >= 3 and c ~= "…" and 2 or 1) end
+  return n
+end
+local fails, count = 0, 0
+local function check(name, got, want)
+  count = count + 1
+  if got ~= want then fails = fails + 1; print("失败 " .. name .. "\n  得 " .. tostring(got) .. "\n  应 " .. tostring(want)) end
+end
+local function f(s, w, n) return table.concat(fold.fold(s, w, n or 2, measure), "|") end
+
+check("一行放得下", f("现在呢", 10), "现在呢")
+check("换行并成空格", f("第一行\n第二行", 20), "第一行 第二行")
+check("逗号不落行首", f("有了图形窗格之后，意味着什么", 16), "有了图形窗格之|后，意味着什么")
+check("短词不拆开", f("更新之后，codex和pi都退出", 18), "更新之后，codex和|pi都退出")
+check("超出加省略号", f("一二三四五六七八九十甲乙丙", 10), "一二三四五|六七八九…")
+check("一行时的省略号", f("一二三四五六七八", 10, 1), "一二三四…")
+check("网址缩成域名", f("https://x.com/a/status/21?a=Bz&s=20 解释一下", 30), "x.com/… 解释一下")
+check("网址紧跟中文", f("更新吧。https://x.com/a/1?s=20根据这个", 40), "更新吧。x.com/… 根据这个")
+check("只有网址照原样", f("https://x.com/ab/1", 30), "https://x.com/ab/1")
+check("省略号前不留标点", f("一二三，四五六七八九", 9, 1), "一二三…")
+check("长词只好拆开", f("abcdefghijklmnopqrstuvwxyz", 10), "abcdefghij|klmnopqrs…")
+for w = 4, 40 do
+  for _, l in ipairs(fold.fold("帮我看看 rex-session-outline，“大纲”怎么改？https://a.b/c 好（不好）。继续", w, 2, measure)) do
+    if measure(l) > w then check("宽 " .. w .. " 不超", l, "") end
+  end
+end
+print(("%d 项，失败 %d"):format(count, fails))
+os.exit(fails == 0)

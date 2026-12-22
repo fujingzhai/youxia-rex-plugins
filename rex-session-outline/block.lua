@@ -1,19 +1,17 @@
--- 大纲窗格：列出各 agent 窗格的提问，回车或点击跳过去。由 init.lua 声明，Rex 在单独的进程里运行。
+-- 大纲窗格：列出一场对话的提问，高亮正在读的，点一条就滚过去。由 init.lua 声明，Rex 在单独的进程里运行。
 
+local fold = require("rex-session-outline.fold").fold
 local seek = require("rex-session-outline.seek")
 
-local TERMINAL = "com.superlogical.terminal"
 local PYTHON = (rex.settings or {}).python or "python3"
-local PREVIEW = 4   -- 底部预览最多几行
+local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
+local CHECK = 1.2        -- 多久查一次有没有换对话、有没有新提问
+local HEAD = 2           -- 顶上留给 ▲▼ 和计数的行数
 
 local style = rex.tui.style
-local dim, bold = style{ dim = true }, style{ bold = true }
-local chosen, warn = style{ reverse = true }, style{ fg = "red" }
-local NAMES = { claude = "Claude", codex = "Codex", antigravity = "Antigravity", pi = "Pi" }
-local COLORS = {
-  claude = style{ fg = "yellow", bold = true }, codex = style{ fg = "green", bold = true },
-  antigravity = style{ fg = "blue", bold = true }, pi = style{ fg = "magenta", bold = true },
-}
+local dim, warn = style{ dim = true }, style{ fg = "red" }
+local accent, mark = style{ fg = "yellow" }, style{ fg = "yellow", bold = true }
+local chosen = style{ reverse = true }
 
 -- 续接命令里的程序名 → 哪家
 local PROGRAMS = {
@@ -29,308 +27,235 @@ local function script()
   end
 end
 
-local function method(pane, name, args)
-  return rex.call("block.method", {
-    session_id = pane.session_id, block_id = pane.id, method = name, args = args or {},
-  })
-end
-
--- 窗格里是哪家的哪场对话：看它上报给 Rex 的续接命令
-local function identify(pane)
-  local got = method(pane, "program_resume_records")
-  local best
-  for _, r in ipairs(got and got.records or {}) do
-    if not best or r.chosen then best = r end
-  end
-  if not best then return nil end
-  local sid
-  for _, word in ipairs(best.command or {}) do
-    sid = word:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") or sid
-  end
-  if not sid then return nil end
-  for _, word in ipairs(best.command) do
-    local name = word:match("([^/]+)$") or word
-    for _, p in ipairs(PROGRAMS) do
-      if name:find("^" .. p[1] .. "$") or name:find("^" .. p[1] .. "[%-%.]") then return p[2], sid end
-    end
-  end
-end
-
--- 窗格默认只能碰自己所在的会话，要先接入别的会话；用完退出
-local function attach(session_id)
-  local got = rex.call("session.attach", { session_id = session_id })
-  return got and got.view
-end
-local function detach(session_id) rex.call("session.detach", { session_id = session_id }) end
-
--- 各会话、各标签里的 agent 窗格，按标签顺序
-local function panes()
-  local out = {}
-  local sessions = rex.call("session.list", {})
-  for _, s in ipairs(sessions and sessions.sessions or {}) do
-    local view = attach(s.session_id)
-    for _, w in ipairs(view and view.windows or {}) do
-      for _, layer in ipairs(w.layers or {}) do
-        for _, b in ipairs(layer.blocks or {}) do
-          if b.creator_name == TERMINAL then
-            local pane = { id = b.block_id, session_id = s.session_id, window_id = w.window_id }
-            pane.agent, pane.sid = identify(pane)
-            if pane.agent then
-              local t = method(pane, "title")
-              pane.title = t and t.title or ""
-              out[#out + 1] = pane
-            end
-          end
-        end
-      end
-    end
-    detach(s.session_id)
-  end
-  return out
-end
-
-local function screen(pane)
-  local got = method(pane, "format", { format = "text", area = { from = { tag = "active", x = 0, y = 0 } } })
-  if not got then return nil end
-  local lines = {}
-  for line in ((got.content or "") .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
-  return lines
+local function size_of(path)
+  local f = path and io.open(path, "rb")
+  if not f then return nil end
+  local n = f:seek("end")
+  f:close()
+  return n
 end
 
 local List = rex.block_type({
   name = "com.youxia.outline.list",
-  title = "对话大纲",
-  description = "所有 agent 窗格里的提问清单，选一条就滚到原处。",
+  title = "大纲",
+  description = "当前这场对话的提问，点一条就滚到原处。",
 })
 
--- 读一遍所有窗格与会话记录
-local function load(self)
-  local cache = self.cache
-  local groups = panes()
-  local jobs = {}
-  for _, p in ipairs(groups) do jobs[#jobs + 1] = { id = p.id, agent = p.agent, sid = p.sid } end
-  local got = {}
-  if #jobs > 0 then
-    local path = script()
-    local r, err = rex.exec({ PYTHON, "-I", path or "collect.py" }, { stdin = rex.json.encode(jobs), timeout = 15 })
-    if r and r.ok then got = rex.json.decode(r.stdout) or {}
-    else cache.note = "读取会话记录失败：" .. tostring(err or r.stderr) end
-  end
-  for _, p in ipairs(groups) do
-    local list = got[p.id]
-    if list and list.error then p.error, list = list.error, nil end
-    p.prompts, p.keys = list or {}, {}
-    for i, q in ipairs(p.prompts) do p.keys[i] = seek.canon(q.line) end
-  end
-  cache.groups, cache.loading = groups, false
+-- 对着的那个 agent 窗格
+local function agent(self, name, args)
+  args = args or {}
+  args.block_id = self.options.from
+  return rex.block.call("com.superlogical.terminal", name, args)
 end
 
--- 摊平成行：标题行 {group=}，提问行 {group=, n=}；筛选时只留对得上的
-local function flatten(self)
-  local cache, want = self.cache, (self.cache.filter or ""):lower()
-  local rows, clock = {}, 5
-  for _, p in ipairs(cache.groups or {}) do
-    local head = { group = p }
-    local kept = {}
-    for n, q in ipairs(p.prompts) do
-      if want == "" or q.text:lower():find(want, 1, true) then kept[#kept + 1] = { group = p, n = n } end
-    end
-    if want == "" or #kept > 0 then
-      rows[#rows + 1] = head
-      for _, r in ipairs(kept) do
-        rows[#rows + 1] = r
-        clock = math.max(clock, #p.prompts[r.n].time)
-      end
+local function screen(self)
+  local got = agent(self, "format", { format = "text", area = { from = { tag = "active", x = 0, y = 0 } } })
+  if not got then return nil end
+  local lines = {}
+  for line in ((got.content or "") .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
+  return lines, got.content
+end
+
+-- 是哪家的哪场对话：看窗格上报给 Rex 的续接命令
+local function identify(self)
+  local got = agent(self, "program_resume_records")
+  local best
+  for _, r in ipairs(got and got.records or {}) do
+    if not best or r.chosen then best = r end
+  end
+  local sid, who
+  for _, word in ipairs(best and best.command or {}) do
+    sid = word:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") or sid
+    local name = word:match("([^/]+)$") or word
+    for _, p in ipairs(PROGRAMS) do
+      if not who and (name:find("^" .. p[1] .. "$") or name:find("^" .. p[1] .. "[%-%.]")) then who = p[2] end
     end
   end
-  cache.rows, cache.clock = rows, clock   -- clock：时间列宽，都是今天的就只留 5 格
+  if sid and who then return who, sid end
 end
 
-local function nearest(self, from, delta)
-  local rows, i = self.cache.rows or {}, from
-  while rows[i] and not rows[i].n do i = i + delta end
-  return rows[i] and i
-end
-
-local function select(self, i)
-  if i then self.cache.at = i end
-end
-
-local function move(self, delta)
-  local rows, at = self.cache.rows or {}, self.cache.at or 0
-  local goal = math.max(1, math.min(#rows, at + delta))
-  select(self, nearest(self, goal, delta > 0 and 1 or -1) or nearest(self, goal, delta > 0 and -1 or 1))
-end
-
--- 起始光标：来处那个窗格里屏幕上正看着的提问，看不出就取最后一条
-local function start_at(self)
-  local rows, from = self.cache.rows, self.options.from
-  local shown = {}
-  for _, p in ipairs(self.cache.groups) do
-    if p.id == from then
-      attach(p.session_id)
-      for _, v in ipairs(seek.visible(screen(p) or {}, p.keys, p.agent)) do
-        shown[v.cands[#v.cands]] = true
-      end
-      detach(p.session_id)
-      p.shown = shown
-    end
+-- 对话换了或记录变长了，就重读提问
+local function refresh(self)
+  local c, now = self.cache, rex.time.monotonic()
+  local who, sid = identify(self)
+  if sid ~= c.sid then
+    c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick = who, sid, nil, nil, {}, {}, nil, nil
+    c.again = 0
   end
-  local last, seen
-  for i, r in ipairs(rows) do
-    if r.n and r.group.id == from then
-      last = i
-      if shown[r.n] then seen = i end
-    end
-  end
-  self.cache.at = seen or last or nearest(self, #rows, -1)
+  if not sid then c.ready = true; return end
+  local size = size_of(c.path)
+  if (c.path and size == c.size) or now < (c.again or 0) then return end
+  local r, err = rex.exec({ PYTHON, "-I", script() or "collect.py", who, sid }, { timeout = 15 })
+  local took = rex.time.monotonic() - now
+  c.again = rex.time.monotonic() + math.max(2, took * 20)     -- 越长的对话读得越稀，不占电脑
+  c.ready = true
+  if not (r and r.ok) then c.note = "读取会话记录失败：" .. tostring(err or r and r.stderr); return end
+  local got = rex.json.decode(r.stdout) or {}
+  if got.error then return end
+  c.path, c.size, c.prompts, c.keys = got.path, size or size_of(got.path), got.prompts, {}
+  for i, q in ipairs(c.prompts) do c.keys[i] = seek.canon(q.line) end
+  c.seen = nil
 end
 
-local function reload(self)
-  self.cache.note = nil
-  load(self)
-  flatten(self)
-  start_at(self)
+-- 看对话滚到了哪里
+local function follow(self)
+  local c = self.cache
+  if c.busy then return end
+  local lines, raw = screen(self)
+  if not lines then      -- 对着的窗格没了，自己也收起
+    c.gone = (c.gone or 0) + 1
+    if c.gone >= 3 then self:close() end
+    return
+  end
+  c.gone = 0
+  if raw == c.seen then return end
+  c.seen = raw
+  local was = c.at
+  c.at = seek.reading(lines, c.keys or {}, c.who, was)
+  if not (was and c.at and was.from == c.at.from and was.to == c.at.to) then c.top = nil end
 end
 
 function List:create()
-  self.cache.loading = true
-  self:after(0.01, function(me) reload(me or self) end)
-end
-
--- 让发起的 App 切到目标标签
-local function show(self, p)
-  rex.call("session.focus_block", { session_id = p.session_id, block_id = p.id })
-  local client = self.options.client_id
-  if client and client ~= "" then
-    rex.call("client.perform", { client_id = client, action = "session.select",
-      args = { session_id = p.session_id, window_id = p.window_id } })
-  end
-end
-
-local function jump(self)
-  local row = (self.cache.rows or {})[self.cache.at or 0]
-  if not row or not row.n or self.cache.busy then return end
-  self.cache.busy, self.cache.note = true, nil
-  self:after(0.01, function()
-    local p = row.group
-    attach(p.session_id)
-    local size = method(p, "size") or {}
-    local x, y = math.floor((size.columns or 80) / 2), math.floor((size.rows or 24) / 3)
-    local done, why = seek.run({
-      screen = function() return screen(p) end,
-      wheel = function(up, n)
-        method(p, "write", { data = ("\27[<%d;%d;%dM"):format(up and 64 or 65, x, y):rep(n) })
-      end,
-      sleep = rex.sleep,
-      now = rex.time.monotonic,
-    }, p.keys, row.n, p.agent)
-    self.cache.busy = false
-    if done then show(self, p) end
-    detach(p.session_id)
-    if done then self:close() else self.cache.note = why end
+  self.cache.prompts, self.cache.keys = {}, {}
+  self:after(0.01, function(me)
+    refresh(me)
+    follow(me)
+    me:every(LOOK, follow)
+    me:every(CHECK, refresh)
   end)
 end
 
-local K = List.keys
-K.up = function(self) move(self, -1) end
-K.down = function(self) move(self, 1) end
-K.k, K.j = K.up, K.down
-K.page_up = function(self) move(self, -10) end
-K.page_down = function(self) move(self, 10) end
-K.home = function(self) select(self, nearest(self, 1, 1)) end
-K["end"] = function(self) select(self, nearest(self, #(self.cache.rows or {}), -1)) end
-K.enter = jump
-K.q = function(self) self:close() end
-K.r = function(self) reload(self) end
-K.escape = function(self)
-  if (self.cache.filter or "") ~= "" then
-    self.cache.filter = nil
-    flatten(self)
-    start_at(self)
-  else
-    self:close()
-  end
-end
-K["/"] = function(self)
-  local text = self:input{ title = "筛选提问" }
-  if text == nil then return end
-  self.cache.filter = text
-  flatten(self)
-  self.cache.at = nearest(self, #self.cache.rows, -1)
+List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil } end }
+
+local function back(self)
+  rex.session.focus_block{ block_id = self.options.from }
 end
 
--- 换一家：跳到下一组（或上一组）的最后一条提问
-local function hop(self, delta)
-  local rows, at = self.cache.rows or {}, self.cache.at
-  if not at then return end
-  local group, i = rows[at].group, at
-  while rows[i] and (rows[i].group == group or not rows[i].n) do i = i + delta end
-  if not rows[i] then i = delta > 0 and nearest(self, 1, 1) or nearest(self, #rows, -1) end
-  while rows[i + 1] and rows[i + 1].group == rows[i].group do i = i + 1 end
-  self.cache.at = i
+local function jump(self, n)
+  local c = self.cache
+  if c.busy or not n or not c.prompts[n] then return end
+  c.busy, c.note, c.pick = n, nil, nil
+  self:after(0.01, function(me)
+    local size = agent(me, "size") or {}
+    local x, y = math.floor((size.columns or 80) / 2), math.floor((size.rows or 24) / 3)
+    local done, why = seek.run({
+      screen = function() return (screen(me)) end,
+      wheel = function(up, k)
+        agent(me, "write", { data = ("\27[<%d;%d;%dM"):format(up and 64 or 65, x, y):rep(k) })
+      end,
+      sleep = rex.sleep,
+      now = rex.time.monotonic,
+    }, c.keys, n, c.who)
+    c.busy, c.seen = nil, nil
+    if done then
+      c.at = { from = n, to = n, row = 4, low = 4, seen = true, hinted = c.at and c.at.hinted }
+      back(me)
+      if not me.options.side then return me:close() end
+    else
+      c.note = why
+      me:after(5, function(m) if m.cache.note == why then m.cache.note = nil end end)
+    end
+    follow(me)
+  end)
 end
-K.tab = function(self) hop(self, 1) end
-K["shift+tab"] = function(self) hop(self, -1) end
+
+-- 上一条、下一条：以对话区顶上为准
+local function neighbor(self, delta)
+  local at, n = self.cache.at, #self.cache.prompts
+  if not at then return nil end
+  local i
+  if delta < 0 then i = at.seen and at.from - 1 or at.from
+  elseif at.seen and at.row > 5 then i = at.from
+  else i = at.from + 1 end
+  return i >= 1 and i <= n and i or nil
+end
+
+local function pick(self, delta)
+  local c = self.cache
+  local now = c.pick or (c.at and c.at.to) or #c.prompts
+  if not c.pick and self.options.side then delta = 0 end      -- 头一下只把光标亮出来
+  c.pick = math.max(1, math.min(#c.prompts, now + delta))
+  c.top = nil
+end
+
+local K = List.keys
+K.up = function(self) pick(self, -1) end
+K.down = function(self) pick(self, 1) end
+K.k, K.j = K.up, K.down
+K.home = function(self) self.cache.pick, self.cache.top = 1, nil end
+K["end"] = function(self) self.cache.pick, self.cache.top = #self.cache.prompts, nil end
+K.enter = function(self) jump(self, self.cache.pick or (self.cache.at and self.cache.at.to)) end
+K.escape = function(self)
+  back(self)
+  if self.options.side then self.cache.pick = nil else self:close() end
+end
+K.q = function(self) back(self); self:close() end
 
 List.on.mouse = function(self, e)
+  local c = self.cache
   if e.kind == "wheel" then
-    if e.dy and e.dy ~= 0 then move(self, e.dy > 0 and 3 or -3) end
+    if c.most and c.most > 1 then c.top = math.max(1, math.min(c.most, (c.top or c.first or 1) + (e.dy > 0 and 2 or -2))) end
   elseif e.kind == "press" and e.button == "left" then
-    local i = e.y - 1 + (self.cache.first or 1) - 1
-    local row = (self.cache.rows or {})[i]
-    if e.y >= 2 and e.y <= (self.cache.bottom or 0) and row and row.n then
-      self.cache.at = i
-      jump(self)
+    if e.y == 1 and e.x <= 3 then jump(self, neighbor(self, -1))
+    elseif e.y == 1 and e.x <= 6 then jump(self, neighbor(self, 1))
+    else jump(self, c.rows and c.rows[e.y]) end
+    if not c.busy then back(self) end
+  end
+end
+
+-- 每条写成一两行；放得下就疏朗些，放不下就收紧
+local function layout(prompts, width, room)
+  for _, d in ipairs{ { 2, 1 }, { 2, 0 }, { 1, 0 } } do
+    local items, total = {}, 0
+    for i, q in ipairs(prompts) do
+      items[i] = fold(q.text, width, d[1], rex.text.width)
+      total = total + #items[i] + d[2]
     end
+    if total - d[2] <= room or d[1] == 1 then return items, d[2], d[1] end
   end
 end
 
 function List:draw(frame)
-  local cache, w, h = self.cache, frame.width, frame.height
+  local c, w, h = self.cache, frame.width, frame.height
   local text = rex.text
-  local function line(y, x, s, st)
-    s = text.truncate(s, math.max(0, w - x))
-    frame:print(x, y, st and st(s) or s)
-  end
-
-  line(1, 2, "对话大纲", bold)
-  if (cache.filter or "") ~= "" then line(1, 12, "筛选：" .. cache.filter, dim) end
-  if cache.loading then return line(3, 2, "读取中…", dim) end
-
-  local rows = cache.rows or {}
-  local current = rows[cache.at or 0]
-  local preview = current and text.wrap(current.group.prompts[current.n].text, w - 3) or {}
-  local keep = math.min(PREVIEW, #preview, math.max(0, h - 8))
-  local room = math.max(1, h - 4 - keep)      -- 第 2 行起放列表
-  cache.bottom = 1 + room
-
-  if #rows == 0 then
-    line(3, 2, (cache.filter or "") ~= "" and "没有对得上的提问" or "没有找到正在进行的 agent 对话", dim)
-  end
-  local at = cache.at or 1
-  local first = cache.first or 1
-  if at < first + 1 then first = at - 1 elseif at > first + room - 1 then first = at - room + 1 end
-  cache.first = math.max(1, math.min(first, math.max(1, #rows - room + 1)))
-
-  for y = 2, 1 + room do
-    local i = cache.first + y - 2
-    local r = rows[i]
-    if not r then break end
-    if r.n then
-      local q = r.group.prompts[r.n]
-      local s = (r.group.shown and r.group.shown[r.n] and "▸ " or "  ") .. text.pad(q.time, cache.clock) .. "  " .. q.line
-      if i == at then line(y, 2, text.pad(text.truncate(s, w - 2), w - 2), chosen) else line(y, 2, s) end
-    else
-      local p = r.group
-      local name = NAMES[p.agent] or p.agent
-      line(y, 2, name, COLORS[p.agent])
-      line(y, 3 + text.width(name), p.title .. (p.error and ("  " .. p.error) or ("  " .. #p.prompts .. " 条")), dim)
+  local n, at = #c.prompts, c.at
+  c.rows = {}
+  if n == 0 then
+    if c.ready then
+      for i, l in ipairs(text.wrap(c.note or "发出第一条提问后，这里会列出大纲。", math.max(4, w - 4))) do
+        frame:print(3, HEAD + i, dim(l))
+      end
     end
+    return
   end
 
-  for i = 1, keep do line(h - 1 - keep + i - 1, 2, preview[i]) end
-  if cache.busy then line(h, 2, "正在滚过去…", bold)
-  elseif cache.note then line(h, 2, cache.note, warn)
-  else line(h, 2, "↑↓ 选择  ⇥ 换一家  ↵ 跳过去  / 筛选  r 重读  esc 关闭", dim) end
+  frame:print(2, 1, neighbor(self, -1) and "▲" or dim("▲"))
+  frame:print(5, 1, neighbor(self, 1) and "▼" or dim("▼"))
+  local count = n .. " 条"
+  if w > 14 then frame:print(w - text.width(count), 1, dim(count)) end
+
+  local width = math.max(4, w - 4)
+  local room = math.max(1, h - HEAD - (c.note and 2 or 0))
+  local items, gap, tall = layout(c.prompts, width, room)
+  -- 只有一行一条还放不下时才滚动：以正在读的那条居中
+  c.most = tall == 1 and n > room and n - room + 1 or 1
+  local focus = c.pick or (at and at.to) or n
+  c.first = math.max(1, math.min(c.most, c.top or focus - math.floor(room / 2)))
+  if c.pick then c.first = math.max(math.min(c.first, c.pick), c.pick - room + 1) end
+
+  local y = HEAD + 1
+  for i = c.first, n do
+    if y > HEAD + room then break end
+    local on = at and i >= at.from and i <= at.to
+    if c.busy then on = i == c.busy end
+    frame:print(2, y, on and mark("━") or dim("─"))
+    for _, l in ipairs(items[i]) do
+      if y > HEAD + room then break end
+      frame:print(4, y, i == c.pick and chosen(l) or on and accent(l) or l)
+      c.rows[y] = i
+      y = y + 1
+    end
+    if gap > 0 then c.rows[y], y = i, y + 1 end
+  end
+  if c.note then frame:print(2, h, warn(fold(c.note, w - 2, 1, text.width)[1])) end
 end
