@@ -67,10 +67,11 @@ function M.setup(options)
   options = options or {}
   local share = options.width or 0.2
   local function layout(from, side)
-    local title = rex.block.call("com.superlogical.terminal", "title", { block_id = from })
+    local got = rex.block.call("com.superlogical.terminal", "title", { block_id = from })
+    local title = names.of(got and got.title)
     return rex.layout.block{
-      flavor = FLAVOR, label = names.label(title and title.title),
-      options = { from = from, side = side, share = side and share or nil },
+      flavor = FLAVOR, label = title,
+      options = { from = from, side = side, share = side and share or nil, title = title },
     }
   end
   rex.plugin{
@@ -114,10 +115,10 @@ function M.setup(options)
         return
       end
       local r = at.rect or { 0, 0, 1, 1 }
-      local w = math.min(r[3] * 0.9, r[3] * FLOAT / cols)
+      local w, h = math.min(r[3] * 0.9, r[3] * FLOAT / cols), r[4] * 0.7
       local _, err = rex.session.new_layer{
         session_id = ctx.session_id, window_id = at.window_id, focus = true, layout = layout(ctx.block_id),
-        bounds = { r[1] + r[3] - w - r[3] / cols, r[2] + r[4] * 0.04, w, r[4] * 0.7 },
+        bounds = { r[1] + (r[3] - w) / 2, r[2] + (r[4] - h) / 2, w, h },      -- agent 窗格的正中
       }
       if err then error(err, 0) end
     end,

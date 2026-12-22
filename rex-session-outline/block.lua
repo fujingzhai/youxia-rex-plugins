@@ -76,14 +76,15 @@ local function identify(self)
   if sid and who then return who, sid end
 end
 
--- 顶栏跟着对话的标题走
+-- 标题与 agent 窗格一致：顶栏显示的是 label，焦点在大纲上时标签页显示的是 title
 local function entitle(self)
   local got = agent(self, "title")
   if not got then return end
-  local label = names.label(got.title)
-  if label ~= self.cache.label then
-    self.cache.label = label
-    rex.session.set_block_label{ block_id = self.id, label = label }
+  local title = names.of(got.title)
+  if title ~= self.cache.title then
+    self.cache.title = title
+    self:set_title(title)
+    rex.session.set_block_label{ block_id = self.id, label = title }
   end
 end
 
@@ -96,13 +97,12 @@ local function refresh(self)
     c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
     c.again = 0
   end
-  if not sid then c.ready = true; return end
+  if not sid then return end
   local size = size_of(c.path)
   if (c.path and size == c.size) or now < (c.again or 0) then return end
   local r, err = rex.exec({ PYTHON, "-I", script() or "collect.py", who, sid }, { timeout = 15 })
   local took = rex.time.monotonic() - now
   c.again = rex.time.monotonic() + math.max(2, took * 20)     -- 越长的对话读得越稀，不占电脑
-  c.ready = true
   if not (r and r.ok) then c.note = "读取会话记录失败：" .. tostring(err or r and r.stderr); return end
   local got = rex.json.decode(r.stdout) or {}
   if got.error then return end
@@ -169,7 +169,8 @@ end
 
 function List:create()
   self.cache.prompts, self.cache.keys = {}, {}
-  self:after(1.5, function(me) me.state.settled = true end)
+  if self.options.title then self:set_title(self.options.title) end
+  self:after(1.5, function(me) me.state.settled, me.cache.sized = true, true end)
   self:after(0.01, function(me)
     refresh(me)
     follow(me)
@@ -283,6 +284,7 @@ function List:key(ev)
   elseif k == "esc" then back(self); self:close() end
 end
 
+List.on.resize = function(self) self.cache.sized = true end
 List.on.session_view_changed = settle
 List.on.block_closed = function(self, e)
   if e.block_id == self.options.from then self:close() end
@@ -339,16 +341,13 @@ end
 
 function List:draw(frame)
   local c, w, h = self.cache, frame.width, frame.height
-  c.width = w
   local text = rex.text
   local n, at = #c.prompts, c.at
   c.rows = {}
+  -- 窗格刚开时先按默认的 80×24 画，App 随后才给真实大小。先空着，免得排好又重排
+  if not c.sized and w == 80 and h == 24 then return end
   if n == 0 then
-    if c.ready then
-      for i, l in ipairs(text.wrap(c.note or "还没有提问。", math.max(4, w - 4))) do
-        frame:print(3, HEAD + i, dim(l))
-      end
-    end
+    for i, l in ipairs(c.note and text.wrap(c.note, math.max(4, w - 4)) or {}) do frame:print(3, HEAD + i, dim(l)) end
     return
   end
 
