@@ -59,6 +59,15 @@ function M.fold(text, width, most, measure)
   return lines
 end
 
+-- 展开看全文：保留原来的分段，不限行数
+function M.full(text, width, measure)
+  local lines = {}
+  for part in (text .. "\n"):gmatch("(.-)\n") do
+    for _, l in ipairs(M.fold(part, width, math.huge, measure)) do lines[#lines + 1] = l end
+  end
+  return lines
+end
+
 -- 各条从上到下摆开，条间空一行。返回每条从第几行起（从 0 数）和总行数
 function M.stack(items)
   local spots, y = {}, 0

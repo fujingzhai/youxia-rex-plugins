@@ -177,7 +177,7 @@ def main():
     else:
         path, texts = got
         out = {"path": path, "prompts": [
-            {"text": t[:TEXT_MAX], "line": next(l for l in t.splitlines() if l.strip()).strip()[:LINE_MAX]}
+            {"text": t[:TEXT_MAX] + ("…" if len(t) > TEXT_MAX else ""), "line": next(l for l in t.splitlines() if l.strip()).strip()[:LINE_MAX]}
             for t in texts]}
     json.dump(out, sys.stdout, ensure_ascii=False)
 

@@ -15,7 +15,7 @@ local HEAD = 2           -- 顶上留给 ▲▼ 和计数的行数
 
 local style = rex.tui.style
 local dim, warn = style{ dim = true }, style{ fg = "red" }
-local accent, mark = style{ fg = "yellow" }, style{ fg = "yellow", bold = true }
+local accent, mark = style{ fg = "blue" }, style{ fg = "blue", bold = true }
 local chosen = style{ reverse = true }
 
 -- 续接命令里的程序名 → 哪家
@@ -98,7 +98,7 @@ local function refresh(self)
   local who, sid = identify(self)
   if sid ~= c.sid then
     c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
-    c.again, c.top, c.free = 0, nil, nil
+    c.again, c.top, c.free, c.open = 0, nil, nil, nil
   end
   if not sid then return end
   local size = size_of(c.path)
@@ -129,7 +129,6 @@ local function follow(self)
   c.seen = raw
   local was = c.at
   c.at = seek.reading(lines, c.keys or {}, c.who, was)
-  if not (was and c.at and was.from == c.at.from and was.to == c.at.to) then c.free = nil end
 end
 
 -- 自己在标签里的处境：对话还在不在旁边、平铺着几个别的窗格、分界在哪
@@ -204,7 +203,7 @@ end
 local function jump(self, n, stay)
   local c = self.cache
   if c.busy or not n or #c.prompts == 0 then return end
-  c.busy, c.note, c.pick = n, nil, nil
+  c.busy, c.note, c.pick, c.open, c.free = n, nil, nil, nil, nil
   self:after(0.01, function(me)
     local size = agent(me, "size") or {}
     local x, y = math.floor((size.columns or 80) / 2), math.floor((size.rows or 24) / 3)
@@ -276,7 +275,7 @@ List.methods.next = { run = function(self) step(self, 1); return {} end }
 
 local function pick(self, i)
   local c = self.cache
-  c.pick, c.free = math.max(1, math.min(#c.prompts, i)), nil
+  c.pick = math.max(1, math.min(#c.prompts, i))
 end
 
 -- 窄栏里键盘始终归对话：焦点落在这里时，打的字、按的键都转过去，焦点也还回去。
@@ -360,6 +359,13 @@ local function slide(self, y)
   scroll_to(self, math.floor(part * c.most + 0.5))
 end
 
+-- 展开或收起一条的全文，它在屏幕上的位置不动
+local function unfold(self, i, open)
+  local c = self.cache
+  if not (i and c.spots) then return end
+  c.anchor, c.open = { i = i, y = c.spots[i] - c.top }, open and i or nil
+end
+
 -- 同一次点击收到了两下：补的一下和用户自己的第二下。▲ ▼ 连点则各算各的
 local function repeated(self, y)
   local c, now = self.cache, rex.time.monotonic()
@@ -375,6 +381,10 @@ List.on.mouse = function(self, e)
     if c.top and c.most > 0 then scroll_to(self, c.top + e.dy) end      -- 滚得快时几格并成一次，dy 是格数
   elseif e.kind == "move" then
     if c.grab and c.bar then slide(self, e.y) end
+  elseif e.button == "right" then
+    local i = c.rows and c.rows[e.y]
+    if e.kind == "press" then unfold(self, i, c.open ~= i)
+    elseif self.options.side and not c.hover then back(self) end
   elseif (e.kind == "press" or e.kind == "release") and e.button == "left" then
     local click = e.kind == "press" or not c.pressed      -- 只等到松开的（按下那一下被 App 拿去切换焦点了）也算点击
     c.pressed = e.kind == "press"
@@ -385,7 +395,11 @@ List.on.mouse = function(self, e)
     elseif not click or repeated(self, e.y) then
     elseif e.y == 1 and e.x <= 3 then step(self, -1)
     elseif e.y == 1 and e.x <= 6 then step(self, 1)
-    else jump(self, c.rows and c.rows[e.y]) end
+    else
+      local i = c.rows and c.rows[e.y]
+      if c.open then unfold(self, i, false) end
+      jump(self, i)
+    end
     -- 松开了再还焦点：按着时还，App 会在松开时又切回来
     if e.kind == "release" and self.options.side and not c.hover then back(self) end
   end
@@ -408,19 +422,28 @@ function List:draw(frame)
   local count = current(self) .. "/" .. n
   if w > 14 then frame:print(w - text.width(count), 1, dim(count)) end
 
-  -- 每条前面是序号，至多两行，条间空一行；放不下就滚动
+  -- 每条前面是序号，至多两行（右键展开的那条除外），条间空一行；放不下就滚动
   local digits = #tostring(n)
   local left = digits + 3
   local wide = math.max(4, w - left - 1)
-  if c.laid ~= c.prompts or c.wide ~= wide then
-    c.laid, c.wide, c.items = c.prompts, wide, {}
-    for i, q in ipairs(c.prompts) do c.items[i] = fold.fold(q.text, wide, 2, text.width) end
+  if c.laid ~= c.prompts or c.wide ~= wide or c.opened ~= c.open then
+    c.laid, c.wide, c.opened, c.items = c.prompts, wide, c.open, {}
+    for i, q in ipairs(c.prompts) do
+      c.items[i] = i == c.open and fold.full(q.text, wide, text.width) or fold.fold(q.text, wide, 2, text.width)
+    end
     c.spots, c.total = fold.stack(c.items)
   end
   local room = math.max(1, h - HEAD - (c.note and 2 or 0))
   local focus = c.pick or c.busy and math.min(c.busy, n) or at and at.to or n
+  if focus ~= c.focus then c.focus, c.free = focus, nil end      -- 换了条目，列表就跟过去
+  if c.anchor then
+    local i, y = c.anchor.i, c.anchor.y
+    local spot, tall = c.spots[i], math.min(#c.items[i], room)
+    c.top, c.free, c.anchor = math.max(spot - math.max(0, y), spot + tall - room), true, nil
+  end
   local first = c.spots[focus]
-  local top, most = fold.scroll(c.top, first, first + math.max(1, #c.items[focus]) - 1, room, c.total)
+  local tall = math.max(1, math.min(#c.items[focus], room))
+  local top, most = fold.scroll(c.top, first, first + tall - 1, room, c.total)
   if c.free then top = math.max(0, math.min(most, c.top)) end      -- 用户自己滚过，就停在那里
   c.top, c.most = top, most
 

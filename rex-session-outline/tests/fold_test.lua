@@ -29,6 +29,7 @@ for w = 4, 40 do
     if measure(l) > w then check("宽 " .. w .. " 不超", l, "") end
   end
 end
+check("展开全文", table.concat(fold.full("一二三四五六七\n\n第二段，更多字", 10, measure), "|"), "一二三四五|六七|第二段，更|多字")
 local spots, total = fold.stack{ { "a", "b" }, { "c" }, { "d", "e" } }
 check("摆开", table.concat(spots, " ") .. "/" .. total, "0 3 5/7")
 check("没有条目", select(2, fold.stack{}), 0)
