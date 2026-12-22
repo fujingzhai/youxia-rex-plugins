@@ -2,7 +2,7 @@
 
 ## [0.12.0] - 2026-12-23
 
-- 新增：大纲下方显示这场对话的模型与思考档位、输入与输出的 token、缓存命中率、输出速度、上下文余量、按 API 单价折算的金额，以及 5 小时与每周额度，支持 Claude Code、Codex 和 Antigravity。Claude Code 和 Antigravity 的额度需要把自带的 `quota.py` 填进 `statusLine`，见说明。
+- 新增：大纲下方显示这场对话的模型与思考档位、输入与输出的 token、输出速度、缓存命中率、上下文余量、按 API 单价折算的金额，以及 5 小时与每周额度，支持 Claude Code、Codex 和 Antigravity。Claude Code 和 Antigravity 的额度需要把自带的 `quota.py` 填进 `statusLine`，见说明。
 - 新增：最上面一行显示工作目录，▲ ▼ 移到右边，与条次放在一起。
 - 新增：随插件附带主流模型的单价表，可用 `prices` 补充或覆盖。
 - 新增设置：`show` 决定显示哪些内容，`quota`、`context` 决定写剩余还是已用，`gauge`、`effort`、`labels`、`levels`、`colors` 决定样式、文字、变色的界线和颜色，`count`、`arrows`、`lines`、`float` 决定条次、▲ ▼、提问行数和浮出宽度。

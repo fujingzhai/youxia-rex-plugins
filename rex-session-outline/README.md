@@ -72,15 +72,15 @@ require("youxia-rex-plugins.rex-session-outline").setup{ always_open = false }
 | 最上面一行 | `workspace` | 工作目录的名字 |
 | 分隔线下面 | `model` | 模型。按出品方配色，几种颜色渐变 |
 | | `effort` | 思考档位。这个模型有几档就画几个点，点亮到当前这档 |
-| 左列 | `input`、`output` | ↑ 输入、↓ 输出的 token。从缓存读取的不算在输入里 |
+| 数据行 | `input`、`output` | ↑ 输入、↓ 输出的 token。从缓存读取的不算在输入里 |
 | | `cache_read` | R，从缓存读取的 token。由 ↑ 和 CH 就能推算，默认不显示 |
-| 右列 | `cache_hit` | CH，缓存命中率，即 R ÷（↑ + R） |
 | | `speed` | TPS，当前模型平均每秒输出的 token，含等首字的时间；不足 100 token 的回复不计 |
+| | `cache_hit` | CH，缓存命中率，即 R ÷（↑ + R） |
 | 圆环 | `context` | CTX，上下文还剩百分之几，下面写总共能用多少 |
 | | `five_hour`、`week` | H 与 W，5 小时与每周额度还剩百分之几，下面写多久后重置 |
 | 最下面一行 | `cost` | API，按 API 单价折算的金额，Claude Code 和 Codex 的子代理也算在内。订阅用户并不会被收这笔钱。美国模型用美元，中国模型用人民币，都用过就分别列出 |
 
-各列的边缘固定，数字变长变短都不会挪动位置；还是零的用淡色。窗格窄或只有一项余量时，圆环改成一行五格或十格的进度格；窗格矮时余量合写成一行数字；再窄，左右两列改为上下叠放。
+还是零的用淡色。数据写在一行，挤的时候省去命中率的小数，再窄就分成两行。窗格窄或只有一项余量时，圆环改成一行五格或十格的进度格；窗格矮时余量合写成一行数字。
 
 思考档位有几档取自 Claude Code 和 Codex 存在本机的模型表，查不到的按五档；Antigravity 不提供这张表，由插件内置。
 
@@ -363,15 +363,15 @@ The bottom of the outline shows the usage of the conversation for Claude Code, C
 | Top line | `workspace` | Name of the working directory |
 | Below the divider | `model` | Model, in a gradient that depends on its maker |
 | | `effort` | Reasoning effort: one dot for each level the model has, lit up to the current one |
-| Left column | `input`, `output` | ↑ input and ↓ output tokens. Tokens read from the cache are not counted as input |
+| Line of figures | `input`, `output` | ↑ input and ↓ output tokens. Tokens read from the cache are not counted as input |
 | | `cache_read` | R, tokens read from the cache. It follows from ↑ and CH, so it is off by default |
-| Right column | `cache_hit` | CH, cache hit rate: R ÷ (↑ + R) |
 | | `speed` | TPS, average output tokens per second of the current model, including the wait for the first token; replies under 100 tokens are left out |
+| | `cache_hit` | CH, cache hit rate: R ÷ (↑ + R) |
 | Rings | `context` | CTX, percentage of the context window left, with its size below |
 | | `five_hour`, `week` | H and W, percentage left of the 5-hour and weekly limits, with the time until they reset below |
 | Bottom line | `cost` | API, what the tokens would cost at API prices, including subagents in Claude Code and Codex. Subscribers are not charged this. US models are in US dollars and Chinese models in yuan; if you used both, both are shown |
 
-The edges of each column are fixed, so nothing moves as the numbers grow; anything still at zero is dimmed. In a narrow pane, or when there is only one of them, the rings become rows of five or ten cells; in a short pane they become one line of numbers. In a very narrow pane the two columns are stacked.
+Anything still at zero is dimmed. The figures share one line; when space is tight the cache hit rate loses its decimal, and in a narrower pane they take two lines. In a narrow pane, or when there is only one of them, the rings become rows of five or ten cells; in a short pane they become one line of numbers.
 
 The levels of reasoning effort come from the model lists that Claude Code and Codex keep on your machine; models not listed there are taken to have five. Antigravity has no such list, so its levels are built into the plugin.
 

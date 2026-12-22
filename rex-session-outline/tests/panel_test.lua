@@ -50,8 +50,8 @@ local function has(name, u, want, options)
 end
 has("缓存命中率", usage(), "CH 95.0%")
 has("命中率不四舍五入成满", usage{ input = 1, cache_read = 99999 }, "CH 99.9%")
-has("缓存读取", usage(), "R 1.2M", { show = { cache_read = true } })
-has("进位", usage{ input = 999600 }, "↑ 1.0M")
+has("缓存读取", usage(), "R1.2M", { show = { cache_read = true } })
+has("进位", usage{ input = 999600 }, "↑1.0M")
 has("上下文写剩余和上限", usage(), "CTX 85 400k", { gauge = "text" })
 has("上下文写已用", usage(), "CTX 15 400k", { gauge = "text", context = "used" })
 has("不知道上下文上限", usage{ size = 0 }, "CTX --", { gauge = "text" })
@@ -69,38 +69,49 @@ do
   check("没有额度就不画", #lay(usage{ quotas = {} }, set{ show = { "five_hour", "week" } }, 27, 20) == 0)
 end
 
--- 分组与对齐：左右两块逐行对应，圆环并排，金额在最下面；各处边缘不随数字长短挪动
+-- 从上到下：模型与档位、一行数据、圆环、居中的金额；首尾贴边
 local ZERO = usage{ input = 0, output = 0, cache_read = 0, speed = false, cost = {}, used = 0 }
 do
   local two = usage{ cost = { { "USD", 128.4 }, { "CNY", 36.2 } } }
+  local big = usage{ input = 999400, output = 888e3, cache_read = 99e6, speed = 321, used = 399000 }
   local function first(u, o, W) return text(lay(u, set(o), W or 27, 18))[2] end
+  local function nums(u, o, W) return text(lay(u, set(o), W or 27, 18))[3] end
   local t = text(lay(usage(), set(), 27, 18))
-  check("共九行", #t == 9, #t)
+  check("共八行", #t == 8, #t)
   check("最上面是分隔线", t[1] == ("─"):rep(27), t[1])
   check("模型与档位条", t[2] == "GPT-6.3-Astra ●━●━●━◉─○─○─○", t[2])
-  check("输入与命中率一行", t[3] == "↑       64k   CH      95.0%", t[3])
-  check("输出与速度一行", t[4] == "↓       13k   TPS        42", t[4])
-  check("圆环下面写名称", t[8] == "CTX 400k  H 2h42m   W 4d21h", t[8])
-  check("金额在最下面", t[9] == "API                   $1.53", t[9])
+  check("数据一行，速度在命中率前面", t[3] == "↑64k  ↓13k   TPS 42  CH 95%", t[3])
+  check("圆环下面写名称", t[7] == "CTX 400k  H 2h42m   W 4d21h", t[7])
+  check("金额居中", t[8] == "         API $1.53", t[8])
+  check("开场也是一行", nums(ZERO) == "↑0    ↓0    TPS --    CH --", nums(ZERO))
+  check("最长也是一行", nums(big) == "↑999k ↓888k  TPS 321 CH 99%", nums(big))
+  check("宽了写出小数", nums(usage(), {}, 36) == "↑64k    ↓13k      TPS 42    CH 95.0%", nums(usage(), {}, 36))
   t = text(lay(two, set(), 27, 18))
-  check("两种货币写在一行，不多占行", #t == 9 and t[9] == "API        $128.40 + ¥36.20", t[9])
+  check("两种货币写在一行，不多占行", #t == 8 and t[8] == "   API $128.40 + ¥36.20", t[8])
+  t = text(lay(big, set(), 22, 18))
+  check("窄了分两行，上下对齐", t[3] == "↑999k      ↓888k" and t[4] == "TPS 321    CH 99.0%", t[3] .. "\n" .. t[4])
+  t = text(lay(big, set{ show = { cache_read = true } }, 27, 18))
+  check("加上缓存读取也分两行", t[3] == "↑999k    ↓888k    R99M" and t[4] == "TPS 321  CH 99.0%", t[3] .. "\n" .. t[4])
+  t = text(lay(big, set(), 12, 18))
+  check("再窄一项一行", t[3] == "↑       999k" and t[6] == "CH     99.0%", table.concat(t, "\n"))
 
-  local function edges(u, W)      -- 每一行从哪里起、到哪里止，右块标签在哪里，圆环在哪里
-    local out = {}
-    for i, row in ipairs(lay(u, set(), W, 18)) do
-      table.sort(row, function(a, b) return a[1] < b[1] end)
-      local last, at = row[#row], ""
-      for _, s in ipairs(row) do if s[2] == "CH" or s[2] == "TPS" or #s[2] == 3 and s[2]:byte() == 226 and i > 4 then at = at .. "," .. s[1] end end
-      if i ~= 8 then out[#out + 1] = row[1][1] .. "-" .. last[1] + wide(last[2]) .. (i == 6 and "" or at) end
+  for _, W in ipairs{ 26, 27, 30, 36 } do
+    for name, u in pairs{ ["平常"] = usage(), ["开场"] = ZERO, ["两种货币"] = two, ["很大"] = big, ["不知道上限"] = usage{ size = 0 } } do
+      local rows = lay(u, set(), W, 18)
+      check(name .. "时行数不变 " .. W, #rows == 8, #rows)
+      for i, row in ipairs(rows) do
+        table.sort(row, function(a, b) return a[1] < b[1] end)
+        local from, to = row[1][1], row[#row][1] + wide(row[#row][2])
+        if i < 7 then check(name .. "时首尾贴边 " .. W, from == 0 and to == W, i .. " " .. from .. "-" .. to) end
+        if i == 8 then check(name .. "时金额居中 " .. W, math.abs(from - (W - to)) <= 1, from .. "-" .. to) end
+      end
     end
-    return table.concat(out, " | ")
   end
-  for _, W in ipairs{ 25, 27, 30, 36, 50 } do
-    local want = edges(usage(), W)
-    check("每行都从头到尾 " .. W, select(2, want:gsub("0%-" .. W, "")) == 8, want)
-    for name, u in pairs{ ["开场"] = ZERO, ["两种货币"] = two, ["很大"] = usage{ input = 99e6, output = 888e3, cache_read = 5e9, speed = 1234, used = 399000 }, ["不知道上限"] = usage{ size = 0 } } do
-      check(name .. "时边缘不动 " .. W, edges(u, W) == want, edges(u, W) .. "\n应为 " .. want)
-    end
+  do      -- 很宽时居中，不拉得太开
+    local row = lay(usage(), set(), 57, 18)[3]
+    table.sort(row, function(a, b) return a[1] < b[1] end)
+    local from, to = row[1][1], row[#row][1] + wide(row[#row][2])
+    check("很宽时居中", from > 0 and math.abs(from - (57 - to)) <= 1, from .. "-" .. to)
   end
   for _, row in ipairs(lay(ZERO, set(), 27, 18)) do
     for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" then check("还是零的用淡色", s[3] == "dim", s[2]) end end
@@ -118,7 +129,7 @@ do
   check("设成写文字", first(usage(), { effort = "text" }) == "GPT-6.3-Astra         xhigh", first(usage(), { effort = "text" }))
   check("只有模型", first(usage(), { show = { effort = false } }) == "GPT-6.3-Astra")
   check("只有档位", first(usage(), { show = { model = false } }) == "●━●━●━◉─○─○─○", first(usage(), { show = { model = false } }))
-  check("都没有就省去这一行", #lay(usage(), set{ show = { model = false, effort = false } }, 27, 18) == 8)
+  check("都没有就省去这一行", #lay(usage(), set{ show = { model = false, effort = false } }, 27, 18) == 7)
 
   -- 模型名的颜色：按出品方配，从左到右渐变
   for name, want in pairs{ ["Opus 5.6"] = "model_claude", ["claude-x"] = "model_claude", ["Claude Opus 5.5"] = "model_claude", ["GPT-6.3-Astra"] = "model_gpt",
@@ -232,26 +243,26 @@ end
 -- 进度格与文字
 do
   local t = text(lay(usage(), set{ gauge = "cells" }, 27, 18))
-  check("十格", t[5] == "CTX ■■■■■■■■■■  85     400k" and t[6] == "H   ■■■■■■■■■■  24    2h42m" and t[7] == "W   ■■■■■■■■■■  43    4d21h", table.concat(t, "\n"))
-  check("进度格下面是金额", #t == 8 and t[8] == "API                   $1.53", t[8])
+  check("十格", t[4] == "CTX ■■■■■■■■■■  85     400k" and t[5] == "H   ■■■■■■■■■■  24    2h42m" and t[6] == "W   ■■■■■■■■■■  43    4d21h", table.concat(t, "\n"))
+  check("进度格下面是金额", #t == 7 and t[7] == "         API $1.53", t[7])
   t = text(lay(usage(), set(), 22, 18))
   check("窄了圆环改成五格", t[5] == "CTX ■■■■■  85     400k", t[5])
   local rows = lay(usage{ quotas = { { left = 1, minutes = 300 } } }, set{ gauge = "cells", show = { "five_hour" } }, 12, 9)
   check("还剩一点也亮一格", rows[2][2][2] == "■" and rows[2][3][2] == "■■■■", rows[2][2][2])
   t = text(lay(usage{ quotas = {} }, set(), 27, 18))
-  check("只有一项时用进度格，不画圆环", #t == 6 and t[5]:find("^CTX ■"), table.concat(t, "\n"))
+  check("只有一项时用进度格，不画圆环", #t == 5 and t[4]:find("^CTX ■"), table.concat(t, "\n"))
   t = text(lay(usage(), set{ gauge = "text" }, 27, 18))
-  check("只写数字", t[5] == "CTX  85                400k" and t[7] == "W    43               4d21h", table.concat(t, "\n"))
-  t = text(lay(usage(), set(), 27, 8))
-  check("矮了圆环改成格子", #t == 8 and t[5]:find("■"), table.concat(t, "\n"))
-  for H = 7, 6, -1 do
+  check("只写数字", t[4] == "CTX  85                400k" and t[6] == "W    43               4d21h", table.concat(t, "\n"))
+  t = text(lay(usage(), set(), 27, 7))
+  check("矮了圆环改成格子", #t == 7 and t[4]:find("■"), table.concat(t, "\n"))
+  for H = 6, 5, -1 do
     t = text(lay(usage(), set(), 27, H))
-    check("再矮写成一行数字", #t == 6 and t[5] == "CTX 85      H 24       W 43", table.concat(t, "\n"))
+    check("再矮写成一行数字", #t == 5 and t[4] == "CTX 85      H 24       W 43", table.concat(t, "\n"))
   end
-  t = text(lay(usage(), set(), 27, 5))
-  check("再矮舍掉 token", #t == 4 and t[3]:find("^CTX 85") and t[4]:find("^API"), table.concat(t, "\n"))
+  t = text(lay(usage(), set(), 27, 4))
+  check("再矮舍掉 token", #t == 4 and t[3]:find("^CTX 85") and t[4]:find("API"), table.concat(t, "\n"))
   t = text(lay(usage(), set(), 70, 18))
-  check("够宽时圆环放在右边", #t == 5 and t[2]:find("^GPT") and t[5]:find("^API") and t[5]:find("W 4d21h$"), table.concat(t, "\n"))
+  check("够宽时圆环放在右边", #t == 5 and t[2]:find("^GPT") and t[5]:find("API") and t[5]:find("W 4d21h$"), table.concat(t, "\n"))
 end
 
 -- 任意组合
@@ -295,9 +306,7 @@ for i = 1, runs do
     if H >= 24 and W >= 16 then      -- 高度够时，每个数字都要写全
       local t = table.concat(text(rows), "\n")
       local d = status.items(u, own, NOW)
-      for _, block in ipairs(d.blocks) do
-        for _, it in ipairs(block) do check("丢了数字", t:find(it.value[1], 1, true), at .. " " .. it.value[1]) end
-      end
+      for _, it in ipairs(d.nums) do check("丢了数字", t:find(it.value[1], 1, true) or it.short and t:find(it.short, 1, true), at .. " " .. it.value[1]) end
       for _, c in ipairs(d.cost) do check("丢了金额", t:find(c[1], 1, true), at .. " " .. c[1]) end
       for _, g in ipairs(d.gauges) do check("丢了余量", t:find(g.name, 1, true) and t:find(tostring(g.value or "--"), 1, true), at .. " " .. g.name) end
     end

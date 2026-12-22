@@ -134,9 +134,11 @@ function M.items(u, set, now)
     for i, c in ipairs(set.levels[name]) do if v >= c then k = i + 1 end end
     return LADDER[name][k]
   end
-  local d = { blocks = { {}, {} }, cost = {}, gauges = {}, cost_label = labels.cost }
-  local function add(name, block, least, value)
-    if show[name] then table.insert(d.blocks[block], { label = labels[name], least = least, value = value or { "--", "dim" } }) end
+  local d = { nums = {}, cost = {}, gauges = {}, cost_label = labels.cost }
+  local function add(name, row, least, value, tight, short)
+    if show[name] then
+      table.insert(d.nums, { label = labels[name], row = row, least = least, value = value or { "--", "dim" }, tight = tight or least, short = short })
+    end
   end
   local function tokens(n) return { count(n), n == 0 and "dim" or nil } end
 
@@ -146,14 +148,13 @@ function M.items(u, set, now)
     d.effort = { text = u.effort, color = "effort_" .. (EFFORT[u.effort] or "high"), at = level[1], of = level[2] }
   end
 
-  -- 左右两块逐行对应：输入与它的缓存命中率，输出与它的速度
   local seen = u.input + u.cache_read
   local hit = seen > 0 and 100 * u.cache_read / seen
   add("input", 1, 4, tokens(u.input))
   add("output", 1, 4, tokens(u.output))
   add("cache_read", 1, 4, tokens(u.cache_read))
-  add("cache_hit", 2, 5, hit and { percent(hit), tier("cache_hit", hit) })
-  add("speed", 2, 5, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) })
+  add("speed", 2, 3, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) })
+  add("cache_hit", 2, 5, hit and { percent(hit), tier("cache_hit", hit) }, 3, hit and math.floor(hit) .. "%")
 
   if show.cost then
     for _, c in ipairs(u.cost or {}) do

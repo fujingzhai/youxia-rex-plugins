@@ -1,9 +1,9 @@
 -- 用量的排版：给定宽高，返回一行行的 { {x, 文字, 颜色名}, … }，x 从 0 数。measure(s) 给显示宽度，便于脱离 Rex 测试。
--- d = { model = {名称, 渐变色名}, effort = { at = 第几档, of = 共几档, text, color }, blocks = { {数据…}, {数据…} },
+-- d = { model = {名称, 渐变色名}, effort = { at = 第几档, of = 共几档, text, color }, nums = {数据…},
 --       cost = {一种货币一段…}, cost_label, gauges = {余量…} }
---   数据 = { label, value = {文字, 颜色名}, least = 数值至少留几列 }
+--   数据 = { label, value = {文字, 颜色名}, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
 --   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列 }
--- 从上到下：分隔线，模型与档位，左右两块数据，几个圆环，金额。各处边缘不随数字长短挪动
+-- 从上到下：分隔线，模型与档位，一行数据，几个圆环，金额
 local M = {}
 
 local atan2 = math.atan2 or math.atan
@@ -49,11 +49,11 @@ local function dots(e, step)
   return out
 end
 
--- 模型靠左，档位靠右、尽量和右块同宽。放不下时先缩短档位条，再截短模型名
-local function head(d, W, right)
+-- 模型靠左，档位靠右、约占一半。放不下时先缩短档位条，再截短模型名
+local function head(d, W)
   local e, row, name, tail = d.effort, {}, d.model and d.model[1], nil
   if e and e.at and e.of > 1 then
-    local step = floor((min(right, name and W - width(name) - 1 or W) - 1) / (e.of - 1))
+    local step = floor((min(20, ceil((W - 3) / 2) + 1, name and W - width(name) - 1 or W) - 1) / (e.of - 1))
     if step < 1 then step = W - 2 * e.of >= 10 and 2 or 1 end
     tail = dots(e, step)
   elseif e then tail = { { e.text, e.color } } end
@@ -71,55 +71,91 @@ local function head(d, W, right)
   return #row > 0 and { row } or {}
 end
 
--- ---- 左右两块 ----
+-- ---- 数据与金额 ----
 
-local function need(block)      -- 一块至少多宽
-  local lw, vw = 0, 0
-  for _, it in ipairs(block) do lw, vw = max(lw, width(it.label)), max(vw, width(it.value[1]), it.least) end
-  return lw + vw + (lw > 0 and 1 or 0)
+-- 一项数据：标签是一个符号就紧贴数值，是字母就隔一格
+local function word(it, brief)
+  local v = { brief and it.short or it.value[1], it.value[2] }
+  return { { it.label .. (width(it.label) > 1 and " " or ""), "dim" }, v }
+end
+local function size(it, brief)      -- 按数值最长时算，免得数字一变就换样子
+  local text = word(it, brief)
+  return max(span(text), width(text[1][1]) + (brief and it.tight or it.least))
+end
+local function total(list, brief)
+  local n = max(0, #list - 1)
+  for _, it in ipairs(list) do n = n + size(it, brief) end
+  return n
 end
 
--- 一块占 w 列、从 x 起，画进 rows 的头几行
-local function column(rows, block, x, w)
-  for i, it in ipairs(block) do
-    local row, n = rows[i] or {}, width(it.value[1])
-    if width(it.label) + 1 + n <= w then put(row, x, { { it.label, "dim" } }) end
-    put(row, x + max(0, w - n), { it.value })
-    rows[i] = row
+-- 写在一行：首尾贴边，中间隔得一样开，除不尽的留在前后两组之间；太宽时最多隔八列，整体居中
+local function spread(list, W, brief)
+  local row, free, texts, split = {}, W, {}, nil
+  for i, it in ipairs(list) do
+    texts[i] = word(it, brief)
+    free = free - span(texts[i])
+    if i > 1 and it.row ~= list[i - 1].row then split = i end
+  end
+  local n = #list - 1
+  local gap = n > 0 and min(8, floor(free / n)) or 0
+  local spare = free - gap * n
+  local x = (gap == 8 or n == 0 or not split) and floor(spare / 2) or 0
+  for i, text in ipairs(texts) do
+    if i == split and gap < 8 then x = x + spare end
+    put(row, x, text)
+    x = x + span(text) + gap
+  end
+  return row
+end
+
+-- 能写一行就写一行，不行先省去小数，再不行分两行、各项上下对齐，还不行就一项一行
+local function numbers(list, W)
+  if #list == 0 then return {} end
+  for _, brief in ipairs{ false, true } do if total(list, brief) <= W then return { spread(list, W, brief) } end end
+  local two, n = { {}, {} }, 0
+  for _, it in ipairs(list) do table.insert(two[it.row], it) end
+  n = max(#two[1], #two[2])
+  for _, brief in ipairs{ false, true } do
+    local rows, ok = {}, #two[1] > 0 and #two[2] > 0
+    for k, items in ipairs(two) do
+      local row, free = {}, 0
+      for i, it in ipairs(items) do
+        local x = floor(W * (i - 1) / n + 0.5)
+        ok = ok and x >= free and x + size(it, brief) <= W
+        put(row, x, word(it, brief))
+        free = x + size(it, brief) + 1
+      end
+      rows[k] = row
+    end
+    if ok then return rows end
+  end
+  local rows = {}
+  for i, it in ipairs(list) do
+    local n = width(it.value[1])
+    rows[i] = {}
+    if width(it.label) + 1 + n <= W then put(rows[i], 0, { { it.label, "dim" } }) end
+    put(rows[i], max(0, W - n), { it.value })
   end
   return rows
 end
 
--- 两块各多宽：中间留三列，其余对半分，右块稍宽；太宽就把多的留在中间。放不下返回 nil
-local function halves(W, blocks)
-  local a, b = need(blocks[1]), need(blocks[2])
-  if a + b + 2 > W then return nil end
-  local right = min(max(b, min(20, ceil((W - 3) / 2) + 1)), W - a - 2)
-  return min(max(a, min(18, W - right - 3)), W - right - 2), right
-end
-
-local function table_of(blocks, W)
-  local a, b = blocks[1], blocks[2]
-  if #a == 0 or #b == 0 then return column({}, #a > 0 and a or b, 0, W) end
-  local left, right = halves(W, blocks)
-  if not left then return stack(column({}, a, 0, W), column({}, b, 0, W)) end      -- 太窄，上下叠放
-  return column(column({}, a, 0, left), b, W - right, right)
-end
-
--- 金额一行：标签靠左，几种货币用加号连着靠右；放不下就一种一行
+-- 金额居中，几种货币用加号连着；放不下就一种一行
 local function money(d, W)
-  local all, rows = {}, {}
+  if #d.cost == 0 then return {} end
+  local label = { d.cost_label .. (d.cost_label ~= "" and " " or ""), "dim" }
+  local all, rows = { label }, {}
   for i, c in ipairs(d.cost) do
     if i > 1 then all[#all + 1] = { " + ", "dim" } end
     all[#all + 1] = c
   end
-  local lines = width(d.cost_label) + 1 + span(all) <= W and { all } or d.cost
-  if #d.cost == 0 then return {} end
-  for i, line in ipairs(lines) do
-    if type(line[1]) == "string" then line = { line } end
+  local lines = { all }
+  if span(all) > W then
+    lines = {}
+    for i, c in ipairs(d.cost) do lines[i] = i == 1 and span{ label, c } <= W and { label, c } or { c } end
+  end
+  for i, text in ipairs(lines) do
     rows[i] = {}
-    if i == 1 and width(d.cost_label) + 1 + span(line) <= W then put(rows[i], 0, { { d.cost_label, "dim" } }) end
-    put(rows[i], max(0, W - span(line)), line)
+    put(rows[i], max(0, floor((W - span(text)) / 2)), text)
   end
   return rows
 end
@@ -239,31 +275,28 @@ local GAP, HALF = 4, 27      -- 够宽时余量挪到右边：和左边隔开多
 -- H 是最多能占的行数，连分隔线在内。放不下就依次把圆环改成进度格、改成一行数字，再不行舍掉 token、舍掉余量
 function M.layout(d, W, H, measure, gauge)
   width = measure
-  local have = #d.blocks[1] + #d.blocks[2] > 0
-  if not (have or d.model or d.effort or #d.gauges + #d.cost > 0) then return {} end
+  if not (d.model or d.effort or #d.nums + #d.gauges + #d.cost > 0) then return {} end
   local rule = { { { 0, ("─"):rep(W), "track" } } }
-  local function left(w)
-    local _, right = halves(w, d.blocks)
-    return head(d, w, right or w), table_of(d.blocks, w), money(d, w)
-  end
   local function gauges(w)
     return gauge == "ring" and rings(d, w) or cells(d, w, gauge ~= "text")
   end
 
-  if have and #d.gauges > 0 and W >= 2 * HALF + GAP then
-    local L = W - HALF - GAP
-    local rows = stack(left(L))
-    for i, r in ipairs(gauges(HALF)) do
+  if #d.nums > 0 and #d.gauges > 0 and W >= 2 * HALF + GAP then
+    local L, right = W - HALF - GAP, gauges(HALF)
+    local rows, cost = stack(head(d, L), numbers(d.nums, L)), money(d, L)
+    while #rows + #cost < #right do rows[#rows + 1] = {} end      -- 金额和右边的末行齐平
+    rows = stack(rows, cost)
+    for i, r in ipairs(right) do
       rows[i] = rows[i] or {}
       for _, s in ipairs(r) do table.insert(rows[i], { s[1] + L + GAP, s[2], s[3] }) end
     end
     if #rows < H then return stack(rule, rows) end
   end
 
-  local top, tokens, cost = left(W)
+  local top, nums, cost = head(d, W), numbers(d.nums, W), money(d, W)
   local short = line(d, W) or cells(d, W, false)
-  for _, rows in ipairs{ stack(rule, top, tokens, gauges(W), cost), stack(rule, top, tokens, cells(d, W, gauge ~= "text"), cost),
-    stack(rule, top, tokens, short, cost), stack(rule, top, short, cost), stack(rule, top, short), stack(rule, top) } do
+  for _, rows in ipairs{ stack(rule, top, nums, gauges(W), cost), stack(rule, top, nums, cells(d, W, gauge ~= "text"), cost),
+    stack(rule, top, nums, short, cost), stack(rule, top, short, cost), stack(rule, top, short), stack(rule, top) } do
     if #rows <= H then return rows end
   end
   return {}
