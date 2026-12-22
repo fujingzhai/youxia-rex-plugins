@@ -31,6 +31,29 @@ local function look(session_id, block_id)
   end
 end
 
+-- 大纲对着哪个窗格
+local function target(outline)
+  local about = rex.block.call("com.youxia.outline", "about", { block_id = outline })
+  return about and about.from
+end
+
+-- 上一条、下一条。只在大纲开着时接管，否则把键原样留给窗格里的程序
+local function step(name)
+  return function(ctx)
+    local at = look(ctx.session_id, ctx.block_id)
+    if not at or not at.open then return false end
+    local from = target(at.open)
+    if at.open ~= ctx.block_id and from ~= ctx.block_id then return false end
+    if name == "prev" then      -- Codex 和 Pi 用同一个键取回排队的消息，有排队时让给它们
+      local got = rex.block.call("com.superlogical.terminal", "format", {
+        block_id = from, format = "text", area = { from = { tag = "active", x = 0, y = 0 } } })
+      if got and (got.content or ""):sub(-2500):find("queued message", 1, true) then return false end
+    end
+    rex.block.call("com.youxia.outline", name, { block_id = at.open })
+    return true
+  end
+end
+
 function M.setup(options)
   options = options or {}
   local share = options.width or 0.2
@@ -48,8 +71,7 @@ function M.setup(options)
       local at = look(ctx.session_id, ctx.block_id)
       if not at then return end
       if at.open then
-        local about = rex.block.call("com.youxia.outline", "about", { block_id = at.open })
-        local from = about and about.from
+        local from = target(at.open)
         rex.call("block.close", { session_id = ctx.session_id, block_id = at.open })
         if at.open == ctx.block_id or from == ctx.block_id then
           if from and at.open == ctx.block_id then
@@ -63,7 +85,7 @@ function M.setup(options)
       local cols = size and size.columns or 80
       local side = at.panes == 1 and cols * (1 - share) >= MAIN
       local layout = rex.layout.block{
-        flavor = FLAVOR, label = "大纲",
+        flavor = FLAVOR,
         options = { from = ctx.block_id, side = side, share = side and share or nil },
       }
       local _, err
@@ -84,6 +106,8 @@ function M.setup(options)
     end,
   }
   if options.key ~= false then rex.bind(options.key or "alt+cmd+o", "session_outline") end
+  if options.prev ~= false then rex.bind(options.prev or "alt+up", step("prev")) end
+  if options.next ~= false then rex.bind(options.next or "alt+down", step("next")) end
 end
 
 return M

@@ -44,6 +44,8 @@ local function fake(prompts, opt)
     end
     if opt.rail then for i = 1, view do s[i] = s[i] .. "   " .. (i % 4 == 0 and "━━" or "─") end end
     for i = view + 1, HEIGHT do s[i] = i == HEIGHT and loaded > 0 and "Earlier messages available" or "" end
+    if opt.hint and pos < last then s[view + 1] = opt.hint end
+    if opt.live and pos == last then s[3] = "正在输出 " .. clock end      -- 在底部时画面一直在动
     return s
   end
   local function row(i) return at[i] and at[i] - pos end
@@ -114,6 +116,32 @@ local twin = {}
 for i, p in ipairs(short) do twin[i] = seek.canon(p) end
 read("重名夹在中间", { [4] = "❯ 改一下标题", [12] = "❯ 继续", [25] = "❯ 好" }, "claude", nil, 3, 5, twin)
 read("重名取最近", { [9] = "❯ 继续" }, "claude", { from = 3, to = 3 }, 2, 2, twin)
+
+-- 底部：不在底部时界面会有提示；没见过提示的界面不下结论
+local function bottom(name, set, agent, last, want)
+  local s = blank()
+  for row, text in pairs(set) do s[row] = text end
+  local got = seek.reading(s, keys, agent, last).bottom
+  check(name, got == want, tostring(got))
+end
+bottom("Claude 在底部", {}, "claude", nil, true)
+bottom("Claude 离底", { [33] = "        Jump to bottom (click) ↓" }, "claude", nil, false)
+bottom("Codex 离底", { [33] = "      ↓ Back to bottom · esc" }, "codex", nil, false)
+bottom("agy 离底", { [33] = "  ↓ 30 lines · 2 turns" }, "antigravity", nil, false)
+bottom("Pi 没见过提示", {}, "pi", nil, false)
+bottom("Pi 见过提示", {}, "pi", { from = 3, to = 3, hinted = true }, true)
+bottom("对话里提到那句话", { [8] = "点 Jump to bottom 就行" }, "claude", nil, true)
+for _, a in ipairs{ "claude", "codex", "pi", "antigravity", "claude 有提示", "claude 有提示且在输出" } do
+  local fio, frow = fake(many, { mark = "❯ ", sticky = true, live = a:find("输出"),
+    hint = a:find("提示") and "Jump to bottom (click) ↓" })
+  a = a:match("^%a+")
+  seek.run(fio, keys, 4, a, 25)
+  local t = fio.now()
+  local done = seek.run(fio, keys, #keys + 1, a, 25)
+  local before = frow(16)
+  fio.wheel(false, 40)
+  check(a .. " 滚到底部", done and frow(16) == before and fio.now() - t < 5, frow(16) - before)
+end
 
 local folded = blank()
 folded[1], folded[2], folded[3], folded[20] = "> 先看一下", "> 明确有 单日 10,000", "字硬上限，这没法搞啊", "> 好"

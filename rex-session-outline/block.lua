@@ -13,6 +13,11 @@ local dim, warn = style{ dim = true }, style{ fg = "red" }
 local accent, mark = style{ fg = "yellow" }, style{ fg = "yellow", bold = true }
 local chosen = style{ reverse = true }
 
+-- 对话还没起名时，标题只是程序名或模型名，等于没有标题
+local UNNAMED = {}
+for name in ("Claude Code,Codex,Antigravity,Pi,π,GPT,Claude,Gemini,DeepSeek,Kimi,Grok,Qwen,GLM,MiniMax,MiMo,Step,"
+  .. "Hunyuan,Doubao,Muse,Mistral"):gmatch("[^,]+") do UNNAMED[name] = true end
+
 -- 续接命令里的程序名 → 哪家
 local PROGRAMS = {
   { "claude", "claude" }, { "codex", "codex" }, { "agent%-terminal", "codex" },
@@ -37,7 +42,7 @@ end
 
 local List = rex.block_type({
   name = "com.youxia.outline.list",
-  title = "大纲",
+  title = "对话大纲",
   description = "当前这场对话的提问，点一条就滚到原处。",
 })
 
@@ -74,12 +79,24 @@ local function identify(self)
   if sid and who then return who, sid end
 end
 
+-- 窗格标题跟着对话的标题走；对话还没有标题就留空
+local function entitle(self)
+  local got = agent(self, "title")
+  local title = got and got.title or ""
+  if UNNAMED[title] or title == "" then title = " " end
+  if title ~= self.cache.title then
+    self.cache.title = title
+    self:set_title(title)
+  end
+end
+
 -- 对话换了或记录变长了，就重读提问
 local function refresh(self)
   local c, now = self.cache, rex.time.monotonic()
+  entitle(self)
   local who, sid = identify(self)
   if sid ~= c.sid then
-    c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick = who, sid, nil, nil, {}, {}, nil, nil
+    c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
     c.again = 0
   end
   if not sid then c.ready = true; return end
@@ -115,7 +132,7 @@ local function follow(self)
   if not (was and c.at and was.from == c.at.from and was.to == c.at.to) then c.top = nil end
 end
 
--- Mac App 新开分栏时不理会给定的比例，先画成一半。所以打开后量实际列数，不对就调边界，
+-- Rex 开着“自动均分窗格”时，新分栏会被改成对半。所以打开后量实际列数，不对就调边界，
 -- 对上了就不再管，之后用户可以自己拖。
 local function fit(self, tries)
   local c, share = self.cache, self.options.share
@@ -146,15 +163,14 @@ function List:create()
   end)
 end
 
-List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil, fits = self.cache.fits } end }
-
 local function back(self)
   rex.session.focus_block{ block_id = self.options.from }
 end
 
-local function jump(self, n)
+-- 滚到第 n 条；n 比总数大就是滚到底部。stay：浮出时跳完也不收起
+local function jump(self, n, stay)
   local c = self.cache
-  if c.busy or not n or not c.prompts[n] then return end
+  if c.busy or not n or #c.prompts == 0 then return end
   c.busy, c.note, c.pick = n, nil, nil
   self:after(0.01, function(me)
     local size = agent(me, "size") or {}
@@ -167,60 +183,103 @@ local function jump(self, n)
       sleep = rex.sleep,
       now = rex.time.monotonic,
     }, c.keys, n, c.who)
-    c.busy, c.seen = nil, nil
+    local more = c.next
+    c.busy, c.seen, c.next = nil, nil, nil
+    if done and more and more ~= n then return jump(me, more, stay) end
+    c.landed = nil
     if done then
-      c.at = { from = n, to = n, row = 4, low = 4, seen = true, hinted = c.at and c.at.hinted }
-      back(me)
-      if not me.options.side then return me:close() end
+      if n <= #c.prompts then
+        c.at = { from = n, to = n, row = 4, low = 4, seen = true, hinted = c.at and c.at.hinted }
+      end
+      if not me.options.side and not stay then
+        back(me)
+        return me:close()
+      end
     else
       c.note = why
       me:after(5, function(m) if m.cache.note == why then m.cache.note = nil end end)
     end
     follow(me)
+    if done and n <= #c.prompts and c.at then c.landed = { n = n, from = c.at.from, to = c.at.to, row = c.at.row } end
   end)
 end
 
--- 上一条、下一条：以对话区顶上为准
+-- 刚跳到的那条；对话又滚动过就不算了
+local function held(self)
+  local at, l = self.cache.at, self.cache.landed
+  return at and l and l.from == at.from and l.to == at.to and l.row == at.row and l.n or nil
+end
+
+-- 正在第几条：刚跳到的、在顶上的、或屏上最靠后的那条
+local function current(self)
+  local at = self.cache.at
+  if not at then return #self.cache.prompts end
+  return held(self) or at.seen and at.row <= seek.TOP and not at.bottom and at.from or at.to
+end
+
+-- 上一条、下一条，以对话区顶上为准；最后一条再往下就是底部
 local function neighbor(self, delta)
   local at, n = self.cache.at, #self.cache.prompts
-  if not at then return nil end
-  local i
-  if delta < 0 then i = at.seen and at.from - 1 or at.from
-  elseif at.seen and at.row > 5 then i = at.from
-  else i = at.from + 1 end
-  return i >= 1 and i <= n and i or nil
+  if not at or n == 0 then return nil end
+  local i = held(self)
+  if i then i = i + delta
+  elseif delta < 0 then i = at.seen and at.from - 1 or at.from
+  elseif at.seen and at.row > seek.TOP and not at.bottom then i = at.from
+  else i = at.bottom and n + 1 or at.from + 1 end
+  if i < 1 or i > n and at.bottom then return nil end
+  return i
 end
 
-local function pick(self, delta)
+-- 跳转途中又按了，就记下最终要去的那条，跳完接着走
+local function step(self, delta)
   local c = self.cache
-  local now = c.pick or (c.at and c.at.to) or #c.prompts
-  if not c.pick and self.options.side then delta = 0 end      -- 头一下只把光标亮出来
-  c.pick = math.max(1, math.min(#c.prompts, now + delta))
-  c.top = nil
+  if c.busy then c.next = math.max(1, math.min(#c.prompts + 1, (c.next or c.busy) + delta))
+  else jump(self, neighbor(self, delta), true) end
 end
 
-local K = List.keys
-K.up = function(self) pick(self, -1) end
-K.down = function(self) pick(self, 1) end
-K.k, K.j = K.up, K.down
-K.home = function(self) self.cache.pick, self.cache.top = 1, nil end
-K["end"] = function(self) self.cache.pick, self.cache.top = #self.cache.prompts, nil end
-K.enter = function(self) jump(self, self.cache.pick or (self.cache.at and self.cache.at.to)) end
-K.escape = function(self)
-  back(self)
-  if self.options.side then self.cache.pick = nil else self:close() end
+List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil, fits = self.cache.fits } end }
+List.methods.prev = { run = function(self) step(self, -1); return {} end }
+List.methods.next = { run = function(self) step(self, 1); return {} end }
+
+local function pick(self, i)
+  local c = self.cache
+  c.pick, c.top = math.max(1, math.min(#c.prompts, i)), nil
 end
-K.q = function(self) back(self); self:close() end
+
+-- 窄栏里键盘始终归对话：焦点落在这里时，打的字、按的键都转过去，焦点也还回去。
+-- Esc 只还焦点、不转，免得误中断 agent
+local function forward(self, part)
+  agent(self, "input", { parts = { part } })
+  back(self)
+end
+
+function List:key(ev)
+  local c, k = self.cache, ev.key
+  if self.options.side then
+    if k == "esc" then return back(self) end
+    return forward(self, ev.text and { text = ev.text } or { key = k })
+  end
+  local now = c.pick or current(self)
+  if k == "up" then pick(self, now - 1)
+  elseif k == "down" then pick(self, now + 1)
+  elseif k == "home" then pick(self, 1)
+  elseif k == "end" then pick(self, #c.prompts)
+  elseif k == "enter" then jump(self, now)
+  elseif k == "esc" then back(self); self:close() end
+end
+
+List.on.paste = function(self, e) forward(self, { paste = e.text }) end
 
 List.on.mouse = function(self, e)
   local c = self.cache
   if e.kind == "wheel" then
     if c.most and c.most > 1 then c.top = math.max(1, math.min(c.most, (c.top or c.first or 1) + (e.dy > 0 and 2 or -2))) end
-  elseif e.kind == "press" and e.button == "left" then
-    if e.y == 1 and e.x <= 3 then jump(self, neighbor(self, -1))
-    elseif e.y == 1 and e.x <= 6 then jump(self, neighbor(self, 1))
+  elseif e.kind == "release" and c.pressed then c.pressed = nil
+  elseif (e.kind == "press" or e.kind == "release") and e.button == "left" then
+    c.pressed = e.kind == "press"      -- 只等到松开的（按下那一下被拿去切换焦点了）也算点击
+    if e.y == 1 and e.x <= 3 then step(self, -1)
+    elseif e.y == 1 and e.x <= 6 then step(self, 1)
     else jump(self, c.rows and c.rows[e.y]) end
-    if not c.busy then back(self) end
   end
 end
 
@@ -253,7 +312,7 @@ function List:draw(frame)
 
   frame:print(2, 1, neighbor(self, -1) and "▲" or dim("▲"))
   frame:print(5, 1, neighbor(self, 1) and "▼" or dim("▼"))
-  local count = n .. " 条"
+  local count = current(self) .. "/" .. n
   if w > 14 then frame:print(w - text.width(count), 1, dim(count)) end
 
   local width = math.max(4, w - 4)

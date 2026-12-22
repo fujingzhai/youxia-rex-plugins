@@ -10,7 +10,7 @@ local MARK = { claude = "❯", codex = "›", antigravity = ">" }
 -- 滚轮一格走几行、一次最多认几格；没列出的按一格一行、一次 BURST 格。
 -- 一次写入别超过 1 KB（约 80 格）：再多 Codex 的输入会卡死，之后滚轮键盘都可能失灵
 local BURST = 40
-local PACE = { antigravity = { rows = 3, burst = 5 }, codex = { rows = 1.5 } }
+local PACE = { antigravity = { rows = 3, burst = 5, quiet = 0.05 }, codex = { rows = 1.5 } }
 -- Codex 恢复的长对话分段载入，底部有这句时上面还有；撞到顶它就不载了，要退几行再翻
 local MORE = { codex = "Earlier messages available" }
 
@@ -19,7 +19,11 @@ local RAIL = { "─", "━", "▲", "▼", "│", "┃", "█", "▐", "▕", "�
 
 local FOOT = 6      -- 屏幕底部留给输入框的行数，里面的草稿不算提问
 local STICKY = 2    -- 顶上这几行可能是吸顶条：只说明正读到哪条，不是原处
+M.TOP = STICKY + 6   -- 跳过去以后，提问停在这几行以内（各家一格滚的行数不同，停得不一样准）
 local LONG = 24     -- 字节数；半句至少这么长才敢按开头比对
+-- 离开底部时界面会画出“回到底部”一类的提示；Pi 的来自扩展，未必有
+local AWAY = { "%(click%) ↓", "Jump to bottom", "↓ Back to bottom", "↓ Jump to latest", "↓ %d+ lines?" }
+local TELLS = { claude = true, codex = true, antigravity = true }
 local GONE = "读不到那个窗格的画面"
 local LOST = "界面上已经没有这一条了（多半是对话压缩过）"
 local STUCK = "那个窗格滚不动（可能开着对话框，或内容不足一屏）"
@@ -147,8 +151,16 @@ local function number(vis, seen, offset)
   return at
 end
 
+-- 是否离开了底部（只看下半截，免得把对话里的字当成提示）
+local function away(lines)
+  for i = math.max(1, #lines - 13), #lines do
+    for _, p in ipairs(AWAY) do if lines[i]:find(p) then return true end end
+  end
+  return false
+end
+
 -- 正读到哪里。规则：屏幕上看得到的提问都算；一条都看不到时，算正在读的那一轮。
--- last 是上次的结果（没有就给 nil）。返回 { from=, to=, row=第一条所在行, seen=是否真在屏上 }
+-- last 是上次的结果（没有就给 nil）。返回 { from=, to=, row=第一条所在行, seen=是否真在屏上, bottom=是否在底部 }
 function M.reading(lines, keys, agent, last)
   if #keys == 0 then return nil end
   last = last or { from = #keys, to = #keys }
@@ -168,7 +180,10 @@ function M.reading(lines, keys, agent, last)
     end
     return best or v.cands[1]
   end
-  local now, sticky = { seen = false, hinted = last.hinted }, nil
+  local up = away(lines)
+  -- 见过提示的界面，没有提示就是在底部
+  local now, sticky = { seen = false, hinted = last.hinted or up or TELLS[agent] or false }, nil
+  now.bottom = now.hinted and not up
   for k, v in ipairs(vis) do
     local i = settle(k)
     if v.row <= STICKY then sticky = i
@@ -177,12 +192,9 @@ function M.reading(lines, keys, agent, last)
       if not now.to or i > now.to then now.to, now.low = i, v.row end
     end
   end
-  -- 有的界面离底时会提示“回到最新”；见过一次以后，没有这句就是在底部
-  local hint = table.concat(lines, "\n"):find("Jump to latest", 1, true) ~= nil
-  now.hinted = now.hinted or hint
   if now.from then now.seen = true; return now end
   if sticky then now.from = sticky
-  elseif now.hinted and not hint then now.from = #keys
+  elseif now.bottom then now.from = #keys
   elseif last.seen then
     -- 上次还看得到、这次没了：靠上的是往下读过去了，靠下的是往回翻走了
     now.from = last.low <= (#lines - FOOT) / 2 and last.to or math.max(1, last.from - 1)
@@ -198,7 +210,8 @@ local function changed(a, b)
   return false
 end
 
--- keys: 每条提问首行（canon 过）；want: 目标序号。成功给 true，失败给 nil 和原因
+-- keys: 每条提问首行（canon 过）；want: 目标序号，比最后一条还大就是滚到底部。
+-- 成功给 true，失败给 nil 和原因
 function M.run(io, keys, want, agent, limit)
   local deadline = io.now() + (limit or 25)
   local pace = PACE[agent] or { rows = 1 }
@@ -206,7 +219,7 @@ function M.run(io, keys, want, agent, limit)
   if not s then return nil, GONE end
   local twins = 0
   for _, k in ipairs(keys) do
-    if same(k, keys[want]) or same(keys[want], k) then twins = twins + 1 end
+    if keys[want] and (same(k, keys[want]) or same(keys[want], k)) then twins = twins + 1 end
   end
   -- 有重名的要逐屏对齐才数得准，每步多留些重叠
   local page = math.max(4, #s - FOOT - STICKY - (twins > 1 and 12 or 5))
@@ -214,7 +227,8 @@ function M.run(io, keys, want, agent, limit)
   local budged = false   -- 这一趟到底有没有滚动过
 
   -- 拨 rows 行，等画面停稳；返回有没有动
-  local function step(up, rows)
+  -- calm：等画面真停稳了再返回。赶路时不必，收尾时才要
+  local function step(up, rows, calm)
     local before, left = s, math.max(1, math.floor(rows / pace.rows))
     while left > 0 do
       local n = math.min(left, pace.burst or BURST)
@@ -223,12 +237,14 @@ function M.run(io, keys, want, agent, limit)
       if left > 0 then io.sleep(pace.burst and 0.012 or 0.006) end
     end
     local start, moved, last = io.now(), false, before
+    local still = start      -- 画面从什么时候起没再动
     while io.now() - start < (moved and 0.6 or 0.3) do
       io.sleep(0.008)
       local new = io.screen()
       if not new then s = nil; return false end
       moved = moved or changed(before, new)
-      if moved and not changed(last, new) then last = new; break end
+      if changed(last, new) then still = io.now()
+      elseif moved and io.now() - still >= (calm and pace.quiet or 0) then last = new; break end
       last = new
     end
     s, budged = last, budged or moved
@@ -241,6 +257,18 @@ function M.run(io, keys, want, agent, limit)
 
   local function lost() return nil, budged and LOST or STUCK end
   local function more() return MORE[agent] and table.concat(s, "\n", #s - 3):find(MORE[agent], 1, true) end
+
+  if want > #keys then
+    -- agent 正在输出时画面一直在变，不能只等它不动：见过离底提示的，提示没了就是到了
+    local told = away(s)
+    while io.now() < deadline and step(false, page * 20) do
+      local now = away(s)
+      if told and not now then break end
+      told = told or now
+    end
+    if not s then return nil, GONE end
+    return true
+  end
 
   if twins > 1 then   -- 先回到底部，从最后一条往上数
     while io.now() < deadline and step(false, page * 6) do end
@@ -258,9 +286,37 @@ function M.run(io, keys, want, agent, limit)
       first, final = math.min(first or i, i), math.max(final or i, i)
     end
     if here then
-      -- 收尾：把它挪到靠近顶端的地方，回答才看得全
-      local extra = here - (STICKY + 2)
-      if extra >= pace.rows then step(false, extra) end
+      -- 收尾：把它挪到靠近顶端的地方，回答才看得全。各家停得快慢不一，停稳了再量，挪完再核对
+      local top      -- 屏上最靠前的是第几条，目标不在屏上时靠它判断往哪边找
+      local function locate()
+        io.sleep(pace.quiet or 0.03)
+        for _ = 1, 20 do
+          local fresh = io.screen()
+          if not fresh then s = nil; return nil end
+          local same_view = not changed(s, fresh)
+          s = fresh
+          if same_view then break end
+          io.sleep(pace.quiet or 0.03)
+        end
+        local found
+        top = nil
+        for row, i in pairs(number(M.visible(s, keys, agent), seen, offset)) do
+          if i == want and (row > STICKY or edge == "top") then found = row end
+          top = math.min(top or i, i)
+        end
+        return found
+      end
+      if pace.quiet then here = locate() end
+      for _ = 1, 6 do
+        if not s then return nil, GONE end
+        local extra = here and here - (STICKY + 2)
+        if not extra then      -- 滚过头了，往回找
+          step(top and top >= want or not top and not up, page / 2, true)
+        elseif extra >= pace.rows and not step(false, extra, true) then break end   -- 已经到底，挪不上去
+        if not s then return nil, GONE end
+        here = locate()
+        if here and here <= M.TOP then break end
+      end
       return true
     end
     if first then
@@ -268,7 +324,12 @@ function M.run(io, keys, want, agent, limit)
       if topped and known == 0 and first > want then return lost() end
       known = first > want and first or final < want and final or want
       -- 前后两条都在眼前，中间那条认不出文字（如只有图片）：就停在这里
-      if first < want and final > want then return true end
+      if first < want and final > want then
+        for _, i in pairs(at) do      -- 或者它紧贴在吸顶条下面，往下让两行
+          if i == want then step(true, STICKY + 1, true); break end
+        end
+        return s and true or nil, GONE
+      end
     end
 
     local was = up
