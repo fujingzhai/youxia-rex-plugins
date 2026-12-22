@@ -2,7 +2,7 @@
 """从会话记录里取出用户的提问。
 
 用法：collect.py claude|codex|antigravity|pi 会话ID
-输出：{"path": 记录文件, "prompts": [{"text": 全文, "line": 首行}]}，找不到给 {"error": 原因}
+输出：{"path": 记录文件, "size": 字节数, "prompts": [{"text": 全文, "line": 首行}]}，找不到给 {"error": 原因}
 """
 import glob
 import json
@@ -30,6 +30,7 @@ def newest(paths):
 def records(path, *needles):
     """逐条读记录；给了 needles 就只解析含其中之一的行，长对话省时间。"""
     with open(path, encoding="utf-8", errors="replace") as f:
+        records.size = os.fstat(f.fileno()).st_size      # 开读时的大小，读的工夫里又写进来的留给下次
         for line in f:
             if needles and not any(n in line for n in needles):
                 continue
@@ -176,9 +177,11 @@ def main():
         out = {"error": "找不到这场对话的记录"}
     else:
         path, texts = got
-        out = {"path": path, "prompts": [
-            {"text": t[:TEXT_MAX] + ("…" if len(t) > TEXT_MAX else ""), "line": next(l for l in t.splitlines() if l.strip()).strip()[:LINE_MAX]}
+        out = {"path": path, "size": records.size, "prompts": [
+            {"text": t[:TEXT_MAX] + ("…" if len(t) > TEXT_MAX else ""),
+             "line": next(l for l in t.splitlines() if l.strip()).strip()[:LINE_MAX]}
             for t in texts]}
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")      # 记录里可能有残缺的表情符号
     json.dump(out, sys.stdout, ensure_ascii=False)
 
 

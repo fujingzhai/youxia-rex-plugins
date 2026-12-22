@@ -30,6 +30,9 @@ for w = 4, 40 do
   end
 end
 check("展开全文", table.concat(fold.full("一二三四五六七\n\n第二段，更多字", 10, measure), "|"), "一二三四五|六七|第二段，更|多字")
+check("展开时网址完整", table.concat(fold.full("看 https://a.cn/b?c=1", 40, measure), "|"), "看 https://a.cn/b?c=1")
+local function emoji(s) return s == "⬆️" and 2 or measure(s) == 2 and s ~= "⬆" and 2 or 1 end      -- 合在一起量才是两格
+check("带变体符的表情", table.concat(fold.fold("⬆️⬆️⬆️⬆️", 6, 2, emoji), "|"), "⬆️⬆️⬆️|⬆️")
 local spots, total = fold.stack{ { "a", "b" }, { "c" }, { "d", "e" } }
 check("摆开", table.concat(spots, " ") .. "/" .. total, "0 3 5/7")
 check("没有条目", select(2, fold.stack{}), 0)

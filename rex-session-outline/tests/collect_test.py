@@ -18,7 +18,7 @@ class Collect(unittest.TestCase):
                 path = os.path.join(home, relative)
                 os.makedirs(os.path.dirname(path))
                 with open(path, "w", encoding="utf-8") as f:
-                    f.write("坏行\n" + "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+                    f.write("坏行\n" + "".join(json.dumps(r) + "\n" for r in rows))
             env = {k: v for k, v in os.environ.items()
                    if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")}
             env["HOME"] = home
@@ -95,6 +95,10 @@ class Collect(unittest.TestCase):
         rows = [{"type": "session", "id": SID}, entry("a", None, "user", "第一问"), entry("b", "a", "user", "走过的岔路"),
                 entry("c", "a", "assistant", "回答"), entry("d", "c", "user", "第二问")]
         self.assertEqual(self.run_one("pi", ".pi/agent/sessions/--x--/t_%s.jsonl" % SID, rows), ["第一问", "第二问"])
+
+    def test_broken_emoji(self):
+        rows = [{"type": "user", "uuid": "a", "parentUuid": None, "message": {"content": "残缺 \ud83d 表情"}}]
+        self.assertEqual(self.run_one("claude", ".claude/projects/-x/%s.jsonl" % SID, rows), ["残缺 ? 表情"])
 
     def test_missing(self):
         self.assertIn("找不到", self.run_one("pi", None, [])["error"])

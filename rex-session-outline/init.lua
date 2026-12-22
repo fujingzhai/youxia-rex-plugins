@@ -7,6 +7,7 @@ local width = require("rex-session-outline.width")
 local M = {}
 local FLAVOR = "com.youxia.outline.list"
 local MAIN = 80            -- 分出窄栏后，对话至少要留这么多列，不够就浮出
+local SHARE = 0.2          -- 窄栏默认占标签宽度的比例
 local FLOAT = 38           -- 浮出时的列数
 
 -- 某个窗格在标签里的位置 {x, y, w, h}，按标签大小的比例
@@ -34,19 +35,19 @@ local function look(session_id, block_id)
   end
 end
 
--- 大纲对着哪个窗格
+-- 大纲对着哪个窗格、是哪家 agent
 local function target(outline)
-  local about = rex.block.call("com.youxia.outline", "about", { block_id = outline })
-  return about and about.from
+  local about = rex.block.call("com.youxia.outline", "about", { block_id = outline }) or {}
+  return about.from, about.who
 end
 
 -- 上一条、下一条。返回 false 表示这个键不归大纲管：没开大纲，或有排队的消息
 local function step(ctx, name)
   local at = look(ctx.session_id, ctx.block_id)
   if not at or not at.open then return false end
-  local from = target(at.open)
+  local from, who = target(at.open)
   if at.open ~= ctx.block_id and from ~= ctx.block_id then return false end
-  if name == "prev" then      -- Codex 和 Pi 用同一个键取回排队的消息，有排队时让给它们
+  if name == "prev" and (who == "codex" or who == "pi") then      -- 这两家用同一个键取回排队的消息，有排队时让给它们
     local got = rex.block.call("com.superlogical.terminal", "format", {
       block_id = from, format = "text", area = { from = { tag = "active", x = 0, y = 0 } } })
     if got and (got.content or ""):sub(-2500):find("queued message", 1, true) then return false end
@@ -100,8 +101,10 @@ function M.setup(options)
 
       local size = rex.block.call("com.superlogical.terminal", "size", { block_id = ctx.block_id })
       local cols = size and size.columns or 80
-      local share = width.load() or options.width or 0.2
-      if at.panes == 1 and cols * (1 - share) >= MAIN then
+      local share = width.load() or options.width or SHARE
+      -- 记住的宽度在这个窗口里放不下时先收窄，窄到默认宽度还放不下才浮出
+      share = math.max(math.min(share, SHARE), math.min(share, 1 - MAIN / cols))
+      if at.panes == 1 and cols * (1 - share) >= MAIN - 0.01 then
         local pause = balanced(ctx)
         if pause then rex.client.perform{ action = BALANCE, args = { value = false } } end
         local _, err = rex.session.new_split{

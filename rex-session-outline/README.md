@@ -2,7 +2,7 @@
 
 Rex 终端里 agent 对话的大纲。在 Claude Code、Codex、Antigravity 或 Pi 的窗格里按快捷键，右侧出现一条窄栏，列出这场对话的全部提问，点一条就滚到原处。
 
-需要 Rex 1.1.0-preview.2 或更新的版本，以及 `python3`。所用的窗格与插件接口在 Rex 里仍属实验性质。
+需要 macOS、Rex 1.1.0-preview.2 或更新的版本，以及 `python3`（系统自带的 3.9 即可）。所用的窗格与插件接口在 Rex 里仍属实验性质。
 
 ## 安装
 
@@ -29,7 +29,7 @@ rex config check && rex config reload
 - 新提问自动加入；换了对话，大纲跟着换。
 - 对话窗格关掉，或标签里又分了栏，大纲自动收起。
 - 每条前面是序号，至多两行，条间空一行。放不下时可滚动，滚动时右缘显示滚动条，停下即隐去；正在读的那条始终看得见。
-- 拖动窄栏与对话的分界可调整宽度，以后打开时沿用最后一次的宽度。
+- 拖动窄栏与对话的分界可调整宽度，以后打开时沿用最后一次的宽度；窗口较窄时会自动收窄，给对话留足 80 列。
 
 标签里已经分栏，或窗口太窄、分出窄栏后对话不足 80 列时，改为浮在 agent 窗格正中，跳转后自动收起。
 
@@ -66,6 +66,7 @@ rex config check && rex config reload
 ```sh
 lua tests/seek_test.lua
 lua tests/fold_test.lua
+lua tests/block_test.lua
 python3 tests/collect_test.py
 python3 tests/click_test.py
 ```

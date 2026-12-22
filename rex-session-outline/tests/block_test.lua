@@ -1,0 +1,183 @@
+-- 用假的 Rex 测大纲窗格：随机点按、滚动、撤回提问、换对话，任何时候都不许报错或画出界。
+-- luajit tests/block_test.lua [起始种子] [场数]
+local root = arg[0]:match("^(.*)/tests/") or "."
+for _, name in ipairs{ "fold", "seek", "names", "width" } do
+  package.preload["rex-session-outline." .. name] = function() return dofile(root .. "/" .. name .. ".lua") end
+end
+local first, runs = tonumber(arg[1]) or 1, tonumber(arg[2]) or 100
+local fails, count = 0, 0
+local open = io.open
+local shown = {}
+local function check(name, ok, info)      -- 同一类失败只列三个，后面是场次种子
+  count = count + 1
+  if ok then return end
+  fails = fails + 1
+  local kind = name:gsub("%d+", "")
+  shown[kind] = (shown[kind] or 0) + 1
+  if shown[kind] <= 3 then print("失败 " .. name .. "  " .. tostring(info or "")) end
+end
+
+local function wide(s)      -- 显示宽度，带变体符的表情按两格算
+  local n, last = 0, 0
+  for c in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    if c == "\239\184\143" then n, last = n + 2 - last, 2
+    else last = (#c >= 3 and not ("…▲▼▕⬆⬇"):find(c, 1, true)) and 2 or 1; n = n + last end
+  end
+  return n
+end
+
+local WORDS = { "继续", "很好，双击终于实现了！再稍微优化一下，现在如果会话数量太多", "⬆️⬇️这些快捷键是不是取消了⬆️⬇️⬆️⬇️",
+  "看看 https://example.com/a/b?c=d 这个网站", "fix the flaky test in the scheduler please", "第一段\n\n第二段更长一些，写到一行放不下为止，再多写几个字",
+  "https://example.com/very/long/path/that/never/ends/and/goes/on", "好" }
+
+local function world(seed)
+  math.randomseed(seed)
+  local R = math.random
+  local W = { now = 0, tasks = {}, closed = false, W = R(10, 60), H = R(3, 50), sid = 1, size = 1, off = 0, queued = 0 }
+  local function prompts(n)
+    local out = {}
+    for i = 1, n do out[i] = WORDS[R(#WORDS)] .. (R(3) == 1 and "" or " " .. i) end
+    return out
+  end
+  W.prompts = prompts(R(0, 25))
+  local function doc()      -- 对话全文，每条提问后面跟几行回答
+    local d = {}
+    for i, p in ipairs(W.prompts) do
+      d[#d + 1] = "❯ " .. p:match("[^\n]*")
+      for k = 1, 5 + i % 9 do d[#d + 1] = ("  回答 %d 的第 %d 行"):format(i, k) end
+    end
+    return d
+  end
+  local VIEW = 34
+  local function screen()
+    local d, s = doc(), {}
+    W.off = math.max(0, math.min(W.off, #d - VIEW))
+    local top = math.max(0, #d - VIEW - W.off)
+    for i = 1, VIEW do s[i] = d[top + i] or "" end
+    for i = VIEW + 1, 40 do s[i] = "" end
+    if W.off > 0 then s[VIEW + 1] = "Jump to bottom (click) ↓" end
+    return table.concat(s, "\n")
+  end
+  local function nap(s) if coroutine.running() then coroutine.yield(s) else W.now = W.now + s end end
+  local function spawn(at, f) W.tasks[#W.tasks + 1] = { at = at, co = coroutine.create(f) } end
+  local style = function(s) return s end
+  local types
+  io.open = function(path, ...)      -- 会话记录的大小
+    if path ~= "假记录" then return open(path, ...) end
+    return { seek = function() return W.size end, close = function() end }
+  end
+  rex = {
+    settings = { python = "python3" }, tui = { style = function() return style end },
+    text = { width = wide, wrap = function(s, w) return dofile(root .. "/fold.lua").fold(s, w, 9, wide) end },
+    time = { monotonic = function() return W.now end }, sleep = nap,
+    json = { decode = function(x) return x end },
+    block_type = function() types = { methods = {}, on = {} }; return types end,
+    layout = {}, client = {},
+    exec = function(argv)
+      if argv[1] == "/usr/bin/defaults" then nap(0.01); return { ok = true, stdout = W.hover and "1\n" or "0\n" } end
+      if argv[1] == "/bin/mkdir" then return { ok = true } end
+      if tostring(argv[3]):find("click.py", 1, true) then nap(0.05); return { ok = true, stdout = "stale\n" } end
+      local list, size = W.prompts, W.size
+      nap(R() * 2)
+      if R(20) == 1 then return { ok = false, stderr = "坏了" } end
+      local out = {}
+      for i, p in ipairs(list) do out[i] = { text = p, line = p:match("[^\n]*") } end
+      return { ok = true, stdout = { path = "假记录", size = size, prompts = out } }
+    end,
+    block = { call = function(_, name, args)
+      if W.gone then return nil, "没了" end
+      if name == "program_resume_records" then
+        return { records = { { chosen = true, command = { "claude", "--resume", ("%08x-0000-0000-0000-000000000000"):format(W.sid) } } } }
+      elseif name == "title" then return { title = "标题" }
+      elseif name == "size" then return { columns = 100, rows = 40, cell_width_px = 16, cell_height_px = 34 }
+      elseif name == "format" then return { content = screen() }
+      elseif name == "write" then
+        for b in args.data:gmatch("\27%[<(%d+);") do W.off = W.off + (b == "64" and 1 or -1) end
+        W.off = math.max(0, W.off)
+        screen()
+      end
+      return {}
+    end },
+    session = { view = function() return nil end, focus_block = function() end, set_block_label = function() end, resize_pane = function() end },
+  }
+  dofile(root .. "/block.lua")
+  local self = setmetatable({ id = "me", cache = {}, state = {},
+    options = { from = "agent", side = seed % 3 ~= 0 or nil, share = seed % 3 ~= 0 and 0.2 or nil, title = "标题" } }, { __index = types })
+  function self:set_title() end
+  function self:redraw() end
+  function self:close() W.closed = true end
+  function self:after(s, f) spawn(W.now + s, function() f(self) end) end
+  function self:every(s, f)
+    spawn(W.now + s, function() while not W.closed do f(self); coroutine.yield(s) end end)
+  end
+
+  local function draw(why)
+    local cells = {}
+    local frame = { width = W.W, height = W.H }
+    function frame.print(_, x, y, s)
+      check("越过上下边 " .. seed .. " " .. why, y >= 1 and y <= math.max(W.H, 3), y)
+      if W.W >= 16 then check("越过右边 " .. seed .. " " .. why, x + wide(s) - 1 <= W.W, W.W .. " 列 " .. x .. " " .. s) end
+      cells[#cells + 1] = s
+    end
+    local ok, err = pcall(types.draw, self, frame)
+    check("画面报错 " .. seed .. " " .. why, ok, err)
+    return cells
+  end
+  local function run(why, f)
+    local co = coroutine.create(f)
+    local ok, wait = coroutine.resume(co)
+    check("报错 " .. seed .. " " .. why, ok, wait)
+    if ok and coroutine.status(co) ~= "dead" then W.tasks[#W.tasks + 1] = { at = W.now + (wait or 0), co = co } end
+    draw(why)
+  end
+  local function pass(seconds)      -- 时间往前走，到点的都跑
+    local limit = W.now + seconds
+    while not W.closed do
+      local k
+      for i, t in ipairs(W.tasks) do if t.at <= limit and (not k or t.at < W.tasks[k].at) then k = i end end
+      if not k then break end
+      local t = table.remove(W.tasks, k)
+      W.now = math.max(W.now, t.at)
+      local ok, wait = coroutine.resume(t.co)
+      check("后台报错 " .. seed, ok, wait)
+      if ok and coroutine.status(t.co) ~= "dead" then t.at = W.now + (wait or 0); W.tasks[#W.tasks + 1] = t end
+      draw("后台")
+    end
+    W.now = math.max(W.now, limit)
+  end
+  return W, self, types, run, pass, prompts, R
+end
+
+local KEYS = { "up", "down", "home", "end", "enter", "esc", "a" }
+for seed = first, first + runs - 1 do
+  local W, self, List, run, pass, prompts, R = world(seed)
+  run("create", function() self:create() end)
+  pass(3)
+  for _ = 1, 40 do
+    if W.closed then break end
+    local act, x, y = R(12), R(W.W), R(W.H)
+    if act <= 3 then
+      local button = act == 3 and "right" or "left"
+      if R(3) > 1 then run("按下", function() List.on.mouse(self, { kind = "press", button = button, x = x, y = y }) end) end
+      if R(4) == 1 then run("拖动", function() List.on.mouse(self, { kind = "move", button = button, x = x, y = R(W.H) }) end) end
+      run("松开", function() List.on.mouse(self, { kind = "release", button = button, x = x, y = y }) end)
+    elseif act == 4 then run("滚轮", function() List.on.mouse(self, { kind = "wheel", dy = R(-40, 40), x = x, y = y }) end)
+    elseif act == 5 then run("上一条", function() List.methods.prev.run(self) end)
+    elseif act == 6 then run("下一条", function() List.methods.next.run(self) end)
+    elseif act == 7 then W.H, W.W = R(3, 50), R(10, 60); run("改大小", function() List.on.resize(self) end)
+    elseif act == 8 then for _ = 1, R(1, 6) do W.prompts[#W.prompts] = nil end; W.size = W.size + 1      -- 撤回
+    elseif act == 9 then W.prompts[#W.prompts + 1] = WORDS[R(#WORDS)] .. " 新" .. R(99); W.size = W.size + 1; W.off = 0
+    elseif act == 10 then W.sid = W.sid + 1; W.size = 1; W.prompts = prompts(R(0, 25)); W.off = 0      -- 换对话
+    elseif act == 11 then run("焦点", function() List.on.focus(self, { focused = R(2) == 1 }) end)
+    else run("按键", function() self:key({ key = KEYS[R(#KEYS)] }) end) end
+    pass(R() * R(0, 6))
+  end
+  if not W.closed then      -- 停手以后，大纲要和对话对得上
+    pass(150)
+    local c = self.cache
+    check("条数对不上 " .. seed, #c.prompts == #W.prompts, #c.prompts .. " / " .. #W.prompts)
+    check("还卡在跳转里 " .. seed, not c.busy)
+    check("报错提示没有消掉 " .. seed, not c.note, c.note)
+  end
+end
+print(count .. " 项，失败 " .. fails)

@@ -12,9 +12,16 @@ function M.flat(text)
   return (s:gsub("https?://([%w%.%-]+)[%w/%-%._~%%?=&#:+@!]*", "%1/… "):gsub("  +", " "):gsub(" $", ""))
 end
 
+-- 拆成一个个字。变体符、肤色、连接符、组合附标跟着前一个字，拆开量宽度会不准
 local function chars(s)
-  local out = {}
-  for c in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do out[#out + 1] = c end
+  local out, joined = {}, false
+  for c in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    local joiner = c == "\226\128\141"
+    local tail = joiner or c == "\239\184\143" or c == "\226\131\163" or c:find("^\240\159\143[\187-\191]$")
+      or c:find("^\204") or c:find("^\205[\128-\175]$")
+    if #out > 0 and (tail or joined) then out[#out] = out[#out] .. c else out[#out + 1] = c end
+    joined = joiner
+  end
   return out
 end
 
@@ -39,8 +46,8 @@ local function fill(cs, i, width, measure)
   return stop
 end
 
-function M.fold(text, width, most, measure)
-  local cs, lines, i = chars(M.flat(text)), {}, 1
+local function lay(text, width, most, measure)
+  local cs, lines, i = chars(text), {}, 1
   while cs[i] and #lines < most do
     while cs[i] == " " do i = i + 1 end
     if not cs[i] then break end
@@ -59,11 +66,13 @@ function M.fold(text, width, most, measure)
   return lines
 end
 
--- 展开看全文：保留原来的分段，不限行数
+function M.fold(text, width, most, measure) return lay(M.flat(text), width, most, measure) end
+
+-- 展开看全文：保留原来的分段和完整的网址，不限行数
 function M.full(text, width, measure)
   local lines = {}
   for part in (text .. "\n"):gmatch("(.-)\n") do
-    for _, l in ipairs(M.fold(part, width, math.huge, measure)) do lines[#lines + 1] = l end
+    for _, l in ipairs(lay(part:gsub("%s+", " "), width, math.huge, measure)) do lines[#lines + 1] = l end
   end
   return lines
 end

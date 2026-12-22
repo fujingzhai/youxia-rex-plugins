@@ -98,20 +98,27 @@ local function refresh(self)
   local who, sid = identify(self)
   if sid ~= c.sid then
     c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
-    c.again, c.top, c.free, c.open = 0, nil, nil, nil
+    c.again, c.reading, c.top, c.free, c.open, c.anchor = 0, 0, nil, nil, nil, nil
   end
   if not sid then return end
   local size = size_of(c.path)
-  if (c.path and size == c.size) or now < (c.again or 0) then return end
+  if (c.path and size == c.size) or now < c.again or now < c.reading then return end
+  c.reading = now + 20      -- 上一次还没读完就不再读
   local r, err = rex.exec({ PYTHON, "-I", script("collect.py") or "collect.py", who, sid }, { timeout = 15 })
+  if sid ~= c.sid then return end      -- 读的工夫里换了对话
   local took = rex.time.monotonic() - now
+  c.reading = 0
   c.again = rex.time.monotonic() + math.max(2, took * 20)     -- 越长的对话读得越稀，不占电脑
-  if not (r and r.ok) then c.note = "读取会话记录失败：" .. tostring(err or r and r.stderr); return end
+  if not (r and r.ok) then c.failed = "读取会话记录失败：" .. tostring(err or r and r.stderr); return end
+  c.failed = nil
   local got = rex.json.decode(r.stdout) or {}
   if got.error then return end
-  c.path, c.size, c.prompts, c.keys = got.path, size or size_of(got.path), got.prompts, {}
+  c.path, c.size, c.prompts, c.keys = got.path, got.size, got.prompts, {}
   for i, q in ipairs(c.prompts) do c.keys[i] = seek.canon(q.line) end
   c.seen = nil
+  local n = #c.prompts      -- 在 agent 里撤回过提问，条数会变少
+  if c.at and c.at.to > n then c.at, c.landed = nil, nil end
+  if c.pick then c.pick = n > 0 and math.min(c.pick, n) or nil end
 end
 
 -- 看对话滚到了哪里
@@ -269,12 +276,13 @@ local function step(self, delta)
   else jump(self, neighbor(self, delta), true) end
 end
 
-List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil, click = self.cache.click } end }
+List.methods.about = { run = function(self) return { from = self.options.from, who = self.cache.who, busy = self.cache.busy ~= nil, click = self.cache.click } end }
 List.methods.prev = { run = function(self) step(self, -1); return {} end }
 List.methods.next = { run = function(self) step(self, 1); return {} end }
 
 local function pick(self, i)
   local c = self.cache
+  if #c.prompts == 0 then return end
   c.pick = math.max(1, math.min(#c.prompts, i))
 end
 
@@ -412,8 +420,11 @@ function List:draw(frame)
   c.rows, c.bar, c.frame = {}, nil, { w = w, h = h }
   -- 窗格刚开时先按默认的 80×24 画，App 随后才给真实大小。先空着，免得排好又重排
   if not c.sized and w == 80 and h == 24 then return end
+  local note = c.note or c.failed
   if n == 0 then
-    for i, l in ipairs(c.note and text.wrap(c.note, math.max(4, w - 4)) or {}) do frame:print(3, HEAD + i, dim(l)) end
+    for i, l in ipairs(note and text.wrap(note, math.max(4, w - 4)) or {}) do
+      if HEAD + i <= h then frame:print(3, HEAD + i, dim(l)) end
+    end
     return
   end
 
@@ -433,8 +444,8 @@ function List:draw(frame)
     end
     c.spots, c.total = fold.stack(c.items)
   end
-  local room = math.max(1, h - HEAD - (c.note and 2 or 0))
-  local focus = c.pick or c.busy and math.min(c.busy, n) or at and at.to or n
+  local room = math.max(1, h - HEAD - (note and 2 or 0))
+  local focus = c.pick or math.min(c.busy or at and at.to or n, n)
   if focus ~= c.focus then c.focus, c.free = focus, nil end      -- 换了条目，列表就跟过去
   if c.anchor then
     local i, y = c.anchor.i, c.anchor.y
@@ -465,10 +476,10 @@ function List:draw(frame)
     end
   end
   if most > 0 and c.sliding then
-    local thumb = math.max(2, math.floor(room * room / c.total + 0.5))
+    local thumb = math.min(room, math.max(2, math.floor(room * room / c.total + 0.5)))
     local from = math.floor(top / most * (room - thumb) + 0.5)
     for y = from, from + thumb - 1 do frame:print(w, HEAD + 1 + y, dim("▕")) end
     c.bar = { x = w, thumb = thumb, room = room }
   end
-  if c.note then frame:print(2, h, warn(fold.fold(c.note, w - 2, 1, text.width)[1])) end
+  if note then frame:print(2, h, warn(fold.fold(note, w - 2, 1, text.width)[1])) end
 end
