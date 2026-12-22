@@ -1,13 +1,15 @@
 # 变更记录
 
-## [0.12.0] - 2026-12-22
+## [0.12.0] - 2026-12-23
 
-- 新增：大纲下方显示这场对话的工作目录、模型与思考档位、输入输出与缓存读取的 token、输出速度、缓存命中率、按 API 单价折算的金额、上下文余量，以及 5 小时与每周额度，支持 Claude Code、Codex 和 Antigravity。显示哪些由 `status` 决定，余量的样式由 `gauge` 决定。Claude Code 和 Antigravity 的额度需要接一下状态栏，见说明。
+- 新增：大纲下方显示这场对话的模型与思考档位、输入输出与缓存读取的 token、输出速度、缓存命中率、上下文、按 API 单价折算的金额，以及 5 小时与每周额度，支持 Claude Code、Codex 和 Antigravity。Claude Code 和 Antigravity 的额度需要把自带的 `quota.py` 填进 `statusLine`，见说明。
+- 新增：最上面一行显示工作目录，▲ ▼ 移到右边，与条次放在一起。
 - 新增：随插件附带主流模型的单价表，可用 `prices` 补充或覆盖。
-- 新增：`agents` 可以让插件对某家 agent 完全不起作用，或单独改它的 `always_open`、`status`、`gauge`、`time`。
-- 变更：浮出的大纲加宽，用量排在提问右边。
+- 新增设置：`show` 决定显示哪些内容，`quota`、`context` 决定写剩余还是已用，`gauge`、`labels`、`levels`、`colors` 决定样式、文字、变色的界线和颜色，`count`、`arrows`、`lines`、`float` 决定条次、▲ ▼、提问行数和浮出宽度。
+- 新增：`agents` 可以让插件对某家 agent 完全不起作用，或单独改它的设置。
+- 变更：设置的名称或格式写错时报错，并指出是哪一项。
 - 修复：标签分了栏或大纲没开着时，⌥↑、⌥↓ 不能跳转。现在焦点在 agent 窗格里就能用。
-- 修复：Pi 用 `/scoped-models` 排模型顺序时，⌥↑、⌥↓ 被大纲占用。
+- 修复：Pi 用 `/scoped-models` 排模型顺序、Claude Code 的 `/diff` 面板要滚动文件列表，以及停在 Claude Code 的会话列表时，⌥↑、⌥↓ 被大纲占用。
 
 ## [0.11.0] - 2026-12-22
 

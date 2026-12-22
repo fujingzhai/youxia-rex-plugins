@@ -58,7 +58,7 @@ has("重置倒计时", usage(), "2h42m")
 has("少于一天只写小时", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 10080 } } }, "W 23h")
 has("别的周期照实写", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200 } } }, "30d 23h")
 has("自己起的标签", usage(), "ctx15.0%", { labels = { context = "ctx" } })
-check("不知道上限就不写上下文", #status.items(usage{ size = 0 }, set(), NOW).nums == 5)
+has("不知道上下文上限", usage{ size = 0 }, "--%")
 do
   local t = page(usage{ quotas = { { left = 3, resets_at = NOW - 5, minutes = 300 } } }, { show = { "five_hour" } }, 27, 9)
   check("过了重置时刻就是满额", t:find("100", 1, true) and t:find("H", 1, true), t)
@@ -138,6 +138,36 @@ for name, bad in pairs{ ["写错 agent"] = { agents = { gemini = false } }, ["�
   ["颜色写法不对"] = { colors = { red = "red" } }, ["标签不是文字"] = { labels = { week = 7 } }, ["宽度不对"] = { width = 30 }, ["浮出宽度不对"] = { float = 0.5 }, ["快捷键不对"] = { key = true } } do
   local ok, why = pcall(agents.resolve, bad)
   check(name .. "要报错", not ok and why:find("^rex%-session%-outline："), why)
+end
+
+-- 说明里列的全部设置：一项不缺，值就是默认值；举的例子都写得进去
+do
+  local function same(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+    for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
+    return true
+  end
+  local f = assert(io.open(root .. "/README.md"))
+  local readme, whole, load = f:read("*a"), 0, loadstring or load
+  f:close()
+  for code in readme:gmatch("```lua\n(.-)```") do
+    local got
+    local body = code:match("%.setup(%b{})") or not code:find("require", 1, true) and "{" .. code .. "}"
+    if body then got = assert(load("return " .. body))() end
+    if got then
+      local ok, each = pcall(agents.resolve, got)
+      check("说明里的例子", ok, tostring(each) .. "\n" .. code)
+      if got.colors and got.python then
+        whole = whole + 1
+        check("说明里的默认值", ok and same(each, agents.resolve{}), "和代码里的对不上")
+        for _, list in ipairs{ agents.OPTIONS, agents.GLOBAL } do
+          for name in pairs(list) do check("说明里漏了 " .. name, got[name] ~= nil) end
+        end
+      end
+    end
+  end
+  check("中英文各列一遍", whole == 2, whole)
 end
 
 -- 进度格与文字

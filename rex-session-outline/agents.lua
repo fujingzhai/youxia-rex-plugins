@@ -109,6 +109,8 @@ local OPTIONS = {
   colors = { status.COLORS, colors },
 }
 
+M.GLOBAL, M.OPTIONS = GLOBAL, OPTIONS
+
 local function read(options, base, where)
   local out = {}
   for name, o in pairs(OPTIONS) do

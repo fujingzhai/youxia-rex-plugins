@@ -116,10 +116,9 @@ function M.items(u, set, now)
   local hit = seen > 0 and 100 * u.cache_read / seen
   add("cache_read", 2, { labels.cache_read, "dim" }, { count(u.cache_read) })
   add("cache_hit", 2, { labels.cache_hit, "dim" }, hit and { percent(hit), tier("cache_hit", hit) } or { "--", "dim" })
-  if u.size and u.size > 0 then
-    local used = math.max(0, math.min(100, 100 * u.used / u.size))
-    add("context", 2, { labels.context, "dim" }, { percent(set.context == "left" and 100 - used or used), tier("context", 100 - used) }, { "/" .. count(u.size), "dim" })
-  end
+  local used = u.size and u.size > 0 and math.max(0, math.min(100, 100 * u.used / u.size))
+  add("context", 2, { labels.context, "dim" }, used and { percent(set.context == "left" and 100 - used or used), tier("context", 100 - used) } or { "--%", "dim" },
+    used and { "/" .. count(u.size), "dim" } or nil)
 
   if show.cost then
     for _, c in ipairs(u.cost or {}) do
