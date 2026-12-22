@@ -2,10 +2,10 @@
 local M = {}
 local max, min = math.max, math.min
 
--- 能显示的数据
+-- 能显示的数据，默认要不要。缓存读取由输入和命中率就能算出来，默认不显示
 M.SHOW = {
   workspace = true, model = true, effort = true, input = true, output = true, speed = true,
-  cache_read = true, cache_hit = true, context = true, cost = true, five_hour = true, week = true,
+  cache_read = false, cache_hit = true, context = true, cost = true, five_hour = true, week = true,
 }
 -- 标在数字旁边的字
 M.LABELS = {
@@ -13,15 +13,18 @@ M.LABELS = {
 }
 
 -- 青绿黄橙红表示好坏，在哪一项里意思都一样：青极好，绿正常，黄留意，橙偏糟，红该处理了。
--- 各项档数不同，只是从这条色阶上各取几格。思考档位是自己选的，不分好坏，另用一组冷色，越高越浓
+-- 各项档数不同，只是从这条色阶上各取几格。思考档位是自己选的，不分好坏，另用一组冷色，越高越浓。
+-- 模型名按出品方配色，几个颜色从左到右渐变
 M.COLORS = {
   dark = {
     red = "#f0686a", orange = "#f08f47", yellow = "#ebd060", green = "#84d17c", teal = "#5ed0c7", dim = "#7d8494", track = "#454b57",
     effort_low = "#7d8494", effort_medium = "#8f9cb3", effort_high = "#75aef5", effort_xhigh = "#a791fa", effort_max = "#e377ce",
+    model_claude = { "#ffb48a", "#f07f8f" }, model_gpt = { "#7be0c3", "#74a8ff" }, model_gemini = { "#6ea8ff", "#b48cff", "#ff8fb0" }, model_other = { "#8fb4ff", "#6fd6ef" },
   },
   light = {
     red = "#be222a", orange = "#c65e0b", yellow = "#94780a", green = "#36822f", teal = "#0b7f7f", dim = "#8a8a85", track = "#d6d4cb",
     effort_low = "#8a8a85", effort_medium = "#707b8d", effort_high = "#2a6ac0", effort_xhigh = "#6b40c9", effort_max = "#b72494",
+    model_claude = { "#c8501e", "#b0305a" }, model_gpt = { "#0b7a62", "#2356c4" }, model_gemini = { "#1f5fd0", "#7a3fd0", "#c22f6e" }, model_other = { "#2f55c8", "#0b7f9c" },
   },
 }
 local EFFORT = { none = "low", off = "low", minimal = "low", low = "low", medium = "medium", xhigh = "xhigh", max = "max", ultra = "max", persistent = "max" }
@@ -52,10 +55,36 @@ function M.dark(content)
   return (lights[3] + lights[4]) / 2 > 0.26
 end
 
+-- 渐变上 0 到 1 之间某一点的颜色
+function M.blend(list, t)
+  local x = t * (#list - 1)
+  local i = min(math.floor(x), max(0, #list - 2))
+  local a, b, out = list[i + 1], list[i + 2] or list[i + 1], "#"
+  for at = 2, 6, 2 do
+    local p, q = tonumber(a:sub(at, at + 1), 16), tonumber(b:sub(at, at + 1), 16)
+    out = out .. ("%02x"):format(math.floor(p + (q - p) * (x - i) + 0.5))
+  end
+  return out
+end
+
+-- 颜色名 → 样式。渐变色写成 名称@位置，用到哪一点才算哪一点
 function M.palette(colors, style)
   local out = {}
-  for name, color in pairs(colors) do out[name] = style{ fg = color } end
-  return out
+  for name, color in pairs(colors) do if type(color) == "string" then out[name] = style{ fg = color } end end
+  return setmetatable(out, { __index = function(all, key)
+    local name, t = key:match("^(.*)@(.*)$")
+    if not name then return nil end
+    local made = style{ fg = M.blend(colors[name], tonumber(t)), bold = true }
+    rawset(all, key, made)
+    return made
+  end })
+end
+
+local MAKER = { { "claude", "opus", "sonnet", "haiku", "fable" }, { "gpt", "codex" }, { "gemini" } }
+local function maker(model)
+  local s = model:lower()
+  for _, names in ipairs(MAKER) do for _, word in ipairs(names) do if s:find(word, 1, true) then return "model_" .. names[1] end end end
+  return "model_other"
 end
 
 -- ---- 写法 ----
@@ -96,7 +125,7 @@ function M.wanted(show)
   return false
 end
 
--- 用量 → 排版用的 { title, blocks, cost, gauges }，见 panel.lua。u 是 usage.py 的 status，set 是这家 agent 的设置。
+-- 用量 → 排版用的数据，见 panel.lua。u 是 usage.py 的 status，set 是这家 agent 的设置。
 -- 还是零的一律用淡色，刚开场时才清静
 function M.items(u, set, now)
   local show, labels = set.show, set.labels
@@ -105,27 +134,26 @@ function M.items(u, set, now)
     for i, c in ipairs(set.levels[name]) do if v >= c then k = i + 1 end end
     return LADDER[name][k]
   end
-  local d = { title = {}, blocks = { {}, {} }, cost = {}, gauges = {}, cost_label = labels.cost }
-  local function add(name, block, least, value, extra)
-    if show[name] then table.insert(d.blocks[block], { label = labels[name], least = least, value = { value or { "--", "dim" } }, extra = extra }) end
+  local d = { blocks = { {}, {} }, cost = {}, gauges = {}, cost_label = labels.cost }
+  local function add(name, block, least, value)
+    if show[name] then table.insert(d.blocks[block], { label = labels[name], least = least, value = value or { "--", "dim" } }) end
   end
   local function tokens(n) return { count(n), n == 0 and "dim" or nil } end
 
-  local model, effort = show.model and u.model, show.effort and u.effort
-  local tint = effort and "effort_" .. (EFFORT[effort] or "high")
-  if model then d.title = effort and { { model }, { " (", "dim" }, { effort, tint }, { ")", "dim" } } or { { model } }
-  elseif effort then d.title = { { effort, tint } } end
+  if show.model and u.model then d.model = { u.model, maker(u.model) } end
+  if show.effort and u.effort then
+    local level = set.effort == "bar" and u.level or {}
+    d.effort = { text = u.effort, color = "effort_" .. (EFFORT[u.effort] or "high"), at = level[1], of = level[2] }
+  end
 
-  add("input", 1, 4, tokens(u.input))
-  add("output", 1, 4, tokens(u.output))
-  add("speed", 1, 4, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) })
+  -- 左右两块逐行对应：输入与它的缓存命中率，输出与它的速度
   local seen = u.input + u.cache_read
   local hit = seen > 0 and 100 * u.cache_read / seen
-  add("cache_read", 2, 4, tokens(u.cache_read))
+  add("input", 1, 4, tokens(u.input))
+  add("output", 1, 4, tokens(u.output))
+  add("cache_read", 1, 4, tokens(u.cache_read))
   add("cache_hit", 2, 5, hit and { percent(hit), tier("cache_hit", hit) })
-  local used = u.size and u.size > 0 and max(0, min(100, 100 * u.used / u.size))
-  add("context", 2, 10, used and { percent(set.context == "left" and 100 - used or used), u.used > 0 and tier("context", 100 - used) or "dim" },
-    used and { "/" .. count(u.size), "dim" })
+  add("speed", 2, 5, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) })
 
   if show.cost then
     for _, c in ipairs(u.cost or {}) do
@@ -135,6 +163,14 @@ function M.items(u, set, now)
     if #d.cost == 0 then d.cost[1] = { u.cost and "$0.00" or "$--", "dim" } end      -- 有一次请求查不到单价，就不给总数
   end
 
+  if show.context then
+    local g = { name = labels.context, room = 4 }
+    if u.size and u.size > 0 then
+      local used = max(0, min(100, math.floor(100 * u.used / u.size + 0.5)))
+      g.value, g.color, g.note = set.context == "used" and used or 100 - used, tier("context", 100 - used), count(u.size)
+    end
+    d.gauges[1] = g
+  end
   for _, q in ipairs(u.quotas or {}) do
     local name = q.minutes <= 1440 and "five_hour" or "week"
     if show[name] then
@@ -145,7 +181,7 @@ function M.items(u, set, now)
         label = q.minutes < 1440 and ("%.0fh"):format(q.minutes / 60) or ("%.0fd"):format(q.minutes / 1440)
       end
       d.gauges[#d.gauges + 1] = { name = label, value = set.quota == "used" and 100 - left or left, color = tier("quota", left),
-        reset = live and q.resets_at and remain(q.resets_at - now) or nil }
+        note = live and q.resets_at and remain(q.resets_at - now) or nil, room = 5 }
     end
   end
   return d

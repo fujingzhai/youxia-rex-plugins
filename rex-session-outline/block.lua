@@ -200,7 +200,7 @@ local function measure(self)
       local same = m and table.concat(m.watch, "\n") == table.concat(watch, "\n")
       c.meter = { state = got.state, watch = watch, trace = same and before or nil, at = now }
       local u, last = got.status, c.usage
-      if not u.model and last then u.model, u.effort, u.size = last.model, last.effort, last.size end      -- 新对话还没有记录，先照旧
+      if not u.model and last then u.model, u.effort, u.level, u.size = last.model, last.effort, last.level, last.size end      -- 新对话还没有记录，先照旧
       c.usage = u
     end
   end

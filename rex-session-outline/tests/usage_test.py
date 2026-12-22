@@ -77,7 +77,7 @@ class Claude(Case):
         self.assertEqual(s["speed"], 100.0)      # 500 个，前后 3 秒和 2 秒
         # Opus 5.6 每百万：输入 4、1h 写 8、读 0.2、输出 20
         self.assertEqual(s["cost"], [["USD", round((20 * 4 + 2000 * 8 + 18000 * .2 + 500 * 20) / 1e6, 4)]])
-        self.assertEqual((s["workspace"], s["model"], s["effort"], s["used"], s["size"]), ("project", "Opus 5.6", "high", 10010, 200000))
+        self.assertEqual((s["workspace"], s["model"], s["effort"], s["level"], s["used"], s["size"]), ("project", "Opus 5.6", "high", [3, 5], 10010, 200000))
 
     def test_subagents_cost_only(self):
         self.write(self.PATH, [self.user(0), self.reply(1, 2, 200)])
@@ -194,6 +194,25 @@ class Codex(Case):
         self.write(".codex/config.toml", 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "high"\n[profiles.x]\nmodel = "other"\n')
         s = self.ask("codex", "-")
         self.assertEqual((s["model"], s["effort"], s["input"]), ("GPT-6.3-Astra", "high", 0))
+        self.assertEqual((s["level"], s["size"]), ([3, 5], 0))      # 模型表里没有它：档数按五档，总量不知道
+
+    def test_levels(self):      # 有几档、还没提问时的上下文总量，都从 Codex 的模型表里取；配置里写了总量的以配置为准
+        self.write(".codex/models_cache.json", json.dumps({"models": [
+            {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "context_window": 200000, "effective_context_window_percent": 95,
+             "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")]},
+            {"slug": "small", "context_window": 1000, "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]}]}))
+        self.write(".codex/config.toml", 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "xhigh"\n')
+        s = self.ask("codex", "-")
+        self.assertEqual((s["level"], s["size"]), ([4, 7], 190000))
+        self.write(".codex/config.toml", 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "odd"\nmodel_context_window = 500_000 # 自己定的\n')
+        s = self.ask("codex", "-", state=self.state)      # 提问之前换了设置，跟着换
+        self.assertEqual((s["effort"], s["level"], s["size"]), ("odd", None, 475000))
+        self.write(".codex/config.toml", 'model = "small"\nmodel_reasoning_effort = "high"\n')
+        s = self.ask("codex", "-", state=self.state)
+        self.assertEqual((s["level"], s["size"]), ([2, 2], 1000))
+        self.write(self.PATH % SID, self.rows())      # 提问之后以记录为准
+        s = self.ask("codex")
+        self.assertEqual((s["model"], s["effort"], s["level"], s["size"]), ("GPT-6.3-Astra", "xhigh", [4, 7], 10000))
 
 
 class Antigravity(Case):
@@ -219,7 +238,7 @@ class Antigravity(Case):
         c.commit()
         s = self.ask("antigravity")
         self.assertEqual((s["input"], s["output"], s["cache_read"], s["speed"]), (4000, 1000, 16000, 100.0))
-        self.assertEqual((s["model"], s["effort"]), ("Gemini Helium", "xhigh"))
+        self.assertEqual((s["model"], s["effort"], s["level"]), ("Gemini Helium", "xhigh", [4, 4]))
         self.assertEqual(s["cost"], [["USD", round((4000 * 1.5 + 16000 * .075 + 1000 * 7.5) / 1e6, 4)]])
         c.execute("INSERT INTO gen_metadata VALUES (3, ?, 0)", (row,))
         c.commit()

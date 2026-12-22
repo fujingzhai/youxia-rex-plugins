@@ -22,6 +22,7 @@ HOME = os.path.expanduser("~")
 VERSION = 2
 SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
 WEEK = 7 * 86400
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]      # 查不到某个模型有几档思考时按这个
 TAIL = 256 * 1024    # 从别的 Codex 会话末尾读这么多，找最近一次额度
 
 
@@ -309,7 +310,8 @@ def claude(sid, tally, now):
         size = 1000000
     version = tuple(int(n) for n in re.findall(r"\d+", s.get("version") or "")[:3]) or AUTO_SINCE
     size, seen = claude_window(base, model, size, s.get("used", 0), s.get("cwd") or "", version)
-    return result, watch + seen + [quota_file("claude")], claude_name(model, catalog), size, saved_quotas("claude", None, now)
+    efforts = ((catalog.get(model) or {}).get("runtime") or {}).get("effort_levels") or EFFORTS
+    return result, watch + seen + [quota_file("claude")], claude_name(model, catalog), size, saved_quotas("claude", None, now), efforts
 
 
 def close(tally, mine):
@@ -351,21 +353,29 @@ def codex(sid, tally, now):
         if got and (not newest or got[0] > newest[0]):
             newest = got
     quotas = codex_quota(newest[1], now) if newest and now - newest[0] < WEEK else []
-    if not s.get("model"):      # 还没提问：用配置里的默认模型
+    conf, watch = os.path.join(base, "config.toml"), paths[:1]
+    if s.get("guess") or not s.get("model"):      # 还没提问：用配置里的默认模型，配置改了就跟着改
+        s["guess"], got = True, {}
         try:
-            with open(os.path.join(base, "config.toml"), encoding="utf-8") as f:
+            with open(conf, encoding="utf-8") as f:
                 top = re.split(r"^\s*\[", f.read(), maxsplit=1, flags=re.M)[0]
-            for key, name in (("model", "model"), ("effort", "model_reasoning_effort")):
-                got = re.search(r'^%s\s*=\s*"([^"]+)"' % name, top, re.M)
-                s[key] = got.group(1) if got else None
+            got = dict(re.findall(r'^(model|model_reasoning_effort|model_context_window)\s*=\s*"?([^"\s#]+)', top, re.M))
         except OSError:
             pass
+        s.update(model=got.get("model"), effort=got.get("model_reasoning_effort"), window=got.get("model_context_window"))
+        watch = watch + [conf]
     model = s.get("model") or ""
-    names = {}
+    known = {}
     for m in (load(os.path.join(base, "models_cache.json")) or {}).get("models") or []:
-        names[m.get("slug")] = m.get("display_name")
-    name = names.get(model) or re.sub(r"^gpt-([\d.]+)(-?)(\w*)", lambda m: "GPT-" + m.group(1) + m.group(2) + m.group(3).capitalize(), model)
-    return tally, paths[:1], name, s.get("size") or 0, quotas
+        if m.get("slug") == model:
+            known = m
+    size = s.get("size")
+    if not size:       # 记录里还没有总量：照配置和模型表算
+        window = re.sub(r"\D", "", s.get("window") or "") or number(known.get("context_window"))
+        size = int(window) * (number(known.get("effective_context_window_percent")) or 100) // 100
+    efforts = [x.get("effort") for x in known.get("supported_reasoning_levels") or [] if isinstance(x, dict)] or EFFORTS
+    name = known.get("display_name") or re.sub(r"^gpt-([\d.]+)(-?)(\w*)", lambda m: "GPT-" + m.group(1) + m.group(2) + m.group(3).capitalize(), model)
+    return tally, watch, name, size, quotas, efforts
 
 
 def codex_line(tally, d, mine, side):
@@ -376,7 +386,7 @@ def codex_line(tally, d, mine, side):
     elif kind == "turn_context":
         mine["model"] = p.get("model") or mine.get("model")
         if not side:
-            s.update(model=mine["model"], effort=p.get("effort"))
+            s.update(model=mine["model"], effort=p.get("effort"), guess=False)
     elif kind == "token_usage_record":
         mine["records"] = True
         code = zlib.crc32((p.get("response_id") or "").encode())
@@ -390,7 +400,7 @@ def codex_line(tally, d, mine, side):
             mine.update(done=stamp(d.get("timestamp")), first=None, tools=[])
         elif what == "thread_settings_applied" and not side:
             t = p.get("thread_settings") or {}
-            s.update(model=t.get("model") or s.get("model"), effort=t.get("reasoning_effort") or s.get("effort"))
+            s.update(model=t.get("model") or s.get("model"), effort=t.get("reasoning_effort") or s.get("effort"), guess=not t.get("model") and s.get("guess", False))
         elif what == "item_completed":
             item = (p.get("item") or {}).get("type")
             if item in ("AgentMessage", "Reasoning"):
@@ -528,7 +538,7 @@ def antigravity(sid, tally, now):
     if m:
         label, s["effort"] = m.group(1), m.group(2).lower()
     group = "3p" if re.search(r"claude|gpt", label or s.get("model") or "", re.I) else "gemini"
-    return tally, watch + [quota_file("antigravity")], label or s.get("model") or "", 200000 if group == "3p" else 1048576, saved_quotas("antigravity", group, now)
+    return tally, watch + [quota_file("antigravity")], label or s.get("model") or "", 200000 if group == "3p" else 1048576, saved_quotas("antigravity", group, now), EFFORTS[:3 if re.search("claude|carbon", label, re.I) else 4]
 
 
 READERS = {"claude": claude, "codex": codex, "antigravity": antigravity}
@@ -539,15 +549,16 @@ def measure(agent, sid, state, own, now=None):
     prices = Prices(own)
     try:
         tally = Tally(sid, state, prices)
-        result, watch, name, size, quotas = READERS[agent](sid, tally, now)
+        result, watch, name, size, quotas, efforts = READERS[agent](sid, tally, now)
     except Restart:
         tally = Tally(sid, None, prices)
-        result, watch, name, size, quotas = READERS[agent](sid, tally, now)
+        result, watch, name, size, quotas, efforts = READERS[agent](sid, tally, now)
     s = result.s
     speed = s["speed"].get(s.get("model") or "")
     status = {
         "workspace": place(s.get("cwd") or ""),
         "model": name or None, "effort": s.get("effort"),
+        "level": [efforts.index(s["effort"]) + 1, len(efforts)] if s.get("effort") in efforts else None,      # 第几档、共几档
         "input": s["sum"][0], "output": s["sum"][1], "cache_read": s["sum"][2],
         "speed": round(speed[0] / speed[1], 1) if speed else None,
         "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)],

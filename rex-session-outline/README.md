@@ -70,17 +70,19 @@ require("youxia-rex-plugins.rex-session-outline").setup{ always_open = false }
 | 位置 | 名称 | 内容 |
 |---|---|---|
 | 最上面一行 | `workspace` | 工作目录的名字 |
-| 分隔线上 | `model` | 模型 |
-| | `effort` | 思考档位，写在模型后面的括号里 |
-| 左上 | `input`、`output` | ↑ 输入、↓ 输出的 token。从缓存读取的不算在输入里 |
+| 分隔线下面 | `model` | 模型。按出品方配色，几种颜色渐变 |
+| | `effort` | 思考档位。这个模型有几档就画几个点，点亮到当前这档 |
+| 左列 | `input`、`output` | ↑ 输入、↓ 输出的 token。从缓存读取的不算在输入里 |
+| | `cache_read` | R，从缓存读取的 token。由 ↑ 和 CH 就能推算，默认不显示 |
+| 右列 | `cache_hit` | CH，缓存命中率，即 R ÷（↑ + R） |
 | | `speed` | TPS，当前模型平均每秒输出的 token，含等首字的时间；不足 100 token 的回复不计 |
-| 右上 | `cache_read` | R，从缓存读取的 token |
-| | `cache_hit` | CH，缓存命中率，即 R ÷（↑ + R） |
-| | `context` | CTX，上下文用了百分之几，以及总共能用多少 |
-| 左下 | `cost` | API，按 API 单价折算的金额，Claude Code 和 Codex 的子代理也算在内。订阅用户并不会被收这笔钱。美国模型用美元，中国模型用人民币，都用过就分别列出 |
-| 右下 | `five_hour`、`week` | H 与 W，5 小时与每周额度，以及多久后重置 |
+| 圆环 | `context` | CTX，上下文还剩百分之几，下面写总共能用多少 |
+| | `five_hour`、`week` | H 与 W，5 小时与每周额度还剩百分之几，下面写多久后重置 |
+| 最下面一行 | `cost` | API，按 API 单价折算的金额，Claude Code 和 Codex 的子代理也算在内。订阅用户并不会被收这笔钱。美国模型用美元，中国模型用人民币，都用过就分别列出 |
 
-左右两块各自对齐，数字变长变短都不会挪动位置；还是零的用淡色。窗格窄时先省去上下文的总量，再窄就上下叠放。圆环放不下时改成一行五格或十格的进度格，再放不下只写数字。
+各列的边缘固定，数字变长变短都不会挪动位置；还是零的用淡色。窗格窄或只有一项余量时，圆环改成一行五格或十格的进度格；窗格矮时余量合写成一行数字；再窄，左右两列改为上下叠放。
+
+思考档位有几档取自 Claude Code 和 Codex 存在本机的模型表，查不到的按五档；Antigravity 不提供这张表，由插件内置。
 
 上下文的总量是实际生效的窗口，不是模型的上限。Claude Code 会在到达自动压缩窗口时压缩对话，默认约 40 万 token，可以用 `/autocompact` 逐个模型修改；插件按 Claude Code 的次序读取这些设置。
 
@@ -128,23 +130,24 @@ show = { workspace = false, speed = false },
 show = { "model", "cost", "five_hour", "week" },
 ```
 
-`show = false` 是都不显示，只留提问。各项的位置固定，去掉几项后其余的自动重新排满。
+`show = false` 是都不显示，只留提问。各项的先后固定，去掉几项后其余的自动重新排满。
 
 提问部分另有几个开关：`time` 是发送时间，`count` 是条次，`arrows` 是 ▲ ▼，`lines` 是每条提问最多几行。工作目录、条次和 ▲ ▼ 都不显示时，最上面一行也省去。
 
 ### 已用还是剩余
 
-`quota` 决定额度写剩余还是已用，圆环和进度格也跟着变；`context` 决定上下文写哪一种。取值都是 `"left"`（剩余）或 `"used"`（已用）。颜色始终按剩余多少来定，不受影响。
+`quota` 决定额度写剩余还是已用，`context` 决定上下文写哪一种，圆环和进度格也跟着变。取值都是 `"left"`（剩余，默认）或 `"used"`（已用）。颜色始终按剩余多少来定，不受影响。
 
 ```lua
-quota = "used", context = "left",
+quota = "used", context = "used",
 ```
 
 ### 样式、文字与颜色
 
-- `gauge` 是额度的样式：`"ring"` 圆环，`"cells"` 进度格，`"text"` 只写数字。
+- `gauge` 是上下文和额度的样式：`"ring"` 圆环，`"cells"` 进度格，`"text"` 只写数字。
+- `effort` 是思考档位的样式：`"bar"` 档位条，`"text"` 写出名称，如 `xhigh`。
 - `labels` 是各项旁边的文字，设为 `""` 则不写。
-- `colors` 是各种颜色，深色和浅色主题各一套，按当前主题自动选用。写在 `dark` 或 `light` 里只改那一套，直接写则两套都改。`dim` 用于次要文字，`track` 用于分隔线和圆环空着的部分。
+- `colors` 是各种颜色，深色和浅色主题各一套，按当前主题自动选用。写在 `dark` 或 `light` 里只改那一套，直接写则两套都改。`dim` 用于次要文字，`track` 用于分隔线和圆环空着的部分。`model_claude`、`model_gpt`、`model_gemini`、`model_other` 是模型名的渐变，依次写几个颜色；只写一个就是单色。
 - `levels` 是变色的界线。
 
 青、绿、黄、橙、红表示好坏，在各项里意思一样，红色只用于该处理的情况；思考档位没有好坏之分，另用一组冷色。默认的界线：
@@ -201,12 +204,13 @@ require("youxia-rex-plugins.rex-session-outline").setup{
     workspace = true,
     model = true, effort = true,
     input = true, output = true, speed = true,
-    cache_read = true, cache_hit = true, context = true,
+    cache_read = false, cache_hit = true, context = true,
     cost = true, five_hour = true, week = true,
   },
   quota = "left",          -- 额度写剩余；"used" 写已用
-  context = "used",        -- 上下文写已用；"left" 写剩余
-  gauge = "ring",          -- 额度画成圆环；"cells" 是进度格，"text" 只写数字
+  context = "left",        -- 上下文写剩余；"used" 写已用
+  gauge = "ring",          -- 上下文和额度画成圆环；"cells" 是进度格，"text" 只写数字
+  effort = "bar",          -- 思考档位画成档位条；"text" 写出名称
 
   -- 各项旁边的文字
   labels = {
@@ -230,11 +234,15 @@ require("youxia-rex-plugins.rex-session-outline").setup{
       red = "#f0686a", orange = "#f08f47", yellow = "#ebd060", green = "#84d17c", teal = "#5ed0c7",
       dim = "#7d8494", track = "#454b57",
       effort_low = "#7d8494", effort_medium = "#8f9cb3", effort_high = "#75aef5", effort_xhigh = "#a791fa", effort_max = "#e377ce",
+      model_claude = { "#ffb48a", "#f07f8f" }, model_gpt = { "#7be0c3", "#74a8ff" },
+      model_gemini = { "#6ea8ff", "#b48cff", "#ff8fb0" }, model_other = { "#8fb4ff", "#6fd6ef" },
     },
     light = {
       red = "#be222a", orange = "#c65e0b", yellow = "#94780a", green = "#36822f", teal = "#0b7f7f",
       dim = "#8a8a85", track = "#d6d4cb",
       effort_low = "#8a8a85", effort_medium = "#707b8d", effort_high = "#2a6ac0", effort_xhigh = "#6b40c9", effort_max = "#b72494",
+      model_claude = { "#c8501e", "#b0305a" }, model_gpt = { "#0b7a62", "#2356c4" },
+      model_gemini = { "#1f5fd0", "#7a3fd0", "#c22f6e" }, model_other = { "#2f55c8", "#0b7f9c" },
     },
   },
 
@@ -256,7 +264,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 
 ## 读什么、写什么
 
-- **会话记录**：提问、发送时间和用量取自各家 agent 存在本机的会话文件，模型名称、默认模型、自动压缩窗口和 Claude 单价取自它们的设置与缓存，都只读不写。
+- **会话记录**：提问、发送时间和用量取自各家 agent 存在本机的会话文件，模型名称、思考档位、默认模型、上下文总量和 Claude 单价取自它们的设置与缓存，都只读不写。
 - **agent 窗格**：读取屏幕文字和窗格标题，查询 Rex 保存的续接命令以确定是哪场对话；跳转时发送滚轮事件，边滚边读屏幕，直到看见那条提问。焦点在大纲上时，你输入的文字和按键会转给对话。
 - **窗格布局**：Rex 的 Autobalance Splits 会把新分栏改成对半，但不动正在放大的标签。所以打开大纲时先把标签放大，约 0.2 秒后还原，Rex 的设置不受影响。
 - **Rex 事件**：监听 agent 的状态、标题和续接命令的变化，好及时更新大纲；常驻时还监听窗格的开关和大小变化，用来判断何时打开和收起。
@@ -269,6 +277,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - agent 正开着对话框时滚不动，大纲底部会有说明。
 - Codex 恢复的长对话是分段载入的，跳到很早的提问要等几秒。
 - 金额是按公开单价估算的，与账单会有出入。Claude Code 压缩对话的那次请求不写进会话记录，算不进去。
+- Codex 的额度以本机会话记录里最近一次为准。在别的设备或工具里用掉的，要等 Codex 在本机回复一次才更新。
 - 启动 Claude Code 时用 `--autocompact` 或 shell 里的环境变量临时改了自动压缩窗口，插件看不到，仍按设置文件显示。
 - 支持的 agent 或 Rex 改版后，跳转和用量可能失准。Rex 的插件接口目前仍属实验性质。
 
@@ -352,17 +361,19 @@ The bottom of the outline shows the usage of the conversation for Claude Code, C
 | Position | Name | Content |
 |---|---|---|
 | Top line | `workspace` | Name of the working directory |
-| On the divider | `model` | Model |
-| | `effort` | Reasoning effort, in parentheses after the model |
-| Upper left | `input`, `output` | ↑ input and ↓ output tokens. Tokens read from the cache are not counted as input |
+| Below the divider | `model` | Model, in a gradient that depends on its maker |
+| | `effort` | Reasoning effort: one dot for each level the model has, lit up to the current one |
+| Left column | `input`, `output` | ↑ input and ↓ output tokens. Tokens read from the cache are not counted as input |
+| | `cache_read` | R, tokens read from the cache. It follows from ↑ and CH, so it is off by default |
+| Right column | `cache_hit` | CH, cache hit rate: R ÷ (↑ + R) |
 | | `speed` | TPS, average output tokens per second of the current model, including the wait for the first token; replies under 100 tokens are left out |
-| Upper right | `cache_read` | R, tokens read from the cache |
-| | `cache_hit` | CH, cache hit rate: R ÷ (↑ + R) |
-| | `context` | CTX, percentage of the context window used, and its size |
-| Lower left | `cost` | API, what the tokens would cost at API prices, including subagents in Claude Code and Codex. Subscribers are not charged this. US models are in US dollars and Chinese models in yuan; if you used both, both are shown |
-| Lower right | `five_hour`, `week` | H and W, the 5-hour and weekly limits, and the time until they reset |
+| Rings | `context` | CTX, percentage of the context window left, with its size below |
+| | `five_hour`, `week` | H and W, percentage left of the 5-hour and weekly limits, with the time until they reset below |
+| Bottom line | `cost` | API, what the tokens would cost at API prices, including subagents in Claude Code and Codex. Subscribers are not charged this. US models are in US dollars and Chinese models in yuan; if you used both, both are shown |
 
-The two sides are aligned on their own, so nothing moves as the numbers grow; anything still at zero is dimmed. In a narrow pane the size of the context window is dropped first, then the two sides are stacked. Where rings do not fit, they become a row of five or ten cells, and then plain numbers.
+The edges of each column are fixed, so nothing moves as the numbers grow; anything still at zero is dimmed. In a narrow pane, or when there is only one of them, the rings become rows of five or ten cells; in a short pane they become one line of numbers. In a very narrow pane the two columns are stacked.
+
+The levels of reasoning effort come from the model lists that Claude Code and Codex keep on your machine; models not listed there are taken to have five. Antigravity has no such list, so its levels are built into the plugin.
 
 The size of the context window is the one in effect, not the maximum of the model. Claude Code compacts a conversation when it reaches the auto-compact window, about 400K tokens by default, which you can change for each model with `/autocompact`. The plugin reads these settings in the same order as Claude Code.
 
@@ -416,17 +427,18 @@ The prompt list has its own switches: `time` for when each prompt was sent, `cou
 
 #### Used or left
 
-`quota` sets whether the limits show what is left or what is used, and the rings and cells follow; `context` does the same for the context window. Both take `"left"` or `"used"`. Colors always depend on how much is left.
+`quota` sets whether the limits show what is left or what is used, and `context` does the same for the context window; the rings and cells follow. Both take `"left"` (the default) or `"used"`. Colors always depend on how much is left.
 
 ```lua
-quota = "used", context = "left",
+quota = "used", context = "used",
 ```
 
 #### Style, text and colors
 
-- `gauge` is how the limits are drawn: `"ring"`, `"cells"`, or `"text"` for numbers only.
+- `gauge` is how the context window and the limits are drawn: `"ring"`, `"cells"`, or `"text"` for numbers only.
+- `effort` is how the reasoning effort is drawn: `"bar"`, or `"text"` for its name, such as `xhigh`.
 - `labels` is the text next to each item; `""` removes it.
-- `colors` holds one set for dark themes and one for light themes, chosen by the current theme. Colors inside `dark` or `light` change that set only; written directly, they change both. `dim` is for secondary text, `track` for the divider and the empty part of a ring.
+- `colors` holds one set for dark themes and one for light themes, chosen by the current theme. Colors inside `dark` or `light` change that set only; written directly, they change both. `dim` is for secondary text, `track` for the divider and the empty part of a ring. `model_claude`, `model_gpt`, `model_gemini` and `model_other` are the gradients of the model name: list the colors in order, or give just one for a plain color.
 - `levels` is where the colors change.
 
 Teal, green, yellow, orange and red run from good to bad and mean the same everywhere; red is kept for things that need attention. Reasoning effort is neither good nor bad, so it has its own set of cool colors. The default levels:
@@ -483,12 +495,13 @@ require("youxia-rex-plugins.rex-session-outline").setup{
     workspace = true,
     model = true, effort = true,
     input = true, output = true, speed = true,
-    cache_read = true, cache_hit = true, context = true,
+    cache_read = false, cache_hit = true, context = true,
     cost = true, five_hour = true, week = true,
   },
   quota = "left",          -- limits show what is left; "used" shows what is used
-  context = "used",        -- context shows what is used; "left" shows what is left
-  gauge = "ring",          -- draw limits as rings; "cells" or "text"
+  context = "left",        -- context shows what is left; "used" shows what is used
+  gauge = "ring",          -- draw context and limits as rings; "cells" or "text"
+  effort = "bar",          -- draw reasoning effort as a bar; "text" writes its name
 
   -- Text next to each item
   labels = {
@@ -512,11 +525,15 @@ require("youxia-rex-plugins.rex-session-outline").setup{
       red = "#f0686a", orange = "#f08f47", yellow = "#ebd060", green = "#84d17c", teal = "#5ed0c7",
       dim = "#7d8494", track = "#454b57",
       effort_low = "#7d8494", effort_medium = "#8f9cb3", effort_high = "#75aef5", effort_xhigh = "#a791fa", effort_max = "#e377ce",
+      model_claude = { "#ffb48a", "#f07f8f" }, model_gpt = { "#7be0c3", "#74a8ff" },
+      model_gemini = { "#6ea8ff", "#b48cff", "#ff8fb0" }, model_other = { "#8fb4ff", "#6fd6ef" },
     },
     light = {
       red = "#be222a", orange = "#c65e0b", yellow = "#94780a", green = "#36822f", teal = "#0b7f7f",
       dim = "#8a8a85", track = "#d6d4cb",
       effort_low = "#8a8a85", effort_medium = "#707b8d", effort_high = "#2a6ac0", effort_xhigh = "#6b40c9", effort_max = "#b72494",
+      model_claude = { "#c8501e", "#b0305a" }, model_gpt = { "#0b7a62", "#2356c4" },
+      model_gemini = { "#1f5fd0", "#7a3fd0", "#c22f6e" }, model_other = { "#2f55c8", "#0b7f9c" },
     },
   },
 
@@ -538,7 +555,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 
 ### What it reads and writes
 
-- **Conversation files**: prompts, their times and the usage come from the files each agent keeps on your machine; model names, the default model, the auto-compact window and Claude prices come from their settings and caches. All of these are only read.
+- **Conversation files**: prompts, their times and the usage come from the files each agent keeps on your machine; model names, reasoning levels, the default model, the size of the context window and Claude prices come from their settings and caches. All of these are only read.
 - **The agent pane**: it reads the screen text and the pane title, and looks up the resume command Rex has stored to tell which conversation it is. To jump, it sends scroll wheel events and reads the screen until the prompt appears. Anything you type while the outline has focus is passed on to the conversation.
 - **Pane layout**: Rex's Autobalance Splits would resize the new split to half, but it leaves a zoomed tab alone. So the tab is zoomed while the outline opens and restored about 0.2 seconds later. Your Rex settings are not touched.
 - **Rex events**: it listens for changes in the agent's status, title and resume command to update the outline promptly. With `always_open` on, it also listens for panes opening, closing and resizing, to decide when to open and close.
@@ -551,6 +568,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - The conversation cannot be scrolled while the agent has a dialog open; a note at the bottom says so.
 - Codex loads long resumed conversations in parts, so jumping to a very early prompt takes a few seconds.
 - The cost is an estimate based on public prices and will differ from a bill. Claude Code does not record the request that compacts a conversation, so its cost is missing.
+- Codex limits are the latest ones in the session files on this machine. What you use on other devices or in other tools shows up after the next reply from Codex here.
 - If you change the auto-compact window with `--autocompact` or an environment variable in your shell when starting Claude Code, the plugin cannot see it and goes by the settings files.
 - Jumping and usage figures may become inaccurate after an agent or Rex changes its interface. Rex's plugin API is still experimental.
 

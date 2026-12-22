@@ -59,9 +59,18 @@ local function levels(v, old, where)
   return v
 end
 
-local function color(v, _, where)
+local function color_ok(v, where)
   if type(v) ~= "string" or not v:find("^#%x%x%x%x%x%x$") then fail(where, "要写成 #rrggbb") end
   return v
+end
+local function color(v, old, where)
+  if type(old) == "table" then      -- 模型名：几个颜色从左到右渐变，只写一个就是单色
+    local list = type(v) == "table" and v or { v }
+    if #list == 0 then fail(where, "至少写一个颜色") end
+    for i, x in ipairs(list) do color_ok(x, where .. "[" .. i .. "]") end
+    return list
+  end
+  return color_ok(v, where)
 end
 
 -- 显示哪些：列出名称是只要这些；写成 名称 = false／true 是在原来的基础上增减；整个写 false 是都不要
@@ -103,7 +112,8 @@ local OPTIONS = {
   show = { status.SHOW, show },
   gauge = { "ring", one_of("ring", "cells", "text") },
   quota = { "left", one_of("left", "used") },
-  context = { "used", one_of("left", "used") },
+  context = { "left", one_of("left", "used") },
+  effort = { "bar", one_of("bar", "text") },
   labels = { status.LABELS, patch(status.LABELS, word) },
   levels = { status.LEVELS, patch(status.LEVELS, levels) },
   colors = { status.COLORS, colors },

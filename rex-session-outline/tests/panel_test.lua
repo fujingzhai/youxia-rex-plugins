@@ -23,7 +23,7 @@ local function wide(s)
 end
 local NOW = 1800000000
 local function usage(more)
-  local u = { workspace = "AI-Space", model = "GPT-6.3-Astra", effort = "xhigh", input = 63590, output = 13157, cache_read = 1228206,
+  local u = { workspace = "AI-Space", model = "GPT-6.3-Astra", effort = "xhigh", level = { 4, 7 }, input = 63590, output = 13157, cache_read = 1228206,
     speed = 42.3, cost = { { "USD", 1.5263 } }, used = 60000, size = 400000,
     quotas = { { left = 24, resets_at = NOW + 9720, minutes = 300 }, { left = 43, resets_at = NOW + 421200, minutes = 10080 } } }
   for k, v in pairs(more or {}) do u[k] = v end
@@ -50,11 +50,11 @@ local function has(name, u, want, options)
 end
 has("缓存命中率", usage(), "CH 95.0%")
 has("命中率不四舍五入成满", usage{ input = 1, cache_read = 99999 }, "CH 99.9%")
-has("缓存读取", usage(), "R 1.2M")
+has("缓存读取", usage(), "R 1.2M", { show = { cache_read = true } })
 has("进位", usage{ input = 999600 }, "↑ 1.0M")
-has("上下文写已用和上限", usage(), "CTX 15.0%/400k")
-has("上下文写剩余", usage(), "CTX 85.0%/400k", { context = "left" })
-has("不知道上下文上限", usage{ size = 0 }, "CTX --")
+has("上下文写剩余和上限", usage(), "CTX 85 400k", { gauge = "text" })
+has("上下文写已用", usage(), "CTX 15 400k", { gauge = "text", context = "used" })
+has("不知道上下文上限", usage{ size = 0 }, "CTX --", { gauge = "text" })
 has("速度", usage(), "TPS 42")
 has("没有速度", usage{ speed = false }, "TPS --")
 has("缺单价", usage{ cost = false }, "$--")
@@ -62,73 +62,91 @@ has("还没花钱", usage{ cost = {} }, "$0.00")
 has("重置倒计时", usage(), "H 2h42m")
 has("少于一天只写小时", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 10080 } } }, "W 23h")
 has("别的周期照实写", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200 } } }, "30d 23h")
-has("自己起的标签", usage(), "ctx 15.0%", { labels = { context = "ctx" } })
+has("自己起的标签", usage(), "ctx 400k", { labels = { context = "ctx" } })
 do
   local t = page(usage{ quotas = { { left = 3, resets_at = NOW - 5, minutes = 300 } } }, { show = { "five_hour" } }, 27, 9)
   check("过了重置时刻就是满额", t:find("100", 1, true) and t:find("H", 1, true), t)
   check("没有额度就不画", #lay(usage{ quotas = {} }, set{ show = { "five_hour", "week" } }, 27, 20) == 0)
 end
 
--- 分组与对齐：模型（档位）写在分隔线上，下面每组一块；各块边缘不随数字长短挪动
+-- 分组与对齐：左右两块逐行对应，圆环并排，金额在最下面；各处边缘不随数字长短挪动
 local ZERO = usage{ input = 0, output = 0, cache_read = 0, speed = false, cost = {}, used = 0 }
 do
   local two = usage{ cost = { { "USD", 128.4 }, { "CNY", 36.2 } } }
+  local function first(u, o, W) return text(lay(u, set(o), W or 27, 18))[2] end
   local t = text(lay(usage(), set(), 27, 18))
-  check("共八行", #t == 8, #t)
-  check("模型和档位在分隔线上", t[1] == "GPT-6.3-Astra (xhigh) ─────", t[1])
-  check("输入与缓存并排", t[2] == "↑    64k    R          1.2M", t[2])
-  check("速度与上下文并排", t[4] == "TPS   42    CTX  15.0%/400k", t[4])
-  check("末行是标签", t[8] == "API         H 2h42m W 4d21h", t[8])
+  check("共九行", #t == 9, #t)
+  check("最上面是分隔线", t[1] == ("─"):rep(27), t[1])
+  check("模型与档位条", t[2] == "GPT-6.3-Astra ●━●━●━◉─○─○─○", t[2])
+  check("输入与命中率一行", t[3] == "↑       64k   CH      95.0%", t[3])
+  check("输出与速度一行", t[4] == "↓       13k   TPS        42", t[4])
+  check("圆环下面写名称", t[8] == "CTX 400k  H 2h42m   W 4d21h", t[8])
+  check("金额在最下面", t[9] == "API                   $1.53", t[9])
   t = text(lay(two, set(), 27, 18))
-  check("两种货币上下摞着", t[6]:find("^%$128%.40 ") and t[7]:find("^¥36%.20 "), table.concat(t, "\n"))
-  local function edges(u, W)      -- 每项标签从哪里起、数值到哪里止
+  check("两种货币写在一行，不多占行", #t == 9 and t[9] == "API        $128.40 + ¥36.20", t[9])
+
+  local function edges(u, W)      -- 每一行从哪里起、到哪里止，右块标签在哪里，圆环在哪里
     local out = {}
     for i, row in ipairs(lay(u, set(), W, 18)) do
-      if i >= 2 and i <= 4 then
-        table.sort(row, function(a, b) return a[1] < b[1] end)
-        local starts, b = {}, nil
-        for _, s in ipairs(row) do
-          for _, name in ipairs{ "R", "CH", "CTX" } do if s[2] == name then b = s[1] end end
-        end
-        for _, s in ipairs(row) do if s[1] < b then starts[#starts + 1] = s[1] + wide(s[2]) end end
-        local last = row[#row]
-        out[#out + 1] = row[1][1] .. "-" .. math.max((table.unpack or unpack)(starts)) .. " " .. b .. "-" .. last[1] + wide(last[2])
-      end
+      table.sort(row, function(a, b) return a[1] < b[1] end)
+      local last, at = row[#row], ""
+      for _, s in ipairs(row) do if s[2] == "CH" or s[2] == "TPS" or #s[2] == 3 and s[2]:byte() == 226 and i > 4 then at = at .. "," .. s[1] end end
+      if i ~= 8 then out[#out + 1] = row[1][1] .. "-" .. last[1] + wide(last[2]) .. (i == 6 and "" or at) end
     end
-    return out
+    return table.concat(out, " | ")
   end
   for _, W in ipairs{ 25, 27, 30, 36, 50 } do
     local want = edges(usage(), W)
-    check("三行边缘一致 " .. W, want[1] == want[2] and want[2] == want[3], table.concat(want, " | "))
+    check("每行都从头到尾 " .. W, select(2, want:gsub("0%-" .. W, "")) == 8, want)
     for name, u in pairs{ ["开场"] = ZERO, ["两种货币"] = two, ["很大"] = usage{ input = 99e6, output = 888e3, cache_read = 5e9, speed = 1234, used = 399000 }, ["不知道上限"] = usage{ size = 0 } } do
-      check(name .. "时边缘不动 " .. W, table.concat(edges(u, W), " | ") == table.concat(want, " | "), table.concat(edges(u, W), " | ") .. " 应为 " .. table.concat(want, " | "))
+      check(name .. "时边缘不动 " .. W, edges(u, W) == want, edges(u, W) .. "\n应为 " .. want)
     end
   end
-  local rows, b = lay(usage(), set(), 27, 18), nil
-  for _, s in ipairs(rows[2]) do if s[2] == "R" then b = s[1] end end
-  local first, last = 99, 0
-  for _, s in ipairs(rows[7]) do if #s[2] == 3 then first, last = math.min(first, s[1]), math.max(last, s[1] + 1) end end
-  check("圆环与右块同宽", first == b and last == 27, first .. " " .. last .. " " .. tostring(b))
   for _, row in ipairs(lay(ZERO, set(), 27, 18)) do
-    for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" or s[2] == "0.0%" then check("还是零的用淡色", s[3] == "dim", s[2]) end end
+    for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" then check("还是零的用淡色", s[3] == "dim", s[2]) end end
   end
   check("只要工作目录就什么都不画", page(usage(), { show = { "workspace" } }) == "")
   check("没有中文", not page(usage()):find("[\228-\233]"))
-  check("长模型名截短，档位留着", text(lay(usage{ model = "claude-some-unknown-model-20270101" }, set(), 27, 18))[1] == "claude-some-unknow… (xhigh)", text(lay(usage{ model = "claude-some-unknown-model-20270101" }, set(), 27, 18))[1])
-  check("只有模型", text(lay(usage(), set{ show = { effort = false } }, 27, 18))[1] == "GPT-6.3-Astra ─────────────")
-  check("只有档位", text(lay(usage(), set{ show = { model = false } }, 27, 18))[1] == "xhigh ─────────────────────")
-  check("都没有就是一条线", text(lay(usage(), set{ show = { model = false, effort = false } }, 27, 18))[1] == ("─"):rep(27))
+
+  local long = usage{ model = "claude-some-unknown-model-20270101" }
+  check("三档", first(usage{ level = { 2, 3 }, model = "Opus" }) == "Opus          ●━━━━━◉─────○", first(usage{ level = { 2, 3 }, model = "Opus" }))
+  check("五档", first(usage{ level = { 5, 5 }, model = "Opus" }) == "Opus          ●━━●━━●━━●━━◉", first(usage{ level = { 5, 5 }, model = "Opus" }))
+  check("第一档", first(usage{ level = { 1, 4 }, model = "Opus" }) == "Opus          ◉───○───○───○", first(usage{ level = { 1, 4 }, model = "Opus" }))
+  check("窄了省去连线", first(usage(), {}, 22) == "GPT-6.3-Astra  ●●●◉○○○", first(usage(), {}, 22))
+  check("长模型名截短，档位留着", first(long) == "claude-some-… ●━●━●━◉─○─○─○", first(long))
+  check("档位不在表里就写文字", first(usage{ level = false }) == "GPT-6.3-Astra         xhigh", first(usage{ level = false }))
+  check("设成写文字", first(usage(), { effort = "text" }) == "GPT-6.3-Astra         xhigh", first(usage(), { effort = "text" }))
+  check("只有模型", first(usage(), { show = { effort = false } }) == "GPT-6.3-Astra")
+  check("只有档位", first(usage(), { show = { model = false } }) == "●━●━●━◉─○─○─○", first(usage(), { show = { model = false } }))
+  check("都没有就省去这一行", #lay(usage(), set{ show = { model = false, effort = false } }, 27, 18) == 8)
+
+  -- 模型名的颜色：按出品方配，从左到右渐变
+  for name, want in pairs{ ["Opus 5.6"] = "model_claude", ["claude-x"] = "model_claude", ["Claude Opus 5.5"] = "model_claude", ["GPT-6.3-Astra"] = "model_gpt",
+    ["Gemini Helium"] = "model_gemini", ["DeepSeek-V4-Pro"] = "model_other" } do
+    local row = lay(usage{ model = name }, set(), 40, 18)[2]
+    local a, b
+    for _, s in ipairs(row) do
+      if s[3]:find("@0.00", 1, true) then a = s end
+      if s[3]:find("@1.00", 1, true) then b = s end
+    end
+    check("模型配色 " .. name, a and b and a[3] == want .. "@0.00" and a[2] == name:sub(1, 1) and b[2] == name:sub(-1), a and a[3])
+  end
+  check("渐变两头", status.blend({ "#000000", "#ff8000" }, 0) == "#000000" and status.blend({ "#000000", "#ff8000" }, 1) == "#ff8000")
+  check("渐变中间", status.blend({ "#000000", "#ff8000" }, 0.5) == "#804000" and status.blend({ "#000000", "#102030", "#ffffff" }, 0.5) == "#102030", status.blend({ "#000000", "#ff8000" }, 0.5))
+  check("单色", status.blend({ "#123456" }, 0.7) == "#123456")
+  local paint = status.palette(status.COLORS.dark, function(x) return x end)
+  check("渐变样式", paint["model_gpt@0.00"].bold and paint["model_gpt@0.00"].fg == "#7be0c3" and paint.red.fg == status.COLORS.dark.red and paint.nothing == nil)
 end
 
 -- 剩余与已用：数字和圆环换个说法，颜色只看还剩多少
 do
   local a, b = status.items(usage(), set(), NOW).gauges, status.items(usage(), set{ quota = "used" }, NOW).gauges
-  check("剩余", a[1].value == 24 and a[2].value == 43, a[1].value)
-  check("已用", b[1].value == 76 and b[2].value == 57, b[1].value)
-  check("颜色不跟着换", a[1].color == b[1].color and a[2].color == b[2].color and a[1].color == "orange", a[1].color)
+  check("剩余", a[1].value == 85 and a[2].value == 24 and a[3].value == 43, a[2].value)
+  check("已用", b[1].value == 85 and b[2].value == 76 and b[3].value == 57, b[2].value)
+  check("颜色不跟着换", a[2].color == b[2].color and a[3].color == b[3].color and a[2].color == "orange", a[2].color)
   local function lit(g)
     local n = 0
-    for _, row in ipairs(lay(usage{ quotas = { { left = 20, minutes = 300 } } }, set{ quota = g, show = { "five_hour" } }, 27, 9)) do
+    for _, row in ipairs(lay(usage{ quotas = { { left = 20, minutes = 300 }, { left = 90, minutes = 10080 } } }, set{ quota = g, show = { "five_hour", "week" } }, 27, 9)) do
       for _, s in ipairs(row) do if s[3] == "orange" and #s[2] == 3 then n = n + 1 end end
     end
     return n
@@ -159,7 +177,7 @@ do
   check("一家单独不显示用量", not status.wanted(each.claude.show) and each.claude.gauge == "cells" and each.claude.always_open)
   check("Pi 只有工作目录", each.pi.show.workspace and not status.wanted(each.pi.show))
   each = agents.resolve{}
-  for name in pairs(status.SHOW) do check("默认都显示 " .. name, each.claude.show[name]) end
+  for name in pairs(status.SHOW) do check("默认只有缓存读取不显示 " .. name, each.claude.show[name] == (name ~= "cache_read")) end
   check("Pi 默认", each.pi.always_open and each.pi.show.workspace and not each.pi.show.cost)
   each = agents.resolve{ show = { week = false }, agents = { codex = { show = { week = true, cost = false } } } }
   check("在原来基础上去掉一项", not each.claude.show.week and each.claude.show.cost)
@@ -167,13 +185,16 @@ do
   each = agents.resolve{ labels = { week = "7d" }, colors = { red = "#ff0000", light = { red = "#aa0000" } }, levels = { speed = { 1, 2, 3 } }, agents = { codex = { labels = { cost = "$$" } } } }
   check("标签逐个改", each.claude.labels.week == "7d" and each.claude.labels.five_hour == "H" and each.codex.labels.week == "7d" and each.codex.labels.cost == "$$")
   check("颜色深浅各改", each.claude.colors.dark.red == "#ff0000" and each.claude.colors.light.red == "#aa0000" and each.claude.colors.dark.green == status.COLORS.dark.green)
+  each = agents.resolve{ colors = { model_gpt = "#112233", dark = { model_claude = { "#000000", "#ffffff", "#000000" } } } }
+  check("模型名可以单色或渐变", each.claude.colors.light.model_gpt[1] == "#112233" and #each.claude.colors.dark.model_claude == 3 and #each.claude.colors.light.model_claude == 2)
   check("改设置不动默认值", status.LABELS.week == "W" and status.COLORS.dark.red ~= "#ff0000" and status.LEVELS.speed[1] ~= 1 and status.SHOW.week)
 end
 for name, bad in pairs{ ["写错 agent"] = { agents = { gemini = false } }, ["写错数据名"] = { show = { "money" } }, ["写错数据名（开关）"] = { show = { money = false } },
   ["写错样式"] = { gauge = "bar" }, ["写错设置名"] = { allways_open = true }, ["写错单家的设置名"] = { agents = { pi = { key = "x" } } },
   ["单价不全"] = { prices = { ["some-model"] = { input = 1 } } }, ["写错类型"] = { agents = { pi = { always_open = "no" } } },
   ["行数不对"] = { lines = 0 }, ["额度写法不对"] = { quota = "剩余" }, ["界线个数不对"] = { levels = { cost = { 1, 2 } } }, ["界线没有从小到大"] = { levels = { cost = { 5, 3, 9 } } },
-  ["颜色写法不对"] = { colors = { red = "red" } }, ["标签不是文字"] = { labels = { week = 7 } }, ["宽度不对"] = { width = 30 }, ["浮出宽度不对"] = { float = 0.5 }, ["快捷键不对"] = { key = true } } do
+  ["颜色写法不对"] = { colors = { red = "red" } }, ["渐变写法不对"] = { colors = { model_gpt = { "#112233", "blue" } } }, ["渐变没有颜色"] = { colors = { model_gpt = {} } },
+  ["别的颜色不能渐变"] = { colors = { red = { "#112233", "#445566" } } }, ["档位写法不对"] = { effort = "dots" }, ["标签不是文字"] = { labels = { week = 7 } }, ["宽度不对"] = { width = 30 }, ["浮出宽度不对"] = { float = 0.5 }, ["快捷键不对"] = { key = true } } do
   local ok, why = pcall(agents.resolve, bad)
   check(name .. "要报错", not ok and why:find("^rex%-session%-outline："), why)
 end
@@ -210,16 +231,27 @@ end
 
 -- 进度格与文字
 do
-  local t = text(lay(usage(), set{ gauge = "cells", show = { "cost", "five_hour", "week" } }, 27, 9))
-  check("十格", t[2] == "API                   $1.53" and t[3] == "H ■■■■■■■■■■  24      2h42m" and t[4] == "W ■■■■■■■■■■  43      4d21h", table.concat(t, "\n"))
-  t = text(lay(usage{ cost = { { "USD", 128.4 }, { "CNY", 36.2 } } }, set{ gauge = "cells", show = { "cost" } }, 27, 9))
-  check("两种货币写在一行", t[2] == "API        $128.40 + ¥36.20", t[2])
+  local t = text(lay(usage(), set{ gauge = "cells" }, 27, 18))
+  check("十格", t[5] == "CTX ■■■■■■■■■■  85     400k" and t[6] == "H   ■■■■■■■■■■  24    2h42m" and t[7] == "W   ■■■■■■■■■■  43    4d21h", table.concat(t, "\n"))
+  check("进度格下面是金额", #t == 8 and t[8] == "API                   $1.53", t[8])
+  t = text(lay(usage(), set(), 22, 18))
+  check("窄了圆环改成五格", t[5] == "CTX ■■■■■  85     400k", t[5])
   local rows = lay(usage{ quotas = { { left = 1, minutes = 300 } } }, set{ gauge = "cells", show = { "five_hour" } }, 12, 9)
   check("还剩一点也亮一格", rows[2][2][2] == "■" and rows[2][3][2] == "■■■■", rows[2][2][2])
-  t = text(lay(usage(), set{ gauge = "text" }, 27, 9))
-  check("只写数字", t[5] == "API $1.53    H    24% 2h42m" and t[6] == "             W    43% 4d21h", table.concat(t, "\n"))
-  check("矮了圆环改成格子", #lay(usage(), set(), 27, 7) == 7 and page(usage(), {}, 27, 7):find("■"))
-  check("再矮改成数字", #lay(usage(), set(), 27, 6) == 6 and page(usage(), {}, 27, 6):find("24%%"))
+  t = text(lay(usage{ quotas = {} }, set(), 27, 18))
+  check("只有一项时用进度格，不画圆环", #t == 6 and t[5]:find("^CTX ■"), table.concat(t, "\n"))
+  t = text(lay(usage(), set{ gauge = "text" }, 27, 18))
+  check("只写数字", t[5] == "CTX  85                400k" and t[7] == "W    43               4d21h", table.concat(t, "\n"))
+  t = text(lay(usage(), set(), 27, 8))
+  check("矮了圆环改成格子", #t == 8 and t[5]:find("■"), table.concat(t, "\n"))
+  for H = 7, 6, -1 do
+    t = text(lay(usage(), set(), 27, H))
+    check("再矮写成一行数字", #t == 6 and t[5] == "CTX 85      H 24       W 43", table.concat(t, "\n"))
+  end
+  t = text(lay(usage(), set(), 27, 5))
+  check("再矮舍掉 token", #t == 4 and t[3]:find("^CTX 85") and t[4]:find("^API"), table.concat(t, "\n"))
+  t = text(lay(usage(), set(), 70, 18))
+  check("够宽时圆环放在右边", #t == 5 and t[2]:find("^GPT") and t[5]:find("^API") and t[5]:find("W 4d21h$"), table.concat(t, "\n"))
 end
 
 -- 任意组合
@@ -235,10 +267,10 @@ for i = 1, runs do
   local chosen = {}
   for _, name in ipairs(ALL) do if R(3) > 1 then chosen[#chosen + 1] = name end end
   local W, H, gauge = R(12, 110), R(3, 30), ({ "cells", "text", "ring", "ring" })[R(4)]
-  local own = set{ show = #chosen > 0 and chosen or false, gauge = gauge, quota = R(2) == 1 and "used" or "left",
+  local own = set{ show = #chosen > 0 and chosen or false, gauge = gauge, quota = R(2) == 1 and "used" or "left", context = R(2) == 1 and "used" or "left", effort = R(4) == 1 and "text" or "bar",
     labels = ({ {}, {}, { cost = "", five_hour = "", week = "" }, { cost = "COST", five_hour = "5小时", week = "week" } })[R(4)] }
   local function big() return math.floor(10 ^ (R() * 10)) end
-  local u = usage{ workspace = WS[R(#WS)], model = MODELS[R(#MODELS)], effort = EFFORTS[R(#EFFORTS)], input = big(), output = big(), cache_read = R(4) == 1 and 0 or big(),
+  local u = usage{ workspace = WS[R(#WS)], model = MODELS[R(#MODELS)], effort = EFFORTS[R(#EFFORTS)], level = R(5) > 1 and ({ { 2, 3 }, { 4, 4 }, { 1, 5 }, { 6, 7 }, { 1, 1 } })[R(5)], input = big(), output = big(), cache_read = R(4) == 1 and 0 or big(),
     speed = R(5) > 1 and R() * 400, cost = R(9) > 1 and ({ {}, { { "USD", 10 ^ (R() * 5) } }, { { "USD", 10 ^ (R() * 4) }, { "CNY", 10 ^ (R() * 4) } } })[R(3)], used = 10 ^ (R() * 6), size = ({ 200000, 400000, 1048576, 0 })[R(4)] }
   u.quotas = {}
   if R(4) > 1 then u.quotas[1] = { left = R(0, 100), resets_at = R(3) > 1 and NOW + R(18000) or nil, minutes = 300 } end
@@ -264,10 +296,10 @@ for i = 1, runs do
       local t = table.concat(text(rows), "\n")
       local d = status.items(u, own, NOW)
       for _, block in ipairs(d.blocks) do
-        for _, it in ipairs(block) do for _, v in ipairs(it.value) do check("丢了数字", t:find(v[1], 1, true), at .. " " .. v[1]) end end
+        for _, it in ipairs(block) do check("丢了数字", t:find(it.value[1], 1, true), at .. " " .. it.value[1]) end
       end
       for _, c in ipairs(d.cost) do check("丢了金额", t:find(c[1], 1, true), at .. " " .. c[1]) end
-      for _, g in ipairs(d.gauges) do check("丢了余量", t:find(g.name, 1, true) and t:find(tostring(g.value), 1, true), at .. " " .. g.name) end
+      for _, g in ipairs(d.gauges) do check("丢了余量", t:find(g.name, 1, true) and t:find(tostring(g.value or "--"), 1, true), at .. " " .. g.name) end
     end
   end
 end
