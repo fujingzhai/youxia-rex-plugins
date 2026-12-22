@@ -59,4 +59,24 @@ function M.fold(text, width, most, measure)
   return lines
 end
 
+-- 各条从上到下摆开，条间空一行。返回每条从第几行起（从 0 数）和总行数
+function M.stack(items)
+  local spots, y = {}, 0
+  for i, lines in ipairs(items) do spots[i], y = y, y + #lines + 1 end
+  return spots, math.max(0, y - 1)
+end
+
+-- 该从第几行显示起，好让 first 到 last 这几行看得见。top 是现在的位置：没有就摆在中间，
+-- 有就只在快出界时才挪，免得点一条整列都动。另返回最多能滚到第几行
+function M.scroll(top, first, last, room, total)
+  local most = math.max(0, total - room)
+  if not top then top = math.floor((first + last + 1 - room) / 2)
+  else
+    local edge = math.max(0, math.min(3, math.floor((room - (last - first + 1)) / 2)))
+    if first - edge < top then top = first - edge
+    elseif last + edge > top + room - 1 then top = last + edge - room + 1 end
+  end
+  return math.max(0, math.min(most, top)), most
+end
+
 return M

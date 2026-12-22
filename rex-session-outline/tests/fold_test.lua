@@ -29,5 +29,20 @@ for w = 4, 40 do
     if measure(l) > w then check("宽 " .. w .. " 不超", l, "") end
   end
 end
+local spots, total = fold.stack{ { "a", "b" }, { "c" }, { "d", "e" } }
+check("摆开", table.concat(spots, " ") .. "/" .. total, "0 3 5/7")
+check("没有条目", select(2, fold.stack{}), 0)
+local function sc(...) return table.concat({ fold.scroll(...) }, "/") end
+check("放得下不滚", sc(nil, 5, 6, 20, 7), "0/0")
+check("初次摆在中间", sc(nil, 50, 51, 10, 100), "46/90")
+check("初次在末尾", sc(nil, 98, 99, 10, 100), "90/90")
+check("看得见就不动", sc(40, 45, 46, 20, 100), "40/80")
+check("快到下边才挪", sc(40, 58, 59, 20, 100), "43/80")
+check("快到上边才挪", sc(40, 41, 42, 20, 100), "38/80")
+check("变短后收回", sc(80, 28, 29, 20, 30), "10/10")
+for room = 2, 12 do for top = 0, 40 do for first = 0, 48 do
+  local t, most = fold.scroll(top, first, math.min(49, first + 1), room, 50)
+  if t < 0 or t > most or first < t or first >= t + room then check(("看得见 %d %d %d"):format(room, top, first), t, "") end
+end end end
 print(("%d 项，失败 %d"):format(count, fails))
 os.exit(fails == 0)

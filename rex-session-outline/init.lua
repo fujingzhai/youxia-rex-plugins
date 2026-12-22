@@ -2,6 +2,7 @@
 -- 用法（~/.config/rex/init.lua）：require("rex-session-outline").setup{ key = "alt+cmd+o" }
 
 local names = require("rex-session-outline.names")
+local width = require("rex-session-outline.width")
 
 local M = {}
 local FLAVOR = "com.youxia.outline.list"
@@ -65,13 +66,12 @@ end
 
 function M.setup(options)
   options = options or {}
-  local share = options.width or 0.2
-  local function layout(from, side)
+  local function layout(from, share)
     local got = rex.block.call("com.superlogical.terminal", "title", { block_id = from })
     local title = names.of(got and got.title)
     return rex.layout.block{
       flavor = FLAVOR, label = title,
-      options = { from = from, side = side, share = side and share or nil, title = title },
+      options = { from = from, side = share ~= nil or nil, share = share, title = title },
     }
   end
   rex.plugin{
@@ -100,11 +100,12 @@ function M.setup(options)
 
       local size = rex.block.call("com.superlogical.terminal", "size", { block_id = ctx.block_id })
       local cols = size and size.columns or 80
+      local share = width.load() or options.width or 0.2
       if at.panes == 1 and cols * (1 - share) >= MAIN then
         local pause = balanced(ctx)
         if pause then rex.client.perform{ action = BALANCE, args = { value = false } } end
         local _, err = rex.session.new_split{
-          session_id = ctx.session_id, anchor_id = ctx.block_id, layout = layout(ctx.block_id, true),
+          session_id = ctx.session_id, anchor_id = ctx.block_id, layout = layout(ctx.block_id, share),
           direction = "horizontal", side = "after", ratio = 1 - share, focus = false,
         }
         if pause then

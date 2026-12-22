@@ -1,8 +1,9 @@
 -- 大纲窗格：列出一场对话的提问，高亮正在读的，点一条就滚过去。由 init.lua 声明，Rex 在单独的进程里运行。
 
-local fold = require("rex-session-outline.fold").fold
+local fold = require("rex-session-outline.fold")
 local seek = require("rex-session-outline.seek")
 local names = require("rex-session-outline.names")
+local width = require("rex-session-outline.width")
 
 local PYTHON = (rex.settings or {}).python or "python3"
 local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
@@ -95,7 +96,7 @@ local function refresh(self)
   local who, sid = identify(self)
   if sid ~= c.sid then
     c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
-    c.again = 0
+    c.again, c.top, c.free = 0, nil, nil
   end
   if not sid then return end
   local size = size_of(c.path)
@@ -126,7 +127,7 @@ local function follow(self)
   c.seen = raw
   local was = c.at
   c.at = seek.reading(lines, c.keys or {}, c.who, was)
-  if not (was and c.at and was.from == c.at.from and was.to == c.at.to) then c.top = nil end
+  if not (was and c.at and was.from == c.at.from and was.to == c.at.to) then c.free = nil end
 end
 
 -- 自己在标签里的处境：对话还在不在旁边、平铺着几个别的窗格、分界在哪
@@ -154,13 +155,27 @@ local function around(self)
   end
 end
 
+-- 用户拖动了分界就记住新的宽度，停手半秒后存下。恰好对半的是 Rex 均分出来的，不算
+local function remember(self, share)
+  local c, old = self.cache, self.state.share or self.options.share
+  if math.abs(share - old) < 0.002 or math.abs(share - 0.5) < 0.0005 then return end
+  self.state.share = share
+  c.drag = (c.drag or 0) + 1
+  local turn = c.drag
+  self:after(0.5, function(me)
+    if me.cache.drag == turn then width.save(share) end
+  end)
+end
+
 -- 布局一变就看看自己还该不该在：对话关了或挪走了、标签又分了栏，都立刻收起
 local function settle(self)
   local at, share = around(self), self.options.share
   if not at then return end
   if not at.from or self.options.side and at.panes > 1 then return self:close() end
+  if not share or not at.ratio then return end
+  if self.state.settled then return remember(self, 1 - at.ratio) end
   -- 刚打开时比例若被 Rex 的“自动均分窗格”改掉，就调回来；之后听凭用户自己拖
-  if share and at.ratio and not self.state.settled and math.abs(at.ratio - (1 - share)) > 0.02 then
+  if math.abs(at.ratio - (1 - share)) > 0.02 then
     rex.session.resize_pane{
       direction = "horizontal", before_block_id = self.options.from, after_block_id = self.id, ratio = 1 - share,
     }
@@ -259,7 +274,7 @@ List.methods.next = { run = function(self) step(self, 1); return {} end }
 
 local function pick(self, i)
   local c = self.cache
-  c.pick, c.top = math.max(1, math.min(#c.prompts, i)), nil
+  c.pick, c.free = math.max(1, math.min(#c.prompts, i)), nil
 end
 
 -- 窄栏里键盘始终归对话：焦点落在这里时，打的字、按的键都转过去，焦点也还回去。
@@ -311,14 +326,25 @@ end
 
 List.on.paste = function(self, e) forward(self, { paste = e.text }) end
 
+-- 点按或拖动滚动条：滑块中间对准指针
+local function slide(self, y)
+  local c, bar = self.cache, self.cache.bar
+  local part = (y - HEAD - 1 - (bar.thumb - 1) / 2) / math.max(1, bar.room - bar.thumb)
+  c.top, c.free = math.max(0, math.min(c.most, math.floor(part * c.most + 0.5))), true
+end
+
 List.on.mouse = function(self, e)
   local c = self.cache
   if e.kind == "wheel" then
-    if c.most and c.most > 1 then c.top = math.max(1, math.min(c.most, (c.top or c.first or 1) + (e.dy > 0 and 2 or -2))) end
+    if c.top then c.top, c.free = math.max(0, math.min(c.most, c.top + e.dy)), true end      -- 滚得快时几格并成一次，dy 是格数
+  elseif e.kind == "move" then
+    if c.grab and c.bar then slide(self, e.y) end
   elseif (e.kind == "press" or e.kind == "release") and e.button == "left" then
     local click = e.kind == "press" or not c.pressed      -- 只等到松开的（按下那一下被 App 拿去切换焦点了）也算点击
     c.pressed = e.kind == "press"
-    if not click then
+    c.grab = c.pressed and c.bar ~= nil and e.x >= c.bar.x and e.y > HEAD
+    if c.grab then slide(self, e.y)
+    elseif not click or c.bar and e.x >= c.bar.x and e.y > HEAD then
     elseif e.y == 1 and e.x <= 3 then step(self, -1)
     elseif e.y == 1 and e.x <= 6 then step(self, 1)
     else jump(self, c.rows and c.rows[e.y]) end
@@ -327,23 +353,11 @@ List.on.mouse = function(self, e)
   end
 end
 
--- 每条写成一两行；放得下就疏朗些，放不下就收紧
-local function layout(prompts, width, room)
-  for _, d in ipairs{ { 2, 1 }, { 2, 0 }, { 1, 0 } } do
-    local items, total = {}, 0
-    for i, q in ipairs(prompts) do
-      items[i] = fold(q.text, width, d[1], rex.text.width)
-      total = total + #items[i] + d[2]
-    end
-    if total - d[2] <= room or d[1] == 1 then return items, d[2], d[1] end
-  end
-end
-
 function List:draw(frame)
   local c, w, h = self.cache, frame.width, frame.height
   local text = rex.text
   local n, at = #c.prompts, c.at
-  c.rows = {}
+  c.rows, c.bar = {}, nil
   -- 窗格刚开时先按默认的 80×24 画，App 随后才给真实大小。先空着，免得排好又重排
   if not c.sized and w == 80 and h == 24 then return end
   if n == 0 then
@@ -356,28 +370,39 @@ function List:draw(frame)
   local count = current(self) .. "/" .. n
   if w > 14 then frame:print(w - text.width(count), 1, dim(count)) end
 
-  local width = math.max(4, w - 4)
+  -- 每条至多两行，条间空一行；放不下就滚动，右缘画出滑块
+  local wide = math.max(4, w - 5)
+  if c.laid ~= c.prompts or c.wide ~= wide then
+    c.laid, c.wide, c.items = c.prompts, wide, {}
+    for i, q in ipairs(c.prompts) do c.items[i] = fold.fold(q.text, wide, 2, text.width) end
+    c.spots, c.total = fold.stack(c.items)
+  end
   local room = math.max(1, h - HEAD - (c.note and 2 or 0))
-  local items, gap, tall = layout(c.prompts, width, room)
-  -- 只有一行一条还放不下时才滚动：以正在读的那条居中
-  c.most = tall == 1 and n > room and n - room + 1 or 1
-  local focus = c.pick or (at and at.to) or n
-  c.first = math.max(1, math.min(c.most, c.top or focus - math.floor(room / 2)))
-  if c.pick then c.first = math.max(math.min(c.first, c.pick), c.pick - room + 1) end
+  local focus = c.pick or c.busy and math.min(c.busy, n) or at and at.to or n
+  local first = c.spots[focus]
+  local top, most = fold.scroll(c.top, first, first + math.max(1, #c.items[focus]) - 1, room, c.total)
+  if c.free then top = math.max(0, math.min(most, c.top)) end      -- 用户自己滚过，就停在那里
+  c.top, c.most = top, most
 
-  local y = HEAD + 1
-  for i = c.first, n do
-    if y > HEAD + room then break end
+  for i, lines in ipairs(c.items) do
     local on = at and i >= at.from and i <= at.to
     if c.busy then on = i == c.busy end
-    frame:print(2, y, on and mark("━") or dim("─"))
-    for _, l in ipairs(items[i]) do
-      if y > HEAD + room then break end
-      frame:print(4, y, i == c.pick and chosen(l) or on and accent(l) or l)
-      c.rows[y] = i
-      y = y + 1
+    for k = 0, #lines do      -- 末了多的一行是条间的空行，点它也算点这条
+      local y = c.spots[i] + k - top
+      if y >= 0 and y < room then
+        y = y + HEAD + 1
+        if k == 0 then frame:print(2, y, on and mark("━") or dim("─")) end
+        local l = lines[k + 1]
+        if l then frame:print(4, y, i == c.pick and chosen(l) or on and accent(l) or l) end
+        c.rows[y] = i
+      end
     end
-    if gap > 0 then c.rows[y], y = i, y + 1 end
   end
-  if c.note then frame:print(2, h, warn(fold(c.note, w - 2, 1, text.width)[1])) end
+  if most > 0 then
+    local thumb = math.max(2, math.floor(room * room / c.total + 0.5))
+    local from = math.floor(top / most * (room - thumb) + 0.5)
+    for y = from, from + thumb - 1 do frame:print(w, HEAD + 1 + y, dim("▐")) end
+    c.bar = { x = w, thumb = thumb, room = room }
+  end
+  if c.note then frame:print(2, h, warn(fold.fold(c.note, w - 2, 1, text.width)[1])) end
 end
