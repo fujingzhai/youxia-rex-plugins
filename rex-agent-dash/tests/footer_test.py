@@ -4,6 +4,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -122,8 +123,9 @@ class Numbers(unittest.TestCase):
 
 class Home(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.home = self.dir.name
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)      # 先登记的后做，那时进程都停了
+        self.home = home.name
         self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "REX_BLOCK")}
         self.env["HOME"] = self.home
         head = subprocess.run([LUA, os.path.join(ROOT, "tests", "items.lua")], input=lua({"settings": {}}) + "\n", capture_output=True, text=True, check=True).stdout
@@ -131,8 +133,18 @@ class Home(unittest.TestCase):
         self.write(".local/state/rex-agent-dash/settings.json", head)
         self.write(".local/state/rex-agent-dash/tone", "dark")
 
-    def tearDown(self):
-        self.dir.cleanup()
+    def spawn(self, *args, **more):
+        """连同它起的子进程一起停掉。"""
+        p = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "footer.py"), *args], stdout=subprocess.PIPE, text=True, start_new_session=True, **more)
+
+        def stop():
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            for f in (p.stdin, p.stdout):
+                if f:
+                    f.close()
+        self.addCleanup(stop)
+        return p
 
     def write(self, relative, content):
         path = os.path.join(self.home, relative)
@@ -156,9 +168,7 @@ class Home(unittest.TestCase):
 
 class Watch(Home):
     def start(self, block="b"):
-        p = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "footer.py"), "watch", "claude", SID], env=dict(self.env, REX_BLOCK=block), stdout=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: (p.kill(), p.stdout.close(), p.wait()))
-        return p
+        return self.spawn("watch", "claude", SID, env=dict(self.env, REX_BLOCK=block))
 
     @staticmethod
     def until(p, ok):
@@ -220,8 +230,7 @@ class Entries(Home):
 
     def test_codex(self):
         self.write(".codex/config.toml", 'model = "gpt-6.3-astra"\n')
-        p = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "footer.py"), "codex"], env=dict(self.env, REX_BLOCK="b"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: (p.kill(), p.stdin.close(), p.stdout.close(), p.wait()))
+        p = self.spawn("codex", env=dict(self.env, REX_BLOCK="b"), stdin=subprocess.PIPE)
 
         def ask(method, **params):
             p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n")
