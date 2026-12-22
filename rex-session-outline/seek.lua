@@ -24,6 +24,8 @@ local LONG = 24     -- 字节数；半句至少这么长才敢按开头比对
 -- 离开底部时界面会画出“回到底部”一类的提示；Pi 的来自扩展，未必有
 local AWAY = { "%(click%) ↓", "Jump to bottom", "↓ Back to bottom", "↓ Jump to latest", "↓ %d+ lines?" }
 local TELLS = { claude = true, codex = true, antigravity = true }
+-- 各家新对话开场画的标志；Pi 换对话时当即报告，用不着看画面
+local BANNER = { claude = "Claude Code v%d", codex = "OpenAI Codex %(v", antigravity = "Antigravity CLI %d" }
 local GONE = "读不到那个窗格的画面"
 local LOST = "界面上已经没有这一条了（多半是对话压缩过）"
 local STUCK = "那个窗格滚不动（可能开着对话框，或内容不足一屏）"
@@ -155,6 +157,16 @@ end
 local function away(lines)
   for i = math.max(1, #lines - 13), #lines do
     for _, p in ipairs(AWAY) do if lines[i]:find(p) then return true end end
+  end
+  return false
+end
+
+-- 像不像刚开的新对话：开场标志在屏上，原来的提问一条也不在，也不是往回翻到了开头
+function M.fresh(lines, keys, agent)
+  local banner = BANNER[agent]
+  if not banner or away(lines) then return false end
+  for row = 1, #lines - FOOT do
+    if lines[row]:find(banner) then return #M.visible(lines, keys, agent) == 0 end
   end
   return false
 end

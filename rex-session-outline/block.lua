@@ -11,6 +11,9 @@ local always = SET.always_open and require(NAME .. ".always") or nil
 local PYTHON = SET.python or "python3"
 local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
 local CHECK = 1.2        -- 多久查一次有没有换对话、有没有新提问
+local SOON = { 0, 0.1, 0.25, 0.5 }      -- agent 一有动静，隔这几个时刻各看一眼，不等上面两样
+local HOLD = 2           -- agent 忙完、窗格改大小后的几秒里画面会重排，不凭它断定换了对话
+local DOUBT = 5          -- 凭画面断定换了对话，过这么久还对不上，就当看错了
 local SHOW = 1           -- 停止滚动后，滚动条再显示几秒
 local AGAIN = 0.6        -- 这么短的时间里又点同一处，算同一次点击
 local LINGER = 3         -- 焦点落在窄栏上又没有下文时，过几秒还给对话
@@ -100,15 +103,23 @@ local function entitle(self)
   end
 end
 
+-- 换成另一场对话，提问待读；sid 为 nil 就是空白对话
+local function turn_to(self, who, sid)
+  local c = self.cache
+  c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
+  c.again, c.reading, c.top, c.free, c.open, c.anchor = 0, 0, nil, nil, nil, nil
+end
+
 -- 对话换了或记录变长了，就重读提问
 local function refresh(self)
   local c, now = self.cache, rex.time.monotonic()
   entitle(self)
   local who, sid = identify(self)
-  if sid ~= c.sid then
-    c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
-    c.again, c.reading, c.top, c.free, c.open, c.anchor = 0, 0, nil, nil, nil, nil
+  if c.left then
+    if sid == c.left.sid then return end      -- 画面已是新对话，报上来的还是旧的那场
+    c.left = nil
   end
+  if sid ~= c.sid then turn_to(self, who, sid) end
   if not sid then return end
   local size = size_of(c.path)
   if (c.path and size == c.size) or now < c.again or now < c.reading then return end
@@ -130,6 +141,20 @@ local function refresh(self)
   if c.pick then c.pick = n > 0 and math.min(c.pick, n) or nil end
 end
 
+-- 凭画面认出刚开了新对话。会话编号要晚一阵才报上来（Codex 最慢），不等它，先把大纲清空
+local function notice(self, lines)
+  local c, now = self.cache, rex.time.monotonic()
+  local old = c.left or c
+  local before = c.fresh
+  c.fresh = seek.fresh(lines, old.keys, old.who)
+  if c.left then
+    if #seek.visible(lines, old.keys, old.who) > 0 then c.left = nil end      -- 又看到原来的提问，看错了
+  elseif c.fresh and before == false and c.sid and #c.keys > 0 and c.state ~= "working" and now > (c.hold or 0) then
+    c.left = { sid = c.sid, who = c.who, keys = c.keys, at = now, path = c.path, size = size_of(c.path) }
+    turn_to(self, nil, nil)
+  end
+end
+
 -- 看对话滚到了哪里
 local function follow(self)
   local c = self.cache
@@ -141,10 +166,14 @@ local function follow(self)
     return
   end
   c.gone = 0
-  if raw == c.seen then return end
-  c.seen = raw
-  local was = c.at
-  c.at = seek.reading(lines, c.keys or {}, c.who, was)
+  if raw ~= c.seen then
+    c.seen = raw
+    notice(self, lines)
+    c.at = seek.reading(lines, c.keys or {}, c.who, c.at)
+  end
+  -- 迟迟没报新编号，画面又不像新对话了，或原来那场还在往下写（如撤回到开头重说），就是没换
+  local l = c.left
+  if l and rex.time.monotonic() - l.at > DOUBT and (not c.fresh or size_of(l.path) ~= l.size) then c.left = nil end
 end
 
 -- 自己在标签里的处境：对话还在不在旁边、平铺着几个别的窗格、分界在哪
@@ -199,14 +228,55 @@ local function settle(self)
   end
 end
 
+local outlines = {}      -- 开着的大纲，按窗格编号
+
+-- 旁边的 agent 有了动静（换对话、开工、停工），马上看几眼：画面和标题会比消息晚一点到
+local function hurry(self)
+  local c = self.cache
+  c.hurry = (c.hurry or 0) + 1
+  local turn = c.hurry
+  for _, delay in ipairs(SOON) do
+    self:after(delay, function(me)
+      if me.cache.hurry ~= turn then return end
+      follow(me)
+      refresh(me)
+    end)
+  end
+end
+
+local function hear(name, act)
+  rex.on(name, function(ctx, e)
+    local id = e.block_id or ctx.block_id
+    for _, me in pairs(outlines) do
+      if me.options.from == id and act(me, e) ~= false then hurry(me) end
+    end
+  end)
+end
+
+rex.on("block_closed", function(ctx, e) outlines[e.block_id or ctx.block_id] = nil end)
+hear("terminal.program_resume_changed", function() end)
+-- 本来就空闲时换对话，状态不会再报一次，标题却会变；干活时的标题常带动画，不理
+hear("terminal.title_changed", function(me) return me.cache.state ~= "working" end)
+hear("terminal.program_status_changed", function(me, e)
+  local c, state = me.cache, e.record and e.record.state
+  if (e.id or "") ~= "" or not state or state == c.state then return false end      -- 只看 agent 自己的，不看它手下的任务
+  if c.state == "working" then c.hold = rex.time.monotonic() + HOLD end
+  c.state = state
+end)
+
 function List:create()
   self.cache.prompts, self.cache.keys = {}, {}
+  outlines[self.id] = self
   if always and self.options.side then always.opened(self.id, self.options.from) end
   if self.options.title then self:set_title(self.options.title) end
   self:after(1.5, function(me) me.state.settled, me.cache.sized = true, true end)
   self:after(0.01, function(me)
     refresh(me)
     follow(me)
+    local got = agent(me, "program_status")
+    for _, r in ipairs(got and got.records or {}) do
+      if (r.id or "") == "" then me.cache.state = me.cache.state or r.state end
+    end
     me:every(LOOK, follow)
     me:every(CHECK, refresh)
   end)
@@ -318,7 +388,9 @@ function List:key(ev)
   elseif k == "esc" then back(self); self:close() end
 end
 
-List.on.resize = function(self) self.cache.sized = true end
+List.on.resize = function(self)
+  self.cache.sized, self.cache.hold = true, rex.time.monotonic() + HOLD
+end
 List.on.session_view_changed = settle
 List.on.block_closed = function(self, e)
   if e.block_id == self.options.from then leave(self) end

@@ -154,5 +154,25 @@ local a, b = {}, {}
 for i = 1, 40 do a[i] = "这一行的编号是 " .. i; b[i] = "这一行的编号是 " .. i - 9 end
 check("算位移", seek.shift(a, b) == 9, seek.shift(a, b))
 
+-- 新对话的开场画面
+do
+  local keys = { seek.canon("看看这个网站"), seek.canon("继续") }
+  local function page(rows, foot)
+    local out = {}
+    for i = 1, HEIGHT do out[i] = rows[i] or "" end
+    out[HEIGHT - 7] = foot or ""
+    return out
+  end
+  local banners = { claude = "▝▜██████▀  Claude Code v2.1.355", codex = "  >_ OpenAI Codex (v0.179.0)", antigravity = "  ▄▀▀▄   Antigravity CLI 1.6.2" }
+  local marks = { claude = "❯ ", codex = "› ", antigravity = "> " }
+  for who, banner in pairs(banners) do
+    check("认出新对话 " .. who, seek.fresh(page{ "", banner, "  ~/AI-Space" }, keys, who))
+    check("提问还在不算 " .. who, not seek.fresh(page{ "", banner, "", marks[who] .. "继续" }, keys, who))
+    check("没有开场标志不算 " .. who, not seek.fresh(page{ "", "  正在回答" }, keys, who))
+    check("往回翻到开头不算 " .. who, not seek.fresh(page({ "", banner, "  ~/AI-Space" }, "Jump to bottom (click) ↓"), keys, who))
+  end
+  check("Pi 不看画面", not seek.fresh(page{ "", banners.claude }, keys, "pi"))
+end
+
 print(("%d 项，失败 %d"):format(count, fails))
 os.exit(fails == 0)

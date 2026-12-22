@@ -61,7 +61,7 @@ function M.setup(options)
     name = "session-outline",
     module = NAME .. ".block",
     settings = {
-      module = NAME, python = options.python or "python3", width = options.width, always_open = options.always_open == true,
+      module = NAME, python = options.python or "python3", width = options.width, always_open = options.always_open ~= false,
       single_click = options.single_click ~= false, time = options.time ~= false,
     },
   }

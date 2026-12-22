@@ -33,7 +33,7 @@ local WORDS = { "继续", "很好，双击终于实现了！再稍微优化一�
 local function world(seed)
   math.randomseed(seed)
   local R = math.random
-  local W = { now = 0, tasks = {}, closed = false, W = R(10, 60), H = R(3, 50), sid = 1, size = 1, off = 0, queued = 0 }
+  local W = { now = 0, tasks = {}, closed = false, W = R(10, 60), H = R(3, 50), sid = 1, size = 1, off = 0, queued = 0, state = "idle", on = {} }
   local function prompts(n)
     local out = {}
     for i = 1, n do out[i] = WORDS[R(#WORDS)] .. (R(3) == 1 and "" or " " .. i) end
@@ -41,8 +41,8 @@ local function world(seed)
   end
   W.prompts = prompts(R(0, 25))
   local function doc()      -- 对话全文，每条提问后面跟几行回答
-    local d = {}
-    for i, p in ipairs(W.prompts) do
+    local d = { "▝▜██████▀  Claude Code v2.1.355", "  ~/AI-Space", "" }
+    for i, p in ipairs(W.shown or W.prompts) do      -- shown：界面上还剩哪些提问
       d[#d + 1] = "❯ " .. p:match("[^\n]*")
       for k = 1, 5 + i % 9 do d[#d + 1] = ("  回答 %d 的第 %d 行"):format(i, k) end
     end
@@ -73,6 +73,7 @@ local function world(seed)
     json = { decode = function(x) return x end },
     block_type = function() types = { methods = {}, on = {} }; return types end,
     layout = {}, client = {},
+    on = function(name, f) W.on[name] = W.on[name] or {}; table.insert(W.on[name], f) end,
     exec = function(argv)
       if argv[1] == "/usr/bin/defaults" then nap(0.01); return { ok = true, stdout = W.hover and "1\n" or "0\n" } end
       if argv[1] == "/bin/mkdir" then return { ok = true } end
@@ -87,7 +88,8 @@ local function world(seed)
     block = { call = function(_, name, args)
       if W.gone then return nil, "没了" end
       if name == "program_resume_records" then
-        return { records = { { chosen = true, command = { "claude", "--resume", ("%08x-0000-0000-0000-000000000000"):format(W.sid) } } } }
+        return { records = { { chosen = true, command = { "claude", "--resume", ("%08x-0000-0000-0000-000000000000"):format(W.told or W.sid) } } } }
+      elseif name == "program_status" then return { records = { { app = "claude-code", state = W.state } } }
       elseif name == "title" then return { title = "标题" }
       elseif name == "size" then return { columns = 100, rows = 40, cell_width_px = 16, cell_height_px = 34 }
       elseif name == "format" then return { content = screen() }
@@ -145,6 +147,14 @@ local function world(seed)
     end
     W.now = math.max(W.now, limit)
   end
+  function W.fire(name, e)      -- Rex 发来的事件
+    e.block_id = e.block_id or "agent"
+    for _, f in ipairs(W.on[name] or {}) do run(name, function() f({ block_id = e.block_id }, e) end) end
+  end
+  function W.status(state)
+    W.state = state
+    W.fire("terminal.program_status_changed", { record = { state = state } })
+  end
   return W, self, types, run, pass, prompts, R
 end
 
@@ -155,7 +165,7 @@ for seed = first, first + runs - 1 do
   pass(3)
   for _ = 1, 40 do
     if W.closed then break end
-    local act, x, y = R(12), R(W.W), R(W.H)
+    local act, x, y = R(13), R(W.W), R(W.H)
     if act <= 3 then
       local button = act == 3 and "right" or "left"
       if R(3) > 1 then run("按下", function() List.on.mouse(self, { kind = "press", button = button, x = x, y = y }) end) end
@@ -168,7 +178,9 @@ for seed = first, first + runs - 1 do
     elseif act == 8 then for _ = 1, R(1, 6) do W.prompts[#W.prompts] = nil end; W.size = W.size + 1      -- 撤回
     elseif act == 9 then W.prompts[#W.prompts + 1] = WORDS[R(#WORDS)] .. " 新" .. R(99); W.size = W.size + 1; W.off = 0
     elseif act == 10 then W.sid = W.sid + 1; W.size = 1; W.prompts = prompts(R(0, 25)); W.off = 0      -- 换对话
+      if R(2) == 1 then W.fire("terminal.program_resume_changed", {}) end
     elseif act == 11 then run("焦点", function() List.on.focus(self, { focused = R(2) == 1 }) end)
+    elseif act == 13 then W.status(({ "idle", "working", "done" })[R(3)])
     else run("按键", function() self:key({ key = KEYS[R(#KEYS)] }) end) end
     pass(R() * R(0, 6))
   end
@@ -180,4 +192,51 @@ for seed = first, first + runs - 1 do
     check("报错提示没有消掉 " .. seed, not c.note, c.note)
   end
 end
+-- 换对话时大纲要多快清空：会话编号迟迟不报，也不等它
+local function talk(seed)      -- 开着大纲、列出了提问的一场对话
+  local W, self, _, run, pass = world(seed * 3 + 1)      -- 取侧栏
+  W.W, W.H, W.prompts, W.size = 30, 40, { "先看第一件事", "再看第二件事" }, 2
+  run("create", function() self:create() end)
+  pass(150)      -- 假的读取偶尔失败，多等一会
+  check("列出提问 " .. seed, #self.cache.prompts == 2, #self.cache.prompts)
+  return W, self, pass
+end
+for seed = 1, 30 do
+  local W, self, pass = talk(seed)
+  local function listed(n) return #self.cache.prompts == n end
+  local silent = seed % 2 == 0      -- 状态没有再报
+  W.told, W.sid, W.prompts, W.size = W.sid, W.sid + 1, {}, 1
+  if not silent then W.status("done") end
+  pass(silent and 0.45 or 0.05)
+  check("画面一清大纲就清 " .. seed, listed(0), #self.cache.prompts)
+  pass(0.5 + seed % 5)
+  check("编号没到之前不冒出旧的 " .. seed, listed(0), #self.cache.prompts)
+  W.prompts, W.size, W.told = { "新对话的第一句" }, 2, nil
+  W.fire("terminal.program_resume_changed", {})
+  pass(150)
+  check("列出新对话的提问 " .. seed, listed(1) and self.cache.prompts[1].text == "新对话的第一句", #self.cache.prompts)
+
+  W, self, pass = talk(seed)      -- 压缩：提问从界面上没了，对话还是那场
+  W.status("working")
+  pass(2)
+  W.shown = {}
+  if seed % 2 == 0 then pass(1) end
+  W.status("done")
+  for _ = 1, 40 do pass(0.25); check("压缩后提问仍在 " .. seed, listed(2), #self.cache.prompts) end
+
+  W, self, pass = talk(seed)      -- 看错了：编号没变，提问又回到画面上
+  W.shown = {}
+  pass(1)
+  W.shown = nil
+  pass(150)
+  check("看错了会改回来 " .. seed, listed(2), #self.cache.prompts)
+
+  W, self, pass = talk(seed)      -- 撤回到开头重说：编号没变，记录接着写
+  W.prompts, W.size = {}, 3
+  pass(3)
+  W.prompts, W.size = { "换个说法" }, 4
+  pass(150)
+  check("撤回到开头重说 " .. seed, listed(1), #self.cache.prompts)
+end
+
 print(count .. " 项，失败 " .. fails)
