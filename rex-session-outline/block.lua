@@ -7,6 +7,7 @@ local names = require("rex-session-outline.names")
 local PYTHON = (rex.settings or {}).python or "python3"
 local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
 local CHECK = 1.2        -- 多久查一次有没有换对话、有没有新提问
+local LINGER = 3         -- 焦点落在窄栏上又没有下文时，过几秒还给对话
 local HEAD = 2           -- 顶上留给 ▲▼ 和计数的行数
 
 local style = rex.tui.style
@@ -287,9 +288,23 @@ List.on.block_closed = function(self, e)
   if e.block_id == self.options.from then self:close() end
 end
 
--- 窄栏不留焦点：点它、切到它，焦点都马上还给对话
+-- 窄栏用完就把焦点还给对话。App 会吞掉用来切换焦点的那一下点击，所以拿到焦点后要留几秒等第二下；
+-- 开着“焦点跟随鼠标”时，指针移过来就有焦点，移走自会离开，不替它还
+local function follows_mouse()
+  local got = rex.exec({ "/usr/bin/defaults", "read", "com.superlogical.rex", "Workspace.focusFollowsMouse" }, { timeout = 2 })
+  return got ~= nil and (got.stdout or ""):find("^1") ~= nil
+end
+
 List.on.focus = function(self, e)
-  if e.focused and self.options.side then back(self) end
+  local c = self.cache
+  c.turn = (c.turn or 0) + 1
+  if not (e.focused and self.options.side) then return end
+  local turn = c.turn
+  c.hover = follows_mouse()
+  if c.hover then return end
+  self:after(LINGER, function(me)
+    if me.cache.turn == turn then back(me) end
+  end)
 end
 
 List.on.paste = function(self, e) forward(self, { paste = e.text }) end
@@ -298,12 +313,15 @@ List.on.mouse = function(self, e)
   local c = self.cache
   if e.kind == "wheel" then
     if c.most and c.most > 1 then c.top = math.max(1, math.min(c.most, (c.top or c.first or 1) + (e.dy > 0 and 2 or -2))) end
-  elseif e.kind == "release" and c.pressed then c.pressed = nil
   elseif (e.kind == "press" or e.kind == "release") and e.button == "left" then
-    c.pressed = e.kind == "press"      -- 只等到松开的（按下那一下被拿去切换焦点了）也算点击
-    if e.y == 1 and e.x <= 3 then step(self, -1)
+    local click = e.kind == "press" or not c.pressed      -- 只等到松开的（按下那一下被 App 拿去切换焦点了）也算点击
+    c.pressed = e.kind == "press"
+    if not click then
+    elseif e.y == 1 and e.x <= 3 then step(self, -1)
     elseif e.y == 1 and e.x <= 6 then step(self, 1)
     else jump(self, c.rows and c.rows[e.y]) end
+    -- 松开了再还焦点：按着时还，App 会在松开时又切回来
+    if e.kind == "release" and self.options.side and not c.hover then back(self) end
   end
 end
 
