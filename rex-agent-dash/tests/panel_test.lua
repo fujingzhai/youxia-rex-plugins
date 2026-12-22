@@ -71,6 +71,18 @@ has("只要重读次数", usage{ misses = 2 }, "✗2", { show = { "cache_miss" }
 has("压缩过几次", usage{ folded = 3 }, "400k⊟3")
 has("不要压缩次数", usage{ folded = 3 }, "400k 2h·42m", { show = { compact = false } })
 has("上下文写成一行也有", usage{ folded = 3 }, "85 400k ⊟3", { gauge = "text" })
+do      -- 圆环下面的字：两位数下面要双数格，一位数和 100 下面要单数格
+  local function under(value, left, size)
+    local rows = text(lay(usage{ size = size or 400000, used = 0, quotas = { { left = value, resets_at = NOW + left, minutes = 300 } } }, set(), 29, 20))
+    for i, r in ipairs(rows) do if r:find("⠙⢷", 1, true) or r:find("⠈⠻", 1, true) then return rows[i + 1] end end
+  end
+  for _, c in ipairs{ { 43, 42 * 60, "0h·42m" }, { 9, 42 * 60, "42m" }, { 100, 9 * 60, "0h·9m" }, { 43, 9 * 60, "9m" }, { 43, 23 * 3600 + 41 * 60, "23h41m" }, { 43, 23 * 3600 + 4 * 60, "23h·4m" },
+    { 9, 23 * 3600, "23h" }, { 43, 3 * 86400 + 17 * 3600, "3d·17h" }, { 100, 3 * 86400 + 17 * 3600, "3d17h" }, { 43, 4 * 86400 + 7 * 3600, "4d7h" }, { 43, 12 * 86400 + 7 * 3600, "12d·7h" } } do
+    local t = under(c[1], c[2] + 5)
+    check("时间凑单双 " .. c[3], t and t:match("400k%s+(%S+)$") == c[3], t)
+  end
+  check("总量不带小数和空格", under(43, 3600, 1048576):match("^%s*(%S+)") == "1M" and under(43, 3600, 1500000):match("^%s*(%S+)") == "1.5M")
+end
 has("进位", usage{ input = 999600 }, "↑1.0M")
 has("上下文写剩余和上限", usage(), "85 400k", { gauge = "text" })
 has("上下文写已用", usage(), "15 400k", { gauge = "text", context = "used" })
@@ -99,7 +111,7 @@ has("过了重置时刻，剩余数量作废", pool{ resets_at = NOW - 5 }, "■
 has("不要余额，额度里的也不写", pool(), "8d·22h\n", { show = { balance = false } })
 has("少于一天只写小时", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 10080 } } }, "W 23h", { labels = WORDS })
 has("别的周期照实写", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200 } } }, "30d 23h", { labels = WORDS })
-has("命令给的标签", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200, label = "Plus" } } }, "Plus 23 h")
+has("命令给的标签", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200, label = "Plus" } } }, "Plus 23h53m")
 has("自己起的标签", usage(), "ctx 400k", { labels = { context = "ctx" } })
 do
   local t = page(usage{ quotas = { { left = 3, resets_at = NOW - 5, minutes = 300 } } }, { show = { "five_hour" }, labels = WORDS }, 27, 9)
@@ -183,11 +195,11 @@ do
           check(name .. "时间隔均匀 " .. W, high - low <= 1, low .. " " .. high)
         end
       end
-      -- 圆环等距（数字是一位或三位的偏一个点），下面的字对着各自的圆心
+      -- 圆环等距（数字是一位或三位的偏一个点），下面的字对着各自的圆心；圆心是单数格时，总量差半格
       local spots, notes = hearts(rows, #rows - 4), {}
       for _, s in ipairs(rows[#rows - 1]) do notes[#notes + 1] = s[1] + wide(s[2]) / 2 end
       check(name .. "时圆环等距 " .. W, #spots == 3 and math.abs(spots[2] - spots[1] - spots[3] + spots[2]) <= 1, table.concat(spots, " "))
-      for k, x in ipairs(notes) do check(name .. "时字在圆环正下方 " .. W, #notes < 3 or math.abs(x - spots[k]) <= (W < 24 and 0.5 or 0), k .. " " .. x) end
+      for k, x in ipairs(notes) do check(name .. "时字在圆环正下方 " .. W, #notes < 3 or math.abs(x - spots[k]) <= ((W < 24 or k == 1 and spots[1] % 1 ~= 0) and 0.5 or 0), k .. " " .. x) end
     end
   end
   for left = 0, 100 do

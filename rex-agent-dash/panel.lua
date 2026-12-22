@@ -3,7 +3,7 @@
 --       cost = {一种货币一段…}, cost_label, cost_more = 金额后面的记号,
 --       spend = 每条提问花了多少，各分成几段, tint = 柱子用的渐变色名, balance = {label, value}, gauges = {余量…} }
 --   数据 = { label, value = {文字, 颜色名}, more = 紧跟在后面的几段文字, room = 它们至少按几列算, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
---   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列, more = 小字后面的括注或次数 }
+--   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, long = 小字的完整写法, room = 小字最多几列, more = 小字后面的括注或次数 }
 -- 从上到下：分隔线，模型与档位，一行数据，几个圆环，余额，金额与每条提问的花费
 local M = {}
 
@@ -263,12 +263,13 @@ local function small(g) return (g.note or "") .. (g.more or "") end
 local function room(g) return g.room + width(g.more or "") end      -- 小字按最长时算
 
 local function tight(g) return g and g.name .. (g.name ~= "" and small(g) ~= "" and " " or "") .. small(g) or "" end
--- 写在圆环下面的字。字数的单双要和圆心里的数字一样才对得准，差一格就收掉一个空格，或者添一个点、一个空格：400k⊟8、3d·17h、400 k。最多写 most 列
+-- 写在圆环下面的字。字数的单双要和圆心里的数字一样才对得准，差一格就收掉空格或添个点：400k⊟8、3d·17h、23h41m；
+-- 400k、1M 这样没处可添的照写，差半格。最多写 most 列
 local function under(g, most)
   local more, digits = g.more or "", width(number(g))
-  local loose = (g.note or ""):gsub("^(%d+%a)(%d+%a)$", "%1·%2"):gsub("^([%d.]+)(%a)$", "%1 %2")
+  local long = g.note and g.long or g.note or ""
   local first
-  for _, note in ipairs{ small(g), (g.note or "") .. more:gsub("^ ", ""), loose .. more } do
+  for _, note in ipairs{ small(g), (g.note or "") .. more:gsub("^ ", ""), long .. more, long:gsub("^(%d+%a)(%d)", "%1·%2") .. more } do
     local s = g.name .. (g.name ~= "" and note ~= "" and " " or "") .. note
     if (width(s) - digits) % 2 == 0 and (width(s) <= most or not first) then return s end
     first = first or s

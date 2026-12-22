@@ -136,7 +136,7 @@ def groups(u, own, rules, dark, now):
             used = max(0, min(100, math.floor(100 * u["used"] / size + 0.5)))
             value, color = used if own["context"] == "used" else 100 - used, tier("context", 100 - used)
         folded = labels["compact"] + str(u["folded"]) if show["compact"] and u.get("folded") else ""
-        gauges.append((labels["context"], value, color, " ".join(filter(None, (count(size) if size else "", folded)))))
+        gauges.append((labels["context"], value, color, " ".join(filter(None, (re.sub(r"\.0(?=\w$)", "", count(size)) if size else "", folded)))))
     for q in u.get("quotas") or []:
         name = "five_hour" if q["minutes"] <= 1440 else "week"
         if not show[name]:
