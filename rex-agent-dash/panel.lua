@@ -3,7 +3,7 @@
 --       cost = {一种货币一段…}, cost_label, cost_more = 金额后面的记号,
 --       spend = 每条提问花了多少，各分成几段, tint = 柱子用的渐变色名, balance = {label, value}, gauges = {余量…} }
 --   数据 = { label, value = {文字, 颜色名}, more = 紧跟在后面的几段文字, room = 它们至少按几列算, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
---   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, long = 小字的完整写法, room = 小字最多几列, more = 小字后面的括注或次数 }
+--   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列, more = 小字后面的括注或次数 }
 -- 从上到下：分隔线，模型与档位，一行数据，几个圆环，余额，金额与每条提问的花费
 local M = {}
 
@@ -262,19 +262,10 @@ local function number(g) return g.value and tostring(g.value) or "--", g.value a
 local function small(g) return (g.note or "") .. (g.more or "") end
 local function room(g) return g.room + width(g.more or "") end      -- 小字按最长时算
 
-local function tight(g) return g and g.name .. (g.name ~= "" and small(g) ~= "" and " " or "") .. small(g) or "" end
--- 写在圆环下面的字。字数的单双要和圆心里的数字一样才对得准，差一格就收掉空格或添个点：400k⊟8、3d·17h、23h41m；
--- 400k、1M 这样没处可添的照写，差半格。最多写 most 列
-local function under(g, most)
-  local more, digits = g.more or "", width(number(g))
-  local long = g.note and g.long or g.note or ""
-  local first
-  for _, note in ipairs{ small(g), (g.note or "") .. more:gsub("^ ", ""), long .. more, long:gsub("^(%d+%a)(%d)", "%1·%2") .. more } do
-    local s = g.name .. (g.name ~= "" and note ~= "" and " " or "") .. note
-    if (width(s) - digits) % 2 == 0 and (width(s) <= most or not first) then return s end
-    first = first or s
-  end
-  return first
+-- 写在圆环下面的字，次数紧跟着总量：400k⊟8
+local function under(g)
+  local note = (g.note or "") .. (g.more or ""):gsub("^ ", "")
+  return g.name .. (g.name ~= "" and note ~= "" and " " or "") .. note
 end
 
 -- 圆环：盲文点拼成，6 列 3 行即 12×12 点。只用下面 11 排，点距竖着略大，这样才圆，也和上一行的字隔开一点。
@@ -321,9 +312,7 @@ local function rings(d, W)
   if free - 1 > W then return nil end
   for i, g in ipairs(d.gauges) do
     for k, row in ipairs(ring(g)) do for _, s in ipairs(row) do table.insert(rows[k], { left + pitch * (i - 1) + s[1], s[2], s[3] }) end end
-    -- 添一格也要和旁边的字至少隔两列，才看得出哪个空格是分界
-    local heart, beside = left + pitch * (i - 1) + RING / 2, max(width(tight(d.gauges[i - 1])), width(tight(d.gauges[i + 1])))
-    local text = under(g, min(2 * (pitch - 2) - beside, 2 * min(heart, W - heart) - 1))
+    local heart, text = left + pitch * (i - 1) + RING / 2, under(g)
     put(rows[4], heart - floor(width(text) / 2), { { text, "dim" } })
   end
   return rows

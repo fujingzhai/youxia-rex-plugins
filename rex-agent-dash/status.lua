@@ -129,12 +129,6 @@ local function remain(s)
   return m .. "m"
 end
 
--- 同上，两级单位写全，圆环下面对不准时用
-local function exact(s)
-  local d, h, m = math.floor(s / 86400), math.floor(s % 86400 / 3600), math.floor(s % 3600 / 60)
-  return d > 0 and ("%dd%dh"):format(d, h) or ("%dh%dm"):format(h, m)
-end
-
 -- 缓存还能留多久：{ 文字, 颜色 }。时长只是保底的，到点了也可能还在，就不写
 function M.cache(u, now)
   if not u.cache_until then return nil end
@@ -243,7 +237,6 @@ function M.items(u, set, now)
       end
       d.gauges[#d.gauges + 1] = { name = label, value = set.quota == "used" and 100 - left or left, color = tier("quota", left),
         note = live and q.resets_at and remain(q.resets_at - now) or nil, room = 5,
-        long = live and q.resets_at and exact(q.resets_at - now) or nil,
         more = live and show.balance and q.balance and "(" .. balance(q.balance) .. ")" or nil }
     end
   end
