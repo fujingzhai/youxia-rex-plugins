@@ -6,6 +6,7 @@ local fold = require(NAME .. ".fold")
 local seek = require(NAME .. ".seek")
 local names = require(NAME .. ".names")
 local width = require(NAME .. ".width")
+local always = SET.always_open and require(NAME .. ".always") or nil
 
 local PYTHON = SET.python or "python3"
 local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
@@ -47,6 +48,12 @@ local List = rex.block_type({
   title = "对话大纲",
   description = "当前这场对话的提问，点一条就滚到原处。",
 })
+
+-- 自己收起；用户关的不走这里
+local function leave(self)
+  if always and self.options.side then always.leaving(self.id) end
+  self:close()
+end
 
 -- 对着的那个 agent 窗格
 local function agent(self, name, args)
@@ -130,7 +137,7 @@ local function follow(self)
   local lines, raw = screen(self)
   if not lines then      -- 对着的窗格没了，自己也收起
     c.gone = (c.gone or 0) + 1
-    if c.gone >= 3 then self:close() end
+    if c.gone >= 3 then leave(self) end
     return
   end
   c.gone = 0
@@ -181,7 +188,7 @@ end
 local function settle(self)
   local at, share = around(self), self.options.share
   if not at then return end
-  if not at.from or self.options.side and at.panes > 1 then return self:close() end
+  if not at.from or self.options.side and at.panes > 1 then return leave(self) end
   if not share or not at.ratio then return end
   if self.state.settled then return remember(self, 1 - at.ratio) end
   -- 刚打开时比例若被 Rex 的“自动均分窗格”改掉，就调回来；之后听凭用户自己拖
@@ -194,6 +201,7 @@ end
 
 function List:create()
   self.cache.prompts, self.cache.keys = {}, {}
+  if always and self.options.side then always.opened(self.id, self.options.from) end
   if self.options.title then self:set_title(self.options.title) end
   self:after(1.5, function(me) me.state.settled, me.cache.sized = true, true end)
   self:after(0.01, function(me)
@@ -313,7 +321,7 @@ end
 List.on.resize = function(self) self.cache.sized = true end
 List.on.session_view_changed = settle
 List.on.block_closed = function(self, e)
-  if e.block_id == self.options.from then self:close() end
+  if e.block_id == self.options.from then leave(self) end
 end
 
 -- App 会吞掉用来切换焦点的那一下点击，也不说点在哪里。所以一拿到焦点就在指针原地补一下，单击便能跳转
@@ -491,3 +499,5 @@ function List:draw(frame)
   end
   if note then frame:print(2, h, warn(fold.fold(note, w - 2, 1, text.width)[1])) end
 end
+
+if always then always.start() end

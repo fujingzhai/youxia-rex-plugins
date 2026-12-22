@@ -50,6 +50,18 @@ rex config check && rex config reload
 
 标签里已经分了栏，或窗口太窄、放下大纲后对话不足 80 列时，大纲改为浮在 agent 窗格正中，跳转后自动收起。这时也可以用键盘：↑ ↓、Home、End 选择，↵ 跳转，Esc 关闭。
 
+### 常驻显示
+
+默认按 ⌥⌘O 才打开。把 `always_open` 设为 `true`，启动 agent 时大纲就自动出现，退出 agent 时自动收起：
+
+```lua
+require("youxia-rex-plugins.rex-session-outline").setup{ always_open = true }
+```
+
+- 只在标签里没有分栏、窗口也够宽时常驻。分栏后大纲收起，分栏关掉后自动回来；分栏期间按 ⌥⌘O 仍可浮出。
+- 自动打开时，键盘焦点和当前标签都不变。
+- 按 ⌥⌘O 或直接关掉大纲后，这个窗格不再自动打开，直到你再按 ⌥⌘O。重新载入 Rex 配置后恢复自动。
+
 ## 单击跳转与辅助功能权限
 
 Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两下才能跳转。插件的办法是：大纲得到焦点后，在指针原地补一次左键点击。只有刚刚点在大纲文字区里时才补，拖动时不补。
@@ -68,6 +80,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{ key = "alt+cmd+o", widt
 |---|---|---|
 | `key` | `"alt+cmd+o"` | 打开与收起。设为 `false` 则不绑定，可自行绑定动作 `session_outline` |
 | `prev`、`next` | `"alt+up"`、`"alt+down"` | 上一条、下一条，设为 `false` 则不绑定。大纲没开时，按键照常交给窗格里的程序；Codex 和 Pi 有排队的消息时，⌥↑ 也留给它们 |
+| `always_open` | `false` | 常驻显示，见[上文](#常驻显示) |
 | `width` | `0.2` | 大纲占标签宽度的比例。拖动过分界后以拖动的为准，删除 `~/.local/state/rex-session-outline/width` 可恢复 |
 | `time` | `true` | 显示每条提问的发送时间 |
 | `single_click` | `true` | 单击跳转，见上一节 |
@@ -77,7 +90,8 @@ require("youxia-rex-plugins.rex-session-outline").setup{ key = "alt+cmd+o", widt
 
 - **会话记录**：提问和发送时间取自各家 agent 存在本机的会话文件，只读不写。
 - **agent 窗格**：读取屏幕文字和窗格标题，查询 Rex 保存的续接命令以确定是哪场对话；跳转时发送滚轮事件，边滚边读屏幕，直到看见那条提问。焦点在大纲上时，你输入的文字和按键会转给对话。
-- **Rex 设置**：Rex 的 Autobalance Splits 会把新分栏改成对半。用快捷键打开大纲时先停用它，约 0.2 秒后恢复；原本关着就不动。
+- **窗格布局**：Rex 的 Autobalance Splits 会把新分栏改成对半，但不动正在放大的标签。所以打开大纲时先把标签放大，约 0.2 秒后还原，Rex 的设置不受影响。
+- **Rex 事件**：开启常驻后，监听窗格的开关、大小变化和 agent 状态，用来判断何时打开和收起。
 - **磁盘**：只写一个记录宽度的文件。
 
 ## 限制
@@ -95,6 +109,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{ key = "alt+cmd+o", widt
 lua tests/seek_test.lua
 lua tests/fold_test.lua
 lua tests/block_test.lua
+lua tests/always_test.lua
 python3 tests/collect_test.py
 python3 tests/click_test.py
 ```
@@ -155,6 +170,18 @@ The outline follows the conversation:
 
 If the tab is already split, or the window is too narrow to leave the conversation 80 columns, the outline floats in the middle of the agent pane and closes after a jump. You can also use the keyboard there: ↑ ↓, Home and End to select, ↵ to jump, Esc to close.
 
+#### Always open
+
+By default the outline opens when you press ⌥⌘O. With `always_open` set to `true`, it appears when you start an agent and closes when the agent exits:
+
+```lua
+require("youxia-rex-plugins.rex-session-outline").setup{ always_open = true }
+```
+
+- It stays open only while the tab is not split and the window is wide enough. Splitting the tab closes it, and closing the split brings it back. You can still press ⌥⌘O in a split tab to float it.
+- Opening automatically never changes the keyboard focus or the current tab.
+- If you press ⌥⌘O or close the outline yourself, it no longer opens automatically in that pane until you press ⌥⌘O again. Reloading Rex's config also resets this.
+
 ### Single click and the Accessibility permission
 
 Rex swallows the click that moves focus to another pane, so jumping would normally take two clicks. To make one enough, the plugin repeats the left click at the pointer once the outline has focus. It does so only right after a click inside the outline's text area, and never during a drag.
@@ -173,6 +200,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{ key = "alt+cmd+o", widt
 |---|---|---|
 | `key` | `"alt+cmd+o"` | Opens and closes the outline. `false` binds nothing; bind the action `session_outline` yourself |
 | `prev`, `next` | `"alt+up"`, `"alt+down"` | Previous and next prompt; `false` binds nothing. While no outline is open, the keys go to the program in the pane as usual; ⌥↑ is also left to Codex and Pi when they have queued messages |
+| `always_open` | `false` | Keep the outline open, see [above](#always-open) |
 | `width` | `0.2` | Share of the tab's width. Once you drag the divider, that width wins; delete `~/.local/state/rex-session-outline/width` to reset it |
 | `time` | `true` | Show when each prompt was sent |
 | `single_click` | `true` | One click to jump, see above |
@@ -182,7 +210,8 @@ require("youxia-rex-plugins.rex-session-outline").setup{ key = "alt+cmd+o", widt
 
 - **Conversation files**: prompts and their times come from the files each agent keeps on your machine. They are only read.
 - **The agent pane**: it reads the screen text and the pane title, and looks up the resume command Rex has stored to tell which conversation it is. To jump, it sends scroll wheel events and reads the screen until the prompt appears. Anything you type while the outline has focus is passed on to the conversation.
-- **Rex settings**: Rex's Autobalance Splits would resize the new split to half. When you open the outline with the shortcut, the setting is turned off and restored about 0.2 seconds later; if it was already off, it is left alone.
+- **Pane layout**: Rex's Autobalance Splits would resize the new split to half, but it leaves a zoomed tab alone. So the tab is zoomed while the outline opens and restored about 0.2 seconds later. Your Rex settings are not touched.
+- **Rex events**: with `always_open` on, it listens for panes opening, closing and resizing and for agent status, to decide when to open and close.
 - **Disk**: it writes a single file that stores the width.
 
 ### Limitations
@@ -200,6 +229,7 @@ The tests do not need Rex. Run in this directory:
 lua tests/seek_test.lua
 lua tests/fold_test.lua
 lua tests/block_test.lua
+lua tests/always_test.lua
 python3 tests/collect_test.py
 python3 tests/click_test.py
 ```

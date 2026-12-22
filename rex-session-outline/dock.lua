@@ -1,0 +1,41 @@
+-- 把大纲开成右侧窄栏。按快捷键打开和自动常驻都走这里
+local ROOT = (... or "rex-session-outline.dock"):match("^(.*)%.")
+local names = require(ROOT .. ".names")
+local width = require(ROOT .. ".width")
+
+local M = { FLAVOR = "com.youxia.outline.list" }
+local MAIN = 80            -- 分出窄栏后，对话至少要留这么多列
+local SHARE = 0.2          -- 窄栏默认占标签宽度的比例
+
+function M.layout(session_id, from, share)
+  local got = rex.block.call("com.superlogical.terminal", "title", { session_id = session_id, block_id = from })
+  local title = names.of(got and got.title)
+  return rex.layout.block{
+    flavor = M.FLAVOR, label = title,
+    options = { from = from, side = share ~= nil or nil, share = share, title = title },
+  }
+end
+
+-- 窄栏该占多少；放不下时返回 nil。记住的宽度在这个窗口里放不下就先收窄，最窄到默认宽度
+function M.share(cols, wish)
+  local share = width.load() or wish or SHARE
+  share = math.max(math.min(share, SHARE), math.min(share, 1 - MAIN / cols))
+  return cols * (1 - share) >= MAIN - 0.01 and share or nil
+end
+
+-- App 的“自动均分窗格”会把新分栏改成对半，还弹一条提示，但不动放大着的标签。
+-- 所以先放大对话，在它背后分栏，等 App 画完再还原。按标签放大，不会动焦点和当前标签
+function M.open(session_id, window_id, from, share, nap)
+  local function zoom(on) rex.session.zoom_block{ session_id = session_id, window_id = window_id, zoomed = on } end
+  local layout = M.layout(session_id, from, share)
+  zoom(true)
+  local got, err = rex.session.new_split{
+    session_id = session_id, anchor_id = from, layout = layout,
+    direction = "horizontal", side = "after", ratio = 1 - share, focus = false,
+  }
+  nap(0.15)
+  zoom(false)
+  return got, err
+end
+
+return M

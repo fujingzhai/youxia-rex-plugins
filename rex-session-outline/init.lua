@@ -2,13 +2,9 @@
 -- 用法（~/.config/rex/init.lua）：require("youxia-rex-plugins.rex-session-outline").setup()
 
 local NAME = ... or "rex-session-outline"      -- 自己的模块名，随安装位置而变
-local names = require(NAME .. ".names")
-local width = require(NAME .. ".width")
+local dock = require(NAME .. ".dock")
 
 local M = {}
-local FLAVOR = "com.youxia.outline.list"
-local MAIN = 80            -- 分出窄栏后，对话至少要留这么多列，不够就浮出
-local SHARE = 0.2          -- 窄栏默认占标签宽度的比例
 local FLOAT = 38           -- 浮出时的列数
 
 -- 某个窗格在标签里的位置 {x, y, w, h}，按标签大小的比例
@@ -27,7 +23,7 @@ local function look(session_id, block_id)
     for _, layer in ipairs(w.layers or {}) do
       for _, b in ipairs(layer.blocks or {}) do
         if b.block_id == block_id then found.here = true end
-        if b.flavor == FLAVOR then found.open = b.block_id
+        if b.flavor == dock.FLAVOR then found.open = b.block_id
         elseif layer.kind == "tiled" then found.panes = found.panes + 1 end
       end
       if layer.kind == "tiled" then found.rect = rect_of(layer.layout, block_id) end
@@ -57,29 +53,17 @@ local function step(ctx, name)
   return true
 end
 
--- App 的“自动均分窗格”会把新分栏改成对半，还弹一条提示。开窄栏的这一下先停掉它，开好马上恢复。
--- 只在按键或命令面板触发时这样做：命令行让 App 代为执行时，App 腾不出手改设置，会互相等到超时
-local BALANCE = "client.setting.interface.splits_focus.autobalance"
-local function balanced(ctx)
-  if not ctx.client_id or ctx.origin == "api" then return false end
-  local got = rex.exec({ "/usr/bin/defaults", "read", "com.superlogical.rex", "Workspace.balancesSplitsOnCreation" }, { timeout = 2 })
-  return got ~= nil and not (got.stdout or ""):find("^0")      -- 没写过这一项就是默认的开
-end
+local function nap(seconds) rex.exec({ "/bin/sleep", tostring(seconds) }, { timeout = 2 }) end
 
 function M.setup(options)
   options = options or {}
-  local function layout(from, share)
-    local got = rex.block.call("com.superlogical.terminal", "title", { block_id = from })
-    local title = names.of(got and got.title)
-    return rex.layout.block{
-      flavor = FLAVOR, label = title,
-      options = { from = from, side = share ~= nil or nil, share = share, title = title },
-    }
-  end
   rex.plugin{
     name = "session-outline",
     module = NAME .. ".block",
-    settings = { module = NAME, python = options.python or "python3", single_click = options.single_click ~= false, time = options.time ~= false },
+    settings = {
+      module = NAME, python = options.python or "python3", width = options.width, always_open = options.always_open == true,
+      single_click = options.single_click ~= false, time = options.time ~= false,
+    },
   }
   rex.action{
     name = "session_outline",
@@ -102,27 +86,16 @@ function M.setup(options)
 
       local size = rex.block.call("com.superlogical.terminal", "size", { block_id = ctx.block_id })
       local cols = size and size.columns or 80
-      local share = width.load() or options.width or SHARE
-      -- 记住的宽度在这个窗口里放不下时先收窄，窄到默认宽度还放不下才浮出
-      share = math.max(math.min(share, SHARE), math.min(share, 1 - MAIN / cols))
-      if at.panes == 1 and cols * (1 - share) >= MAIN - 0.01 then
-        local pause = balanced(ctx)
-        if pause then rex.client.perform{ action = BALANCE, args = { value = false } } end
-        local _, err = rex.session.new_split{
-          session_id = ctx.session_id, anchor_id = ctx.block_id, layout = layout(ctx.block_id, share),
-          direction = "horizontal", side = "after", ratio = 1 - share, focus = false,
-        }
-        if pause then
-          rex.exec({ "/bin/sleep", "0.15" }, { timeout = 2 })      -- 等 App 画完再恢复
-          rex.client.perform{ action = BALANCE, args = { value = true } }
-        end
+      local share = dock.share(cols, options.width)
+      if at.panes == 1 and at.rect and share then
+        local _, err = dock.open(ctx.session_id, at.window_id, ctx.block_id, share, nap)
         if err then error(err, 0) end
         return
       end
       local r = at.rect or { 0, 0, 1, 1 }
       local w, h = math.min(r[3] * 0.9, r[3] * FLOAT / cols), r[4] * 0.7
       local _, err = rex.session.new_layer{
-        session_id = ctx.session_id, window_id = at.window_id, focus = true, layout = layout(ctx.block_id),
+        session_id = ctx.session_id, window_id = at.window_id, focus = true, layout = dock.layout(ctx.session_id, ctx.block_id),
         bounds = { r[1] + (r[3] - w) / 2, r[2] + (r[4] - h) / 2, w, h },      -- agent 窗格的正中
       }
       if err then error(err, 0) end
