@@ -1,5 +1,5 @@
 -- 支持哪几家 agent，setup 里写的设置对每家各是什么样
-local ROOT = (... or "rex-session-outline.agents"):match("^(.*)%.")
+local ROOT = (... or "rex-agent-dash.agents"):match("^(.*)%.")
 local status = require(ROOT .. ".status")
 
 local M = {}
@@ -10,7 +10,7 @@ local APPS = { ["claude-code"] = "claude", codex = "codex", antigravity = "antig
 -- 只能整体设的几项
 local GLOBAL = { key = true, prev = true, next = true, float = true, single_click = true, prices = true, python = true, agents = true }
 
-local function fail(where, want) error("rex-session-outline：" .. where .. " " .. want, 0) end
+local function fail(where, want) error("rex-agent-dash：" .. where .. " " .. want, 0) end
 
 local function names(list)
   local out = {}
@@ -112,7 +112,7 @@ end
 
 -- 每一项：默认值、怎么读
 local OPTIONS = {
-  always_open = { true, flag },
+  always_open = { true, flag }, footer = { true, flag },
   width = { 0.2, function(v, _, where)
     if type(v) ~= "number" or v < 0.05 or v > 0.6 then fail(where, "要写占标签宽度的比例，0.05 到 0.6") end
     return v

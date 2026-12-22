@@ -2,7 +2,7 @@
 -- 由 init.lua 声明，Rex 在单独的进程里运行。
 
 local SET = rex.settings or {}
-local NAME = SET.module or "rex-session-outline"
+local NAME = SET.module or "rex-agent-dash"
 local fold = require(NAME .. ".fold")
 local seek = require(NAME .. ".seek")
 local names = require(NAME .. ".names")
@@ -10,6 +10,7 @@ local width = require(NAME .. ".width")
 local kinds = require(NAME .. ".agents")
 local status = require(NAME .. ".status")
 local panel = require(NAME .. ".panel")
+local store = require(NAME .. ".store")
 local always = SET.always_open and require(NAME .. ".always") or nil
 
 local PYTHON = SET.python or "python3"
@@ -26,6 +27,8 @@ local IDLE = 60          -- 记录没变时，隔这么久也重算一次用量�
 local TONE = 5           -- 多久看一次主题换没换深浅
 local SHARE = 0.45       -- 用量最多占窗格高度的比例
 local SPARE = 300        -- 不显示、只管跳转的那种，这么多秒没人按就关掉
+local ALIVE = 20         -- 每隔几秒告诉底栏一次大纲还开着
+local LOW = 12           -- 窗格矮于这么多行就不写用量
 
 local style = rex.tui.style
 local dim, warn = style{ dim = true }, style{ fg = "red" }
@@ -37,14 +40,6 @@ local PROGRAMS = {
   { "claude", "claude" }, { "codex", "codex" }, { "agent%-terminal", "codex" },
   { "agy", "antigravity" }, { "antigravity", "antigravity" }, { "pi", "pi" },
 }
-
-local function script(name)
-  for template in package.path:gmatch("[^;]+") do
-    local path = template:gsub("%?.*$", "") .. NAME:gsub("%.", "/") .. "/" .. name
-    local f = io.open(path)
-    if f then f:close(); return path end
-  end
-end
 
 local function size_of(path)
   local f = path and io.open(path, "rb")
@@ -64,6 +59,25 @@ local function trace(paths)
     if f then f:close() end
   end
   return table.concat(out, "\n")
+end
+
+-- 哪些对话旁边开着大纲。写给底栏看：开着时它就空出来
+local outlines = {}      -- 开着的大纲，按窗格编号
+local told
+local function tell(anyway)
+  local panes = {}
+  for _, me in pairs(outlines) do
+    local c = me.cache
+    if me.options.side and not c.hidden and not (c.frame and c.frame.h < LOW) then panes[me.options.from] = c.sid or "" end
+  end
+  local list = {}
+  for from, sid in pairs(panes) do list[#list + 1] = ("%q:%q"):format(from, sid) end
+  table.sort(list)
+  local text = '{"panes":{' .. table.concat(list, ",") .. "}}\n"
+  if text ~= told or anyway then
+    told = text
+    store.write("open.json", text)
+  end
 end
 
 local List = rex.block_type({
@@ -142,6 +156,7 @@ local function turn_to(self, who, sid)
   c.meter, c.measuring, c.due = nil, nil, 0
   c.usage = u and { workspace = u.workspace, model = u.model, effort = u.effort, quotas = u.quotas,
     input = 0, output = 0, cache_read = 0, cost = {}, used = 0, size = u.size }
+  tell()
 end
 
 -- 对话换了或记录变长了，就重读提问
@@ -158,7 +173,7 @@ local function refresh(self)
   local size = size_of(c.path)
   if (c.path and size == c.size) or now < c.again or now < c.reading then return end
   c.reading = now + 20      -- 上一次还没读完就不再读
-  local r, err = rex.exec({ PYTHON, "-I", script("collect.py") or "collect.py", who, sid }, { timeout = 15 })
+  local r, err = rex.exec({ PYTHON, "-I", store.script("collect.py") or "collect.py", who, sid }, { timeout = 15 })
   if sid ~= c.sid then return end      -- 读的工夫里换了对话
   local took = rex.time.monotonic() - now
   c.reading = 0
@@ -192,7 +207,7 @@ local function measure(self)
   local set = own(self)
   local show, command = set.show, set.quota_command
   if c.kind and status.wanted(show) then
-    local r = rex.exec({ PYTHON, "-I", script("usage.py") or "usage.py", c.kind, sid or "-" },
+    local r = rex.exec({ PYTHON, "-I", store.script("usage.py") or "usage.py", c.kind, sid or "-" },
       { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices, cwd = c.cwd,
         quota = show.five_hour or show.week or command and show.balance, command = command, every = set.quota_every } })
     if sid ~= c.sid then return end
@@ -217,7 +232,9 @@ local function tone(self)
   local corner = { from = { tag = "screen", x = 0, y = 0 }, to = { tag = "screen", x = 1, y = 0 } }
   local got = agent(self, "format", { format = "vt", extra_palette = true, area = corner })
   local dark = status.dark(got and got.content)
-  if dark ~= nil then self.cache.dark = dark end
+  if dark == nil or dark == self.cache.dark then return end
+  self.cache.dark = dark
+  store.write("tone", dark and "dark" or "light")
 end
 
 -- 凭画面认出刚开了新对话。会话编号要晚一阵才报上来（Codex 最慢），不等它，先把大纲清空
@@ -276,7 +293,10 @@ local function around(self)
       end
       if layer.kind == "tiled" then at.ratio = border(layer.layout) end
     end
-    if mine then return at end
+    if mine then
+      at.hidden = w.zoomed_block_id == self.options.from or w.tiled_zoomed_block_id == self.options.from      -- 对话正放大着
+      return at
+    end
   end
 end
 
@@ -298,6 +318,7 @@ local function settle(self)
   local at, share = around(self), self.options.share
   if not at then return end
   if not at.from or self.options.side and at.panes > 1 then return leave(self) end
+  if self.state.settled then self.cache.hidden = at.hidden; tell() end      -- 刚打开时的放大是自己做的，不算
   if not share or not at.ratio then return end
   if self.state.settled then return remember(self, 1 - at.ratio) end
   -- 刚打开时比例若被 Rex 的“自动均分窗格”改掉，就调回来；之后听凭用户自己拖
@@ -307,8 +328,6 @@ local function settle(self)
     }
   end
 end
-
-local outlines = {}      -- 开着的大纲，按窗格编号
 
 -- 旁边的 agent 有了动静（换对话、开工、停工），马上看几眼：画面和标题会比消息晚一点到
 local function hurry(self)
@@ -333,7 +352,10 @@ local function hear(name, act)
   end)
 end
 
-rex.on("block_closed", function(ctx, e) outlines[e.block_id or ctx.block_id] = nil end)
+rex.on("block_closed", function(ctx, e)
+  local id = e.block_id or ctx.block_id
+  if outlines[id] then outlines[id] = nil; tell() end
+end)
 hear("terminal.program_resume_changed", function() end)
 -- 本来就空闲时换对话，状态不会再报一次，标题却会变；干活时的标题常带动画，不理
 hear("terminal.title_changed", function(me) return me.cache.state ~= "working" end)
@@ -350,6 +372,7 @@ function List:create()
   self.cache.asked = rex.time.monotonic()
   self.cache.prompts, self.cache.keys = {}, {}
   outlines[self.id] = self
+  tell()
   if always and self.options.side then always.opened(self.id, self.options.from, self.options.auto) end
   if self.options.title then self:set_title(self.options.title) end
   self:after(1.5, function(me) me.state.settled, me.cache.sized = true, true end)
@@ -363,6 +386,7 @@ function List:create()
     end
     me:every(LOOK, follow)
     me:every(CHECK, refresh)
+    me:every(ALIVE, function() tell(true) end)
     if me.options.hidden then
       return me:every(SPARE / 5, function(m)
         if rex.time.monotonic() - (m.cache.asked or 0) > SPARE then m:close() end
@@ -502,7 +526,7 @@ end
 local function click_again(self)
   local hit = self.cache.hit
   if hit and rex.time.monotonic() - hit < 0.08 then return end      -- 从别的程序点进来时 App 会放行，不用补
-  local path = SET.single_click ~= false and script("click.py")
+  local path = SET.single_click ~= false and store.script("click.py")
   local size = path and self.cache.frame and agent(self, "size")
   if not (size and size.cell_width_px) then return end
   local got = rex.exec({ PYTHON, "-I", path, tostring(self.cache.frame.w), tostring(self.cache.frame.h),
@@ -610,7 +634,7 @@ end
 -- 在最下面画用量，返回留给大纲的高度
 local function board(self, frame, set)
   local c, w, h = self.cache, frame.width, frame.height
-  if not c.usage or not status.wanted(set.show) or h < 12 or w < 14 then return h end
+  if not c.usage or not status.wanted(set.show) or h < LOW or w < 14 then return h end
   local W, H = w - 2, math.floor(h * SHARE)
   local now = os.time()
   local b = c.board
@@ -656,7 +680,9 @@ function List:draw(frame)
   local c, w, h = self.cache, frame.width, frame.height
   local text = rex.text
   local n, at = #c.prompts, c.at
+  local low = c.frame and c.frame.h < LOW
   c.rows, c.bar, c.frame = {}, nil, { w = w, h = h }
+  if (h < LOW) ~= (low or false) then tell() end
   -- 窗格刚开时先按默认的 80×24 画，App 随后才给真实大小。先空着，免得排好又重排
   if not c.sized and w == 80 and h == 24 then return end
   local set = own(self)
@@ -728,4 +754,5 @@ function List:draw(frame)
   if note then frame:print(2, h, warn(fold.fold(note, w - 2, 1, text.width)[1])) end
 end
 
+rex.after(3, function() tell(true) end)      -- 重新载入后，上次没收尾的不算数
 if always then always.start() end

@@ -1,10 +1,12 @@
-# rex-session-outline
+# rex-agent-dash
 
 中文 | [English](#english)
 
-给 [Rex](https://www.superlogical.com/rex) 里的 agent 对话加一份目录。启动 Claude Code、Codex、Antigravity 或 Pi，右侧就出现一条窄栏，依次列出这场对话里的每条提问；点一条，对话就滚回那里。提问下方是这场对话的模型、用量、金额和订阅额度。显示哪些、什么样式都可以改，也可以按 agent 分别设置。
+给 [Rex](https://www.superlogical.com/rex) 里的 agent 对话加一个仪表盘。启动 Claude Code、Codex、Antigravity 或 Pi，右侧就出现一条窄栏：上面依次列出这场对话里的每条提问，点一条，对话就滚回那里；下面是这场对话的模型、用量、金额和订阅额度。窄栏没开着时，这些数据还可以写在 agent 自己的[底栏](#底栏)里。显示哪些、什么样式都可以改，也可以按 agent 分别设置。
 
-它只在 agent 外面工作：不装 hook，不改 agent 的配置，不往对话里添加任何内容，自己也不联网。所有数据都由插件自己读取和计算，不需要另装状态栏或别的工具。
+右侧的窄栏完全在 agent 外面工作：不改 agent 的配置，不往对话里添加任何内容，自己也不联网。只有底栏要改 agent 的配置，由你运行一次命令来决定，随时可以还原。
+
+本插件原名 rex-session-outline，旧配置里的名字照常能用。
 
 ## 安装
 
@@ -17,7 +19,7 @@ git clone https://github.com/fujingzhai/youxia-rex-plugins.git ~/.config/rex/you
 在 `~/.config/rex/init.lua` 里加一行：
 
 ```lua
-require("youxia-rex-plugins.rex-session-outline").setup()
+require("youxia-rex-plugins.rex-agent-dash").setup()
 ```
 
 然后载入：
@@ -56,7 +58,7 @@ rex config check && rex config reload
 启动 agent 时大纲自动出现，退出 agent 时自动收起。想改成按 ⌥⌘O 才打开，把 `always_open` 设为 `false`：
 
 ```lua
-require("youxia-rex-plugins.rex-session-outline").setup{ always_open = false }
+require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 ```
 
 - 只在标签里没有分栏、窗口也够宽时常驻。分栏后大纲收起，分栏关掉后自动回来；分栏期间按 ⌥⌘O 仍可浮出。
@@ -99,25 +101,17 @@ prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, ca
 
 ### 额度从哪里来
 
-Codex 不用设置。它每次回复都把额度写进会话记录，插件直接读取；记录超过 5 分钟没有更新，就在后台临时启动一个 `codex app-server`，让 Codex 自己查询账号，与 `/status` 是同一个来源，几秒钟查完即退出。只在开着 Codex 的大纲时才查；`five_hour` 和 `week` 都不显示就不查。
+Codex 不用设置。它每次回复都把额度写进会话记录，插件直接读取；记录超过 5 分钟没有更新，就在后台临时启动一个 `codex app-server`，让 Codex 自己查询账号，与 `/status` 是同一个来源，几秒钟查完即退出。只在开着 Codex 的大纲或由底栏显示时才查；`five_hour` 和 `week` 都不显示就不查。
 
-Claude Code 和 Antigravity 只把额度交给 `statusLine` 里设置的命令，要把插件自带的 `quota.py` 填在那里，没填就不显示这两项。
+Claude Code 和 Antigravity 只把额度交给在它们里面运行的程序。[接管底栏](#底栏)之后就有了，不用另外设置；接管时选「保留自己的」也一样。Claude Code 的金额这时也直接用它自己累计的总额，与 `/cost` 一致；否则按会话记录逐条计算，会漏掉不写进记录的请求，比如压缩对话。
 
-Claude Code 改 `~/.claude/settings.json`：
-
-```json
-"statusLine": { "type": "command", "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-session-outline/quota.py claude" }
-```
-
-Antigravity 改 `~/.gemini/antigravity-cli/settings.json`：
+不想接管底栏，也可以只取额度：把插件自带的 `quota.py` 填进 `statusLine`，它只存下额度和总额，不显示任何内容。原来有状态栏命令的接在后面，照常显示。
 
 ```json
-"statusLine": { "type": "command", "enabled": true, "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-session-outline/quota.py antigravity" }
+"statusLine": { "type": "command", "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-agent-dash/quota.py claude ~/.claude/statusline.sh" }
 ```
 
-填好之后，Claude Code 的金额也直接用它自己累计的总额，与它的状态栏一致；没填就按会话记录逐条计算，会漏掉不写进记录的请求，比如压缩对话。
-
-`quota.py` 只存下额度和总额，不在 agent 里显示任何内容。已经有状态栏脚本的，把原来的命令接在后面，状态栏照常显示：`… quota.py claude ~/.claude/statusline.sh`。
+Antigravity 写在 `~/.gemini/antigravity-cli/settings.json`，把 `claude` 换成 `antigravity`，并加上 `"enabled": true`。
 
 ### 自己接额度来源
 
@@ -125,7 +119,7 @@ Pi 可以用很多家供应商，各人查用量的插件也不一样，所以�
 
 ```lua
 agents = {
-  pi = { quota_command = "cat ~/.pi/agent/usage/$REX_OUTLINE_PROVIDER.json" },
+  pi = { quota_command = "cat ~/.pi/agent/usage/$REX_DASH_PROVIDER.json" },
 },
 ```
 
@@ -144,9 +138,44 @@ agents = {
 - `limits` 是各项额度。`minutes` 是周期有多长，一天以内的归 `five_hour`，更长的归 `week`；`left` 是还剩百分之几，也可以用 `used` 写已用百分之几；`resets_at` 是重置时间，写 Unix 时间戳或 ISO 8601，可省略；`label` 是写在旁边的名称，可省略；`balance` 是这项额度还剩多少积分或次数，写数字或文字，可省略。
 - 外层的 `balance` 是不属于任何一项额度的余额，写法相同，可省略。没有余额时，也可以只打印 `limits` 里的那个列表。
 
-命令里可以用这几个环境变量：`REX_OUTLINE_AGENT`、`REX_OUTLINE_PROVIDER`、`REX_OUTLINE_MODEL`、`REX_OUTLINE_CWD`、`REX_OUTLINE_SESSION`，依次是哪家 agent、供应商、模型、工作目录和会话 ID，查不到的为空。写成一行文字时由 `/bin/sh` 执行，也可以把程序和参数分开写成表。
+命令里可以用这几个环境变量：`REX_DASH_AGENT`、`REX_DASH_PROVIDER`、`REX_DASH_MODEL`、`REX_DASH_CWD`、`REX_DASH_SESSION`，依次是哪家 agent、供应商、模型、工作目录和会话 ID，查不到的为空。写成一行文字时由 `/bin/sh` 执行，也可以把程序和参数分开写成表。
 
-命令只在开着大纲时运行，每隔 `quota_every` 秒一次，默认 60；换了供应商或模型会立刻再查。每次最多运行 20 秒。没有成功时沿用上次的结果，原因记在 `~/.local/state/rex-session-outline/` 里 `quota-` 开头的文件的 `error` 一项。
+命令只在开着大纲或由底栏显示时运行，每隔 `quota_every` 秒一次，默认 60；换了供应商或模型会立刻再查。每次最多运行 20 秒。没有成功时沿用上次的结果，原因记在 `~/.local/state/rex-agent-dash/` 里 `quota-` 开头的文件的 `error` 一项。
+
+## 底栏
+
+右侧的大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。标签分了栏、窗口太窄、大纲被你收起，或 `always_open` 设成了 `false`，都算没开着。
+
+这一项要改 agent 的配置，所以要自己运行一次。在 Rex 的命令面板里执行「接管 agent 底栏」，或在终端里运行：
+
+```sh
+python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py
+```
+
+它逐家询问，每家可以选：
+
+- **换成 rex-agent-dash 的**：没有自定义底栏时的默认选项。
+- **保留自己的，大纲开着时收起**：大纲没开着时显示你原来的底栏。只有 Claude Code 和 Antigravity 可以这样选。
+- **不动**：已有自定义底栏时的默认选项。
+
+改动前的配置文件备份在 `~/.local/state/rex-agent-dash/backup/`。随时可以还原，不写名称就是全部还原：
+
+```sh
+python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py --restore claude
+```
+
+也可以不经询问直接指定，如 `takeover.py claude=ours codex=skip`；`ours`、`hide`、`skip` 依次对应上面三项。
+
+内容分成四组：模型与思考档位、token 与速度、上下文与额度、金额。宽的窗格写成一行；放不下时只在组与组之间折行，先是前两组一行、后两组一行，再窄就让模型单独一行。圆环在这里改成细线条，`gauge = "text"` 时只写数字。[显示哪些](#显示哪些内容)、文字和颜色都与大纲用同一套设置；把 `footer` 设为 `false`，底栏就始终空着。
+
+| | 接管时改什么 | 要求 |
+|---|---|---|
+| Claude Code | 在 `settings.json` 的 `env` 里用 `CLAUDE_CODE_PLUGIN_DIRS` 载入插件自带的一个 mod；选第一项时去掉 `statusLine` | 2.1.333 或更新的版本 |
+| Codex | 在 `config.toml` 里加一个 MCP 服务，并把 `status_line_provider` 指向它 | 0.179 或更新的版本 |
+| Antigravity | 改 `settings.json` 的 `statusLine` | |
+| Pi | 在 `extensions` 文件夹里放一个指向插件的软链 | |
+
+新开的会话生效；Pi 已开着的会话执行 `/reload` 即可。
 
 ## 自定义
 
@@ -203,7 +232,7 @@ quota = "used", context = "used",
 四家默认都生效，名称是 `claude`、`codex`、`antigravity`、`pi`。`agents` 里只写例外：设为 `false` 是对这家完全不起作用；写成表则只改其中几项，其余沿用整体的设置。
 
 ```lua
-require("youxia-rex-plugins.rex-session-outline").setup{
+require("youxia-rex-plugins.rex-agent-dash").setup{
   quota = "used",
   agents = {
     antigravity = false,
@@ -220,14 +249,15 @@ require("youxia-rex-plugins.rex-session-outline").setup{
 ### 全部设置与默认值
 
 ```lua
-require("youxia-rex-plugins.rex-session-outline").setup{
-  -- 快捷键。设为 false 则不绑定，可自行绑定动作 session_outline、session_outline_prev、session_outline_next
+require("youxia-rex-plugins.rex-agent-dash").setup{
+  -- 快捷键。设为 false 则不绑定，可自行绑定动作 agent_dash、agent_dash_prev、agent_dash_next
   key = "alt+cmd+o",
   prev = "alt+up",
   next = "alt+down",
 
   -- 大纲
   always_open = true,      -- 启动 agent 时自动打开，见“常驻显示”
+  footer = true,           -- 大纲没开着时把数据写进底栏，见“底栏”
   width = 0.2,             -- 占标签宽度的比例，0.05 到 0.6。拖动过分界后以拖动的为准
   float = 38,              -- 浮出时的宽度，20 到 200 列
   lines = 2,               -- 每条提问最多几行，1 到 9
@@ -305,7 +335,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{
 }
 ```
 
-拖动过分界后，宽度按 agent 分别记在 `~/.local/state/rex-session-outline/width-<agent>`，删除它就恢复为 `width` 的值。没有 `-<agent>` 的 `width` 是旧版本各家共用的记录，还没单独拖过的 agent 沿用它，不要了也可以删除。
+拖动过分界后，宽度按 agent 分别记在 `~/.local/state/rex-agent-dash/width-<agent>`，删除它就恢复为 `width` 的值。没有 `-<agent>` 的 `width` 是旧版本各家共用的记录，还没单独拖过的 agent 沿用它，不要了也可以删除。
 
 ⌥↑、⌥↓ 只在 agent 窗格里起作用，别的窗格照常收到按键。agent 自己正要用这两个键时也留给它：Codex 和 Pi 有排队的消息时的 ⌥↑，Pi 用 `/scoped-models` 排模型顺序时，Claude Code 的 `/diff` 面板文件太多要滚动时，以及 Claude Code 的会话列表。
 
@@ -322,7 +352,8 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - **窗格布局**：Rex 的 Autobalance Splits 会把新分栏改成对半，但不动正在放大的标签。所以打开大纲时先把标签放大，约 0.2 秒后还原，Rex 的设置不受影响。
 - **Rex 事件**：监听 agent 的状态、标题和续接命令的变化，好及时更新大纲；常驻时还监听窗格的开关和大小变化，用来判断何时打开和收起。
 - **不显示的窗格**：大纲没开着时按 ⌥↑、⌥↓，会在后台建一个不放进窗口的大纲来跳转，5 分钟没再按就关掉。
-- **磁盘**：只写 `~/.local/state/rex-session-outline/`，里面是记住的宽度、最近一次的额度，以及 Claude Code 每场对话的总额（半年没变过的会清掉）。
+- **磁盘**：只写 `~/.local/state/rex-agent-dash/`，里面是记住的宽度、最近一次的额度、算好的用量（一个月没变过的会清掉）、Claude Code 每场对话的总额（半年没变过的会清掉），以及写给底栏看的设置和状态。
+- **agent 的配置**：只有运行 `takeover.py` 才会改，改哪些见[底栏](#底栏)。接管之后，每场对话里有一个 Python 进程或命令负责底栏，随 agent 退出。
 - **你设的命令**：设了 `quota_command` 才会运行，除此之外插件不执行别的外部脚本。
 
 ## 限制
@@ -330,9 +361,11 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - 对话压缩后，被 agent 从界面上清掉的提问仍列在大纲里，但跳不过去，大纲底部会有说明。
 - agent 正开着对话框时滚不动，大纲底部会有说明。
 - Codex 恢复的长对话是分段载入的，跳到很早的提问要等几秒。
-- 金额是按公开单价估算的，与账单会有出入。Claude Code 没有填 `quota.py` 时，压缩对话、网页搜索等不写进会话记录的请求算不进去；自定了 Claude 模型的单价，或混用了别家的模型时也一样。
+- 金额是按公开单价估算的，与账单会有出入。Claude Code 没有接管底栏、也没有填 `quota.py` 时，压缩对话、网页搜索等不写进会话记录的请求算不进去；自定了 Claude 模型的单价，或混用了别家的模型时也一样。
 - 在别的设备或工具里用掉的 Codex 额度，最长约 6 分钟后才反映出来。
 - Pi 压缩对话之后，上下文剩余要等下一次回复才显示。
+- Claude Code 里只要设了 `statusLine` 命令，全屏时没有内容也占着一行，所以选「保留自己的」时，大纲开着那一行是空的。
+- Codex 的底栏每秒更新一次，大纲打开或收起后，最长一秒才跟着变。
 - 第一次回复之前，模型、思考档位和上下文总量按设置文件显示。启动时用命令行参数指定的，要等第一次回复之后才准。
 - 启动 Claude Code 时用 `--autocompact` 或 shell 里的环境变量临时改了自动压缩窗口，插件看不到，仍按设置文件显示。
 - 支持的 agent 或 Rex 改版后，跳转和用量可能失准。Rex 的插件接口目前仍属实验性质。
@@ -349,9 +382,11 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 
 ## English
 
-A table of contents for agent conversations in [Rex](https://www.superlogical.com/rex). Start Claude Code, Codex, Antigravity or Pi and a narrow pane opens on the right, listing every prompt in the conversation. Click one and the conversation scrolls back to it. Below the prompts are the model, usage, cost and subscription limits of the conversation. You choose what is shown and how it looks, for all agents or for each one.
+A dashboard for agent conversations in [Rex](https://www.superlogical.com/rex). Start Claude Code, Codex, Antigravity or Pi and a narrow pane opens on the right. Its upper part lists every prompt in the conversation: click one and the conversation scrolls back to it. Its lower part shows the model, usage, cost and subscription limits of the conversation. While the pane is not open, the same figures can go into the agent's own [status line](#status-line). You choose what is shown and how it looks, for all agents or for each one.
 
-It works entirely from outside the agent: no hooks, no changes to agent settings, nothing added to the conversation, no network access of its own. The plugin reads and calculates everything itself; it does not need a separate status line or any other tool.
+The pane on the right works entirely from outside the agent: no changes to agent settings, nothing added to the conversation, no network access of its own. Only the status line needs changes to an agent's settings. You decide that by running a command once, and can undo it at any time.
+
+This plugin used to be called rex-session-outline. The old name in your config still works.
 
 ### Install
 
@@ -364,7 +399,7 @@ git clone https://github.com/fujingzhai/youxia-rex-plugins.git ~/.config/rex/you
 Add one line to `~/.config/rex/init.lua`:
 
 ```lua
-require("youxia-rex-plugins.rex-session-outline").setup()
+require("youxia-rex-plugins.rex-agent-dash").setup()
 ```
 
 Then load it:
@@ -403,7 +438,7 @@ If the tab is already split, or the window is too narrow to leave the conversati
 The outline appears when you start an agent and closes when the agent exits. To open it only when you press ⌥⌘O, set `always_open` to `false`:
 
 ```lua
-require("youxia-rex-plugins.rex-session-outline").setup{ always_open = false }
+require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 ```
 
 - It stays open only while the tab is not split and the window is wide enough. Splitting the tab closes it, and closing the split brings it back. You can still press ⌥⌘O in a split tab to float it.
@@ -446,25 +481,17 @@ prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, ca
 
 #### Where the limits come from
 
-Codex needs no setup. It writes its limits into the conversation file with every reply, and the plugin reads them there. When that is more than 5 minutes old, the plugin briefly starts a `codex app-server` in the background and lets Codex look up the account itself, the same source as `/status`; it exits a few seconds later. This happens only while an outline is open for Codex, and not at all if both `five_hour` and `week` are hidden.
+Codex needs no setup. It writes its limits into the conversation file with every reply, and the plugin reads them there. When that is more than 5 minutes old, the plugin briefly starts a `codex app-server` in the background and lets Codex look up the account itself, the same source as `/status`; it exits a few seconds later. This happens only while an outline is open for Codex or its status line shows the figures, and not at all if both `five_hour` and `week` are hidden.
 
-Claude Code and Antigravity only pass them to the command set in `statusLine`. Put the plugin's own `quota.py` there; until then these two items are not shown.
+Claude Code and Antigravity only pass them to programs running inside them. They are there once you [take over the status line](#status-line), with nothing else to set up, also when you choose to keep your own. The cost for Claude Code is then the total that Claude Code keeps itself, the same as `/cost`; otherwise it is added up from the conversation record, which leaves out requests that are not recorded, such as the ones that compact a conversation.
 
-For Claude Code, in `~/.claude/settings.json`:
-
-```json
-"statusLine": { "type": "command", "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-session-outline/quota.py claude" }
-```
-
-For Antigravity, in `~/.gemini/antigravity-cli/settings.json`:
+If you do not want to take over the status line, you can collect just the limits: put the plugin's `quota.py` in `statusLine`. It saves the limits and that total and displays nothing. If you already have a status line command, put it at the end and it keeps working.
 
 ```json
-"statusLine": { "type": "command", "enabled": true, "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-session-outline/quota.py antigravity" }
+"statusLine": { "type": "command", "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-agent-dash/quota.py claude ~/.claude/statusline.sh" }
 ```
 
-Once it is there, the cost for Claude Code is also the total that Claude Code keeps itself, the same figure as in its status line. Without it the cost is added up from the conversation record, which leaves out requests that are not recorded, such as the ones that compact a conversation.
-
-`quota.py` only saves the limits and that total, and displays nothing in the agent. If you already have a status line script, put its command at the end and it keeps working: `… quota.py claude ~/.claude/statusline.sh`.
+For Antigravity this goes into `~/.gemini/antigravity-cli/settings.json`, with `antigravity` instead of `claude` and `"enabled": true` added.
 
 #### Connecting your own source
 
@@ -472,7 +499,7 @@ Pi works with many providers, and people track their usage with different extens
 
 ```lua
 agents = {
-  pi = { quota_command = "cat ~/.pi/agent/usage/$REX_OUTLINE_PROVIDER.json" },
+  pi = { quota_command = "cat ~/.pi/agent/usage/$REX_DASH_PROVIDER.json" },
 },
 ```
 
@@ -491,9 +518,44 @@ The command prints JSON with as many limits as there are, or `[]` if there are n
 - `limits` lists the limits. `minutes` is the length of the period: up to a day counts as `five_hour`, anything longer as `week`. `left` is the percentage left; use `used` instead for the percentage used. `resets_at` is when it resets, as a Unix timestamp or in ISO 8601, and is optional. `label` is a name to show next to it, also optional. `balance` is how many credits or requests are left in this limit, as a number or text, and is optional too.
 - The outer `balance` is a balance that belongs to none of the limits, written the same way and optional. Without one you can print just the list that would go into `limits`.
 
-The command can use these environment variables: `REX_OUTLINE_AGENT`, `REX_OUTLINE_PROVIDER`, `REX_OUTLINE_MODEL`, `REX_OUTLINE_CWD` and `REX_OUTLINE_SESSION`, for the agent, provider, model, working directory and session ID; unknown ones are empty. A string is run by `/bin/sh`; you can also give the program and its arguments as a table.
+The command can use these environment variables: `REX_DASH_AGENT`, `REX_DASH_PROVIDER`, `REX_DASH_MODEL`, `REX_DASH_CWD` and `REX_DASH_SESSION`, for the agent, provider, model, working directory and session ID; unknown ones are empty. A string is run by `/bin/sh`; you can also give the program and its arguments as a table.
 
-The command runs only while an outline is open, every `quota_every` seconds, 60 by default, and right away when the provider or model changes. Each run may take up to 20 seconds. If it fails, the last result stays and the reason is recorded under `error` in the file starting with `quota-` in `~/.local/state/rex-session-outline/`.
+The command runs only while an outline is open or the status line shows the figures, every `quota_every` seconds, 60 by default, and right away when the provider or model changes. Each run may take up to 20 seconds. If it fails, the last result stays and the reason is recorded under `error` in the file starting with `quota-` in `~/.local/state/rex-agent-dash/`.
+
+### Status line
+
+While the outline on the right is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The outline counts as not open when the tab is split, the window is too narrow, you closed it, or `always_open` is `false`.
+
+This changes the agent's settings, so you have to run it once yourself. Run 「接管 agent 底栏」 from Rex's command palette, or in a terminal:
+
+```sh
+python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py
+```
+
+It asks about each agent in turn (in Chinese). The choices, in order:
+
+- **Use the one from rex-agent-dash**: the default when you have no status line of your own.
+- **Keep your own, hidden while the outline is open**: Claude Code and Antigravity only.
+- **Leave it alone**: the default when you have your own.
+
+The settings files are backed up to `~/.local/state/rex-agent-dash/backup/` first. You can undo it at any time; without a name, all agents are restored:
+
+```sh
+python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py --restore claude
+```
+
+To skip the questions, name the choices directly, as in `takeover.py claude=ours codex=skip`; `ours`, `hide` and `skip` stand for the three choices above.
+
+The figures form four groups: model and reasoning effort, tokens and speed, context and limits, cost. A wide pane shows them on one line. When they do not fit, lines break only between groups: first two groups on each line, and in a narrower pane the model gets its own line. The rings become thin bars here, or numbers only with `gauge = "text"`. [What is shown](#what-is-shown), the labels and the colors follow the same settings as the outline; with `footer = false` the status line always stays empty.
+
+| | What is changed | Requires |
+|---|---|---|
+| Claude Code | `CLAUDE_CODE_PLUGIN_DIRS` under `env` in `settings.json` loads a mod that ships with the plugin; the first choice also removes `statusLine` | 2.1.333 or later |
+| Codex | An MCP server is added to `config.toml`, and `status_line_provider` points to it | 0.179 or later |
+| Antigravity | `statusLine` in `settings.json` | |
+| Pi | A link to the plugin in the `extensions` folder | |
+
+It takes effect in new sessions; in a Pi session that is already open, run `/reload`.
 
 ### Customizing
 
@@ -550,7 +612,7 @@ Amounts in yuan are divided by 7 before these levels apply; the number shown is 
 All four agents are on by default. Their names are `claude`, `codex`, `antigravity` and `pi`. List only the exceptions in `agents`: `false` turns the plugin off for that agent; a table changes some settings for it and keeps the rest.
 
 ```lua
-require("youxia-rex-plugins.rex-session-outline").setup{
+require("youxia-rex-plugins.rex-agent-dash").setup{
   quota = "used",
   agents = {
     antigravity = false,
@@ -567,14 +629,15 @@ Every setting can be set for each agent except `key`, `prev`, `next`, `float`, `
 #### All settings and their defaults
 
 ```lua
-require("youxia-rex-plugins.rex-session-outline").setup{
-  -- Shortcuts. false binds nothing; you can bind the actions session_outline, session_outline_prev and session_outline_next yourself
+require("youxia-rex-plugins.rex-agent-dash").setup{
+  -- Shortcuts. false binds nothing; you can bind the actions agent_dash, agent_dash_prev and agent_dash_next yourself
   key = "alt+cmd+o",
   prev = "alt+up",
   next = "alt+down",
 
   -- Outline
   always_open = true,      -- open when an agent starts, see "Always open"
+  footer = true,           -- show the figures in the status line while the outline is not open, see "Status line"
   width = 0.2,             -- share of the tab's width, 0.05 to 0.6; once you drag the divider, that width wins
   float = 38,              -- width when floating, 20 to 200 columns
   lines = 2,               -- most lines per prompt, 1 to 9
@@ -652,7 +715,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{
 }
 ```
 
-Once you drag the divider, the width is kept for each agent in `~/.local/state/rex-session-outline/width-<agent>`; delete the file to go back to `width`. A plain `width` file there is the shared record of older versions: agents you have not resized yet still use it, and you can delete it too.
+Once you drag the divider, the width is kept for each agent in `~/.local/state/rex-agent-dash/width-<agent>`; delete the file to go back to `width`. A plain `width` file there is the shared record of older versions: agents you have not resized yet still use it, and you can delete it too.
 
 ⌥↑ and ⌥↓ act only in agent panes; other panes receive the keys as usual. They are also left to the agent when it needs them itself: ⌥↑ in Codex and Pi when messages are queued, both keys in Pi while you reorder models in `/scoped-models`, in Claude Code when the `/diff` panel has more files than fit, and in Claude Code's session list.
 
@@ -669,7 +732,8 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - **Pane layout**: Rex's Autobalance Splits would resize the new split to half, but it leaves a zoomed tab alone. So the tab is zoomed while the outline opens and restored about 0.2 seconds later. Your Rex settings are not touched.
 - **Rex events**: it listens for changes in the agent's status, title and resume command to update the outline promptly. With `always_open` on, it also listens for panes opening, closing and resizing, to decide when to open and close.
 - **A pane you do not see**: when you press ⌥↑ or ⌥↓ with no outline open, an outline that is not placed in any window is created in the background to do the jump. It closes after 5 minutes without another press.
-- **Disk**: it writes only to `~/.local/state/rex-session-outline/`: the remembered widths, the latest limits, and the total cost of each Claude Code conversation (removed after half a year without changes).
+- **Disk**: it writes only to `~/.local/state/rex-agent-dash/`: the remembered widths, the latest limits, the calculated usage (removed after a month without changes), the total cost of each Claude Code conversation (removed after half a year without changes), and the settings and state that the status line reads.
+- **Agent settings**: they change only when you run `takeover.py`; see [Status line](#status-line) for what changes. After that, a Python process or command in each conversation takes care of the status line and ends with the agent.
 - **Your command**: it runs only if you set `quota_command`; the plugin runs no other outside scripts.
 
 ### Limitations
@@ -677,9 +741,11 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - After a conversation is compacted, prompts the agent has cleared from its screen stay in the outline but cannot be reached; a note at the bottom says so.
 - The conversation cannot be scrolled while the agent has a dialog open; a note at the bottom says so.
 - Codex loads long resumed conversations in parts, so jumping to a very early prompt takes a few seconds.
-- The cost is an estimate based on public prices and will differ from a bill. For Claude Code without `quota.py`, requests that are not in the conversation record, such as compacting and web search, are missing; the same goes when you set your own prices for Claude models or mix in models from other companies.
+- The cost is an estimate based on public prices and will differ from a bill. For Claude Code, if you have neither taken over the status line nor set up `quota.py`, requests that are not in the conversation record, such as compacting and web search, are missing; the same goes when you set your own prices for Claude models or mix in models from other companies.
 - Codex usage on other devices or in other tools can take up to about 6 minutes to show up.
 - After Pi compacts a conversation, the context left is shown again only after the next reply.
+- In Claude Code, a `statusLine` command takes up a row in fullscreen even when it prints nothing, so if you keep your own, that row is empty while the outline is open.
+- Codex updates its status line once a second, so it can take up to a second to follow when the outline opens or closes.
 - Until the first reply, the model, reasoning effort and context size are taken from the settings files. If you set them on the command line, they are right only after the first reply.
 - If you change the auto-compact window with `--autocompact` or an environment variable in your shell when starting Claude Code, the plugin cannot see it and goes by the settings files.
 - Jumping and usage figures may become inaccurate after an agent or Rex changes its interface. Rex's plugin API is still experimental.

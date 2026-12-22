@@ -8,7 +8,7 @@
 
 | 插件 | 当前版本 | 作用 |
 |---|---|---|
-| [rex-session-outline](rex-session-outline) | 0.12.0 | agent 对话的目录：在右侧列出这场对话的每条提问，点一条就滚回原处，并显示模型、用量和订阅额度。支持 Claude Code、Codex、Antigravity 和 Pi |
+| [rex-agent-dash](rex-agent-dash) | 0.12.0 | agent 对话的仪表盘：在右侧列出这场对话的每条提问，点一条就滚回原处；同时显示模型、用量、金额和订阅额度，也可以写在 agent 的底栏里。支持 Claude Code、Codex、Antigravity 和 Pi |
 
 用法、设置与限制见各插件目录。
 
@@ -23,7 +23,7 @@
 2. 在 `~/.config/rex/init.lua` 里为要用的插件各加一行：
 
    ```lua
-   require("youxia-rex-plugins.rex-session-outline").setup()
+   require("youxia-rex-plugins.rex-agent-dash").setup()
    ```
 
 3. 检查并载入：
@@ -41,7 +41,7 @@ git -C ~/.config/rex/youxia-rex-plugins pull --ff-only && rex config reload
 插件不会自动更新。每个版本都有标签 `<插件名>@<版本>`，想停在某个版本，就检出对应的标签：
 
 ```sh
-git -C ~/.config/rex/youxia-rex-plugins checkout rex-session-outline@0.12.0
+git -C ~/.config/rex/youxia-rex-plugins checkout rex-agent-dash@0.12.0
 ```
 
 恢复更新时先执行 `git -C ~/.config/rex/youxia-rex-plugins checkout main`。
@@ -67,7 +67,7 @@ A collection of plugins for the [Rex](https://www.superlogical.com/rex) terminal
 
 | Plugin | Version | What it does |
 |---|---|---|
-| [rex-session-outline](rex-session-outline#english) | 0.12.0 | A table of contents for agent conversations: lists every prompt in a narrow pane on the right; click one to scroll back to it. Also shows the model, usage and subscription limits. Works with Claude Code, Codex, Antigravity and Pi |
+| [rex-agent-dash](rex-agent-dash#english) | 0.12.0 | A dashboard for agent conversations: lists every prompt in a narrow pane on the right; click one to scroll back to it. Also shows the model, usage, cost and subscription limits, optionally in the agent's own status line. Works with Claude Code, Codex, Antigravity and Pi |
 
 See each plugin's directory for usage, settings and limitations.
 
@@ -82,7 +82,7 @@ See each plugin's directory for usage, settings and limitations.
 2. Add one line per plugin to `~/.config/rex/init.lua`:
 
    ```lua
-   require("youxia-rex-plugins.rex-session-outline").setup()
+   require("youxia-rex-plugins.rex-agent-dash").setup()
    ```
 
 3. Check and load it:
@@ -100,7 +100,7 @@ git -C ~/.config/rex/youxia-rex-plugins pull --ff-only && rex config reload
 Nothing updates by itself. Every release is tagged `<plugin>@<version>`; check out a tag to stay on that version:
 
 ```sh
-git -C ~/.config/rex/youxia-rex-plugins checkout rex-session-outline@0.12.0
+git -C ~/.config/rex/youxia-rex-plugins checkout rex-agent-dash@0.12.0
 ```
 
 To follow updates again, run `git -C ~/.config/rex/youxia-rex-plugins checkout main` first.

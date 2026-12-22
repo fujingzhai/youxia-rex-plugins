@@ -1,10 +1,12 @@
 -- 用假的 Rex 测大纲窗格：随机点按、滚动、撤回提问、换对话，任何时候都不许报错或画出界。
 -- luajit tests/block_test.lua [起始种子] [场数]
 local root = arg[0]:match("^(.*)/tests/") or "."
+told = {}      -- 写给底栏的
+package.preload["rex-agent-dash.store"] = function() return { write = function(name, text) told[name] = text end, read = function() end, script = function(name) return name end } end
 for _, name in ipairs{ "fold", "seek", "names", "width", "status", "agents", "panel" } do
-  package.preload["rex-session-outline." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-session-outline." .. name) end
+  package.preload["rex-agent-dash." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-agent-dash." .. name) end
 end
-local agents, status = require("rex-session-outline.agents"), require("rex-session-outline.status")
+local agents, status = require("rex-agent-dash.agents"), require("rex-agent-dash.status")
 local first, runs = tonumber(arg[1]) or 1, tonumber(arg[2]) or 100
 local fails, count = 0, 0
 local open = io.open
@@ -76,7 +78,7 @@ local function world(seed)
     time = { monotonic = function() return W.now end }, sleep = nap,
     json = { decode = function(x) return x end, encode = function(x) return x end },
     block_type = function() types = { methods = {}, on = {} }; return types end,
-    layout = {}, client = {},
+    layout = {}, client = {}, after = function() end,
     on = function(name, f) W.on[name] = W.on[name] or {}; table.insert(W.on[name], f) end,
     exec = function(argv, opts)
       if argv[1] == "/usr/bin/defaults" then nap(0.01); return { ok = true, stdout = W.hover and "1\n" or "0\n" } end
@@ -116,7 +118,7 @@ local function world(seed)
       end
       return {}
     end },
-    session = { view = function() return nil end, focus_block = function() end, set_block_label = function() end, resize_pane = function() end },
+    session = { view = function() return W.view end, focus_block = function() end, set_block_label = function() end, resize_pane = function() end },
   }
   dofile(root .. "/block.lua")
   local self = setmetatable({ id = "me", cache = {}, state = {},
@@ -282,6 +284,36 @@ for seed = 1, 20 do
   check("刚用过不关 " .. seed, not W.closed)
   pass(400)
   check("闲置后关掉 " .. seed, W.closed)
+end
+
+-- 告诉底栏大纲开没开：对话放大着、窗格太矮、大纲关了，都不算开着
+for seed = 1, 20 do
+  local W, self, _, run, pass = world(seed * 3 + 1)
+  W.W, W.H = 30, 40
+  local function open(want, why) check("底栏该不该空 " .. seed .. " " .. why, (told["open.json"]:find('"agent"', 1, true) ~= nil) == want, told["open.json"]) end
+  local function view(zoomed)
+    W.view = { windows = { { zoomed_block_id = zoomed, layers = { { kind = "tiled", blocks = { { block_id = "agent" }, { block_id = "me" } } } } } } }
+    W.fire("x", {})
+    run("布局变了", function() self.on.session_view_changed(self) end)
+  end
+  run("create", function() self:create() end)
+  open(true, "一开就算")
+  view("agent")
+  open(true, "刚开时的放大是自己做的")
+  pass(3)
+  view("agent")
+  open(false, "放大着")
+  view(nil)
+  open(true, "还原了")
+  W.H = 8
+  pass(2)
+  open(false, "太矮")
+  W.H = 40
+  pass(2)
+  open(true, "又高了")
+  check("带着对话编号 " .. seed, told["open.json"]:find(self.cache.sid, 1, true), told["open.json"])
+  W.fire("block_closed", { block_id = "me" })
+  open(false, "关了")
 end
 
 print(count .. " 项，失败 " .. fails)

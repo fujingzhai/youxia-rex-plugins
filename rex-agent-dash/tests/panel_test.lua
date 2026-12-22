@@ -1,9 +1,9 @@
 -- 测用量的写法与排版：任意宽高、任意选几项，都不许出界、重叠、丢数据。luajit tests/panel_test.lua [组合数]
 local root = arg[0]:match("^(.*)/tests/") or "."
 for _, name in ipairs{ "status", "agents", "panel" } do
-  package.preload["rex-session-outline." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-session-outline." .. name) end
+  package.preload["rex-agent-dash." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-agent-dash." .. name) end
 end
-local status, agents, panel = require("rex-session-outline.status"), require("rex-session-outline.agents"), require("rex-session-outline.panel")
+local status, agents, panel = require("rex-agent-dash.status"), require("rex-agent-dash.agents"), require("rex-agent-dash.panel")
 local runs = tonumber(arg[1]) or 8000
 local fails, count, shown = 0, 0, {}
 local function check(name, ok, info)
@@ -296,7 +296,7 @@ for name, bad in pairs{ ["写错 agent"] = { agents = { gemini = false } }, ["�
   ["颜色写法不对"] = { colors = { red = "red" } }, ["渐变写法不对"] = { colors = { model_gpt = { "#112233", "blue" } } }, ["渐变没有颜色"] = { colors = { model_gpt = {} } },
   ["别的颜色不能渐变"] = { colors = { red = { "#112233", "#445566" } } }, ["档位写法不对"] = { effort = "dots" }, ["标签不是文字"] = { labels = { week = 7 } }, ["叫法不是文字"] = { names = { a = 1 } }, ["命令写法不对"] = { quota_command = { 1 } }, ["命令是空的"] = { quota_command = "" }, ["隔得太短"] = { quota_every = 5 }, ["宽度不对"] = { width = 30 }, ["浮出宽度不对"] = { float = 0.5 }, ["快捷键不对"] = { key = true } } do
   local ok, why = pcall(agents.resolve, bad)
-  check(name .. "要报错", not ok and why:find("^rex%-session%-outline："), why)
+  check(name .. "要报错", not ok and why:find("^rex%-agent%-dash："), why)
 end
 
 -- 说明里列的全部设置：一项不缺，值就是默认值；举的例子都写得进去

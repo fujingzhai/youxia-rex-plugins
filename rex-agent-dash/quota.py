@@ -6,7 +6,7 @@ Claude Code 和 Antigravity 只把额度交给状态栏脚本，不写进会话�
     python3 -I …/quota.py claude|antigravity [原来的状态栏命令及参数]
 
 有原来的命令，就把同样的输入交给它，照常显示；没有就什么也不显示。
-存到 ~/.local/state/rex-session-outline/quota-<agent>.json，格式：
+存到 ~/.local/state/rex-agent-dash/quota-<agent>.json，格式：
     {"five_hour": {"left": 剩余百分比, "resets_at": 重置时刻的秒数}, "week": {…}}
 Antigravity 的 Gemini 与其他模型分开计额度，上面这层外再分 "gemini" 和 "3p"。
 Claude Code 自己累计的总金额按对话存到 cost/<会话 ID>.json：{"usd": 金额}。压缩对话、网页搜索等请求不写进会话记录，只有它算得全。
@@ -71,7 +71,7 @@ def merge(old, new, sid, now):
 
 def folder():
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-    return os.path.join(base, "rex-session-outline")
+    return os.path.join(base, "rex-agent-dash")
 
 
 def write(path, data):
@@ -143,13 +143,20 @@ def hand_over(raw, command):
     os.execvp(command[0], command)
 
 
-def main():
-    raw = sys.stdin.buffer.read()
-    for keep in (save, lambda agent, d: agent == "claude" and save_cost(d)):
+def keep(agent, d):
+    for part in (save, lambda agent, d: agent == "claude" and save_cost(d)):
         try:
-            keep(sys.argv[1], json.loads(raw))
+            part(agent, d)
         except Exception:      # 转存失败也不能耽误状态栏
             pass
+
+
+def main():
+    raw = sys.stdin.buffer.read()
+    try:
+        keep(sys.argv[1], json.loads(raw))
+    except ValueError:
+        pass
     if sys.argv[2:]:
         hand_over(raw, sys.argv[2:])
 

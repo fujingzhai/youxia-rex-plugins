@@ -2,7 +2,9 @@
 
 ## [0.12.0] - 2026-12-23
 
-- 新增：大纲下方显示这场对话的模型与思考档位、输入与输出的 token、缓存读取与命中率、输出速度、上下文余量、按 API 单价折算的金额，以及 5 小时与每周额度，四家 agent 都支持；Pi 还显示供应商。Claude Code 和 Antigravity 的额度需要把自带的 `quota.py` 填进 `statusLine`，见说明；填好后，Claude Code 的金额与它自己累计的总额一致。
+- 变更：插件改名为 rex-agent-dash（原名 rex-session-outline）。旧配置里的名字照常能用，记住的宽度会自动搬过来；动作改名为 `agent_dash`、`agent_dash_prev`、`agent_dash_next`，自行绑定过旧名的要改。
+- 新增：大纲没开着时，可以把同样的数据写在 agent 自己的底栏里，四家都支持。运行一次 `takeover.py` 逐家选择，已有自定义底栏的可以保留，随时可以还原。新增设置 `footer`。
+- 新增：大纲下方显示这场对话的模型与思考档位、输入与输出的 token、缓存读取与命中率、输出速度、上下文余量、按 API 单价折算的金额，以及 5 小时与每周额度，四家 agent 都支持；Pi 还显示供应商。Claude Code 和 Antigravity 的额度需要接管底栏或把自带的 `quota.py` 填进 `statusLine`，见说明；之后 Claude Code 的金额与它自己累计的总额一致。
 - 变更：拖动分界后的宽度改为各家 agent 分别记住，`width` 也可以按 agent 设置。以前记住的宽度，在单独拖动过之前继续沿用。
 - 新增设置 `quota_command`：用自己的命令提供额度和余额。Pi 的额度靠它显示，其他 agent 也可以用。
 - 新增：最上面一行显示工作目录，▲ ▼ 移到右边，与条次放在一起。

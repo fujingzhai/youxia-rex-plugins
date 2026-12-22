@@ -1,2 +1,5 @@
 __pycache__/
 .DS_Store
+# Claude Code 载入插件时自动写的类型说明
+rex-agent-dash/claude/.claude-plugin/types/
+rex-agent-dash/claude/tsconfig.json

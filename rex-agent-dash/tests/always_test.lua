@@ -126,7 +126,7 @@ local function world(seed)
     end,
   }
   rex = {
-    settings = { module = "rex-session-outline", always_open = true },      -- agents 见下
+    settings = { module = "rex-agent-dash", always_open = true },      -- agents 见下
     time = { monotonic = function() return W.now end },
     sleep = function(s) coroutine.yield(s) end,
     after = function(s, f) spawn(W.now + s, f) end,
@@ -188,14 +188,14 @@ local function world(seed)
     },
   }
   for _, name in ipairs{ "names", "width", "status", "agents", "dock", "always" } do
-    package.loaded["rex-session-outline." .. name] = nil
-    package.preload["rex-session-outline." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-session-outline." .. name) end
+    package.loaded["rex-agent-dash." .. name] = nil
+    package.preload["rex-agent-dash." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-agent-dash." .. name) end
   end
-  package.loaded["rex-session-outline.width"] = { load = function(who) return seed % 5 == 0 and WIDE[who] or nil end }
+  package.loaded["rex-agent-dash.width"] = { load = function(who) return seed % 5 == 0 and WIDE[who] or nil end }
   -- 每三场里有一场：Pi 不常驻，Antigravity 整个关掉
   W.off = seed % 3 == 0 and { pi = true, antigravity = true } or {}
-  rex.settings.agents = require("rex-session-outline.agents").resolve{ agents = seed % 3 == 0 and { pi = { always_open = false }, antigravity = false } or nil }
-  W.always = require("rex-session-outline.always")
+  rex.settings.agents = require("rex-agent-dash.agents").resolve{ agents = seed % 3 == 0 and { pi = { always_open = false }, antigravity = false } or nil }
+  W.always = require("rex-agent-dash.always")
   return W, R, sized
 end
 

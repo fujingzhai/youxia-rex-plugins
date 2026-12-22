@@ -4,6 +4,7 @@
 
 - 每个 `rex-*` 子目录是一个插件，互不依赖，含 `init.lua`、README、CHANGELOG、MIT 许可和 `tests/`。
 - 用户把整个仓库克隆到 `~/.config/rex/youxia-rex-plugins`，用 `require("youxia-rex-plugins.<插件名>").setup()` 启用。插件内部引用自己的文件时，用 `...` 得到的模块名拼接，不写死位置。
+- 插件改名时，旧目录里留一个只转到新名字的 `init.lua`，并记进 `scripts/check.py` 的 `RENAMED`。
 - 不发 npm：Rex 从 `init.lua` 加载本地 Lua 文件，不从 npm 安装插件。
 - 首页列插件与通用的安装、更新方式，细节放插件目录。README 先中文后英文，两边内容一致；只写现状，改动经过写进 CHANGELOG。
 - 插件不能依赖作者的路径、密钥或未公开的服务。插件自己的数据放 `~/.local/state/<插件名>/`，不写进仓库目录。

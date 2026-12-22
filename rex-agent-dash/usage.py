@@ -44,6 +44,14 @@ def load(path):
         return None
 
 
+def parse(text):
+    try:
+        got = json.loads(text or "null")
+    except (TypeError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
 def stamp(text):
     try:
         return datetime.fromisoformat(re.sub(r"(\.\d{1,6})\d*", r"\1", text).replace("Z", "+00:00")).timestamp()
@@ -211,7 +219,7 @@ def place(cwd):
 
 def quota_file(agent):
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
-    return os.path.join(base, "rex-session-outline", "quota-%s.json" % agent)
+    return os.path.join(base, "rex-agent-dash", "quota-%s.json" % agent)
 
 
 def save(path, data):
@@ -266,7 +274,7 @@ def custom_run(asked):
     command, path = asked["command"], asked["path"]
     words = ["/bin/sh", "-c", command] if isinstance(command, str) else [os.path.expanduser(w) for w in command]
     places = [os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin", os.path.join(HOME, ".local", "bin")]
-    env = dict(os.environ, PATH=os.pathsep.join(filter(None, places)), **{"REX_OUTLINE_" + k: v for k, v in asked["who"].items()})
+    env = dict(os.environ, PATH=os.pathsep.join(filter(None, places)), **{"REX_DASH_" + k: v for k, v in asked["who"].items()})
     found, error = None, None
     try:
         p = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=HOME, env=env, start_new_session=True)
@@ -488,7 +496,7 @@ def codex_query(program, proxy, limit=20):
         p.stdin.write(json.dumps(message).encode() + b"\n")
         p.stdin.flush()
     try:
-        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "rex-session-outline", "version": "1"}}})
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "rex-agent-dash", "version": "1"}}})
         for line in p.stdout:
             try:
                 got = json.loads(line)
@@ -837,6 +845,15 @@ def pi(sid, tally, now):
 READERS = {"claude": claude, "codex": codex, "antigravity": antigravity, "pi": pi}
 
 
+def find(agent, sid):
+    """这场对话有没有记录了。Codex 按日期分文件夹，新对话只会在最近两天的里面。"""
+    base = {"claude": os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "codex": os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex"),
+            "pi": os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(HOME, ".pi", "agent"), "antigravity": os.path.join(HOME, ".gemini", "antigravity-cli")}[agent]
+    places = {"claude": ["projects/*/%s.jsonl"], "pi": ["sessions/*/*_%s.jsonl"], "antigravity": ["conversations/%s.db"], "codex": [
+        os.path.relpath(day, base) + "/rollout-*%s.jsonl" for day in sorted(glob.glob(os.path.join(base, "sessions", "*", "*", "*")))[-2:]]}[agent]
+    return bool(sid) and any(glob.glob(os.path.join(glob.escape(base), p % sid)) for p in places)
+
+
 def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, every=60):
     now = now or time.time()
     prices = Prices(own)
@@ -872,20 +889,15 @@ def main():
     if sys.argv[1] == "codex-quota":
         return codex_refresh()
     agent, sid = sys.argv[1], (sys.argv + ["-"])[2]
-    try:
-        asked = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
-        asked = {}
-    asked = asked if isinstance(asked, dict) else {}
+    asked = parse(sys.stdin.read()) or {}
     if agent == "quota-command":
         return custom_run(asked)
-    try:
-        state = json.loads(asked.get("state") or "null")
-    except ValueError:
-        state = None
+    sid = "" if sid == "-" else sid
+    got = measure(agent, sid, parse(asked.get("state")), asked.get("prices"), ask=asked.get("quota") is True, cwd=asked.get("cwd") or "",
+                  command=asked.get("command") or None, every=number(asked.get("every")) or 60)
+    save(os.path.join(os.path.dirname(quota_file("")), "usage", "%s-%s.json" % (agent, sid or "new")), dict(got, at=time.time()))      # 大纲收起时底栏接着用
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    json.dump(measure(agent, "" if sid == "-" else sid, state, asked.get("prices"), ask=asked.get("quota") is True, cwd=asked.get("cwd") or "",
-                      command=asked.get("command") or None, every=number(asked.get("every")) or 60), sys.stdout, ensure_ascii=False)
+    json.dump(got, sys.stdout, ensure_ascii=False)
 
 
 if __name__ == "__main__":

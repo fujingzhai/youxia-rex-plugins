@@ -427,7 +427,7 @@ class Command(Case):      # 用户自定的查额度的命令
     def test_run(self):
         got = self.run_once("printf '[{\"minutes\":300,\"used\":24,\"resets_at\":%d}]' 1800000000")
         self.assertEqual(got["limits"], [{"minutes": 300, "left": 76, "resets_at": 1800000000, "label": None, "balance": None}])
-        got = self.run_once(["/bin/sh", "-c", 'printf \'{"balance":"%s","limits":[{"minutes":43200,"left":40,"resets_at":"2027-01-01T00:00:00Z","label":"Plus","balance":2523}]}\' "$REX_OUTLINE_PROVIDER/$REX_OUTLINE_MODEL"'])
+        got = self.run_once(["/bin/sh", "-c", 'printf \'{"balance":"%s","limits":[{"minutes":43200,"left":40,"resets_at":"2027-01-01T00:00:00Z","label":"Plus","balance":2523}]}\' "$REX_DASH_PROVIDER/$REX_DASH_MODEL"'])
         self.assertEqual((got["balance"], got["limits"]), ("p/m", [{"minutes": 43200, "left": 40, "resets_at": 1798761600.0, "label": "Plus", "balance": 2523}]))
         at = got["at"]
         for bad in ("exit 3", "echo nonsense", "echo '[{\"left\":5}]'", ["/nowhere/at/all"], "echo 5", "echo '[5]'", "echo '[{\"minutes\":300,\"used\":\"x\"}]'"):      # 没跑成：留着上次的，记下原因
@@ -438,7 +438,7 @@ class Command(Case):      # 用户自定的查额度的命令
 
     def test_measure(self):      # 第一次在后台查，查完的下一轮就读得到；每个提供商和模型各存一份
         self.write(".pi/agent/settings.json", json.dumps({"defaultProvider": "x", "defaultModel": "y"}))
-        command = 'echo "[{\\"minutes\\":300,\\"left\\":7}]"; echo "$REX_OUTLINE_PROVIDER" >> "$HOME/ran"'
+        command = 'echo "[{\\"minutes\\":300,\\"left\\":7}]"; echo "$REX_DASH_PROVIDER" >> "$HOME/ran"'
         ask = lambda **more: self.ask("pi", "-", quota=True, command=command, **more)
         self.assertEqual(ask()["quotas"], [])
         path = self.watch[-1]
@@ -523,7 +523,7 @@ class Quota(Case):
             self.assertEqual(self.left(), want, (sid, used))
 
     def test_total(self):      # Claude Code 自己累计的总额，含不写进会话记录的请求
-        path = os.path.join(self.home, ".local/state/rex-session-outline/cost", SID + ".json")
+        path = os.path.join(self.home, ".local/state/rex-agent-dash/cost", SID + ".json")
 
         def feed(usd, sid=SID):
             self.feed("claude", {"session_id": sid, "cost": {"total_cost_usd": usd}})
@@ -551,7 +551,7 @@ class Quota(Case):
         feed(2, "third")      # 半年没动过的清掉
         self.assertFalse(os.path.exists(path))
         self.assertEqual(self.ask("claude")["cost"], alone)
-        self.write(".local/state/rex-session-outline/cost/%s.json" % SID, "坏的")
+        self.write(".local/state/rex-agent-dash/cost/%s.json" % SID, "坏的")
         self.assertEqual(self.ask("claude")["cost"], alone)
         feed(3)
         self.assertEqual(self.ask("claude")["cost"], [["USD", 3]])
@@ -578,7 +578,7 @@ class Quota(Case):
         self.assertEqual(feed("a", "one@example.com", .1, 4), 10)
         self.assertEqual(feed("b", "one@example.com", .9, 2), 10)      # 同一个账号，更早的窗口是旧数
         self.assertEqual(feed("c", "two@example.com", .9, 2), 90)      # 换了账号，从头记
-        with open(os.path.join(self.home, ".local/state/rex-session-outline/quota-antigravity.json")) as f:
+        with open(os.path.join(self.home, ".local/state/rex-agent-dash/quota-antigravity.json")) as f:
             self.assertNotIn("example.com", f.read())
 
     def test_expired(self):

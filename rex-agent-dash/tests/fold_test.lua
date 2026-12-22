@@ -25,7 +25,7 @@ check("只有网址照原样", f("https://x.com/ab/1", 30), "https://x.com/ab/1"
 check("省略号前不留标点", f("一二三，四五六七八九", 9, 1), "一二三…")
 check("长词只好拆开", f("abcdefghijklmnopqrstuvwxyz", 10), "abcdefghij|klmnopqrs…")
 for w = 4, 40 do
-  for _, l in ipairs(fold.fold("帮我看看 rex-session-outline，“大纲”怎么改？https://a.b/c 好（不好）。继续", w, 2, measure)) do
+  for _, l in ipairs(fold.fold("帮我看看 rex-agent-dash，“大纲”怎么改？https://a.b/c 好（不好）。继续", w, 2, measure)) do
     if measure(l) > w then check("宽 " .. w .. " 不超", l, "") end
   end
 end

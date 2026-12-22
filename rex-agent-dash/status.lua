@@ -91,6 +91,7 @@ local MAKER = {
   { "claude", "opus", "sonnet", "haiku", "fable" }, { "gpt", "codex" }, { "gemini" }, { "grok" }, { "deepseek" }, { "kimi", "moonshot" }, { "glm" }, { "qwen", "qwq" },
   { "minimax" }, { "doubao", "^seed%-" }, { "hunyuan", "^hy%d" }, { "step" }, { "mimo" }, { "ernie" },
 }
+M.RULES = { effort = EFFORT, ladder = LADDER, yuan = YUAN, maker = MAKER }      -- 底栏也照这些来，见 footer.py
 local function maker(model)
   local s = model:lower()
   for _, names in ipairs(MAKER) do for _, word in ipairs(names) do if s:find(word) then return "model_" .. names[1] end end end

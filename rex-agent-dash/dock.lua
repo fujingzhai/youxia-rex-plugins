@@ -1,5 +1,5 @@
 -- 把大纲开成右侧窄栏。按快捷键打开和自动常驻都走这里
-local ROOT = (... or "rex-session-outline.dock"):match("^(.*)%.")
+local ROOT = (... or "rex-agent-dash.dock"):match("^(.*)%.")
 local names = require(ROOT .. ".names")
 local width = require(ROOT .. ".width")
 

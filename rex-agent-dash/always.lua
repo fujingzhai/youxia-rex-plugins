@@ -1,6 +1,6 @@
 -- 常驻：标签里只有一个 agent 窗格时，自动在右侧开着大纲。always_open = false 时不载入。
 -- 随插件进程一直运行，靠 Rex 的事件得知变化，不定时查询
-local ROOT = (... or "rex-session-outline.always"):match("^(.*)%.")
+local ROOT = (... or "rex-agent-dash.always"):match("^(.*)%.")
 local dock = require(ROOT .. ".dock")
 local kinds = require(ROOT .. ".agents")
 

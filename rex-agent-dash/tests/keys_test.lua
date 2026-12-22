@@ -1,6 +1,6 @@
 -- 用假的 Rex 测按键归谁管：⌥↑⌥↓ 和打开大纲。luajit tests/keys_test.lua
 local root = arg[0]:match("^(.*)/tests/") or "."
-local NAME = "rex-session-outline"
+local NAME = "rex-agent-dash"
 local fails, count = 0, 0
 local function check(name, ok, info)
   count = count + 1
@@ -13,10 +13,12 @@ local function world(options)
     package.preload[NAME .. "." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))(NAME .. "." .. name) end
   end
   package.loaded[NAME .. ".width"] = { load = function() end }
+  package.loaded[NAME .. ".store"] = { write = function(name, data) if name == "settings.json" then told = data end end }
   local W = { panes = { a = "claude-code", b = "codex", c = "pi", d = "antigravity", sh = false }, screen = {}, outlines = {}, made = 0, calls = {}, passed = {}, ids = 0 }
   local actions = {}
   local function made(o) W.ids = W.ids + 1; local id = "o" .. W.ids; W.outlines[id] = o; return id end
   rex = {
+    json = { encode = function(x) return x end },
     plugin = function(p) W.settings = p.settings end,
     action = function(a) actions[a.name] = a.run end,
     bind = function() end, exec = function() return { ok = true } end,
@@ -57,7 +59,7 @@ local function world(options)
     },
   }
   assert(loadfile(root .. "/init.lua"))(NAME).setup(options)
-  function W.press(name, block) W.calls, W.passed = {}, {}; actions["session_outline" .. name]({ session_id = "s", block_id = block }) end
+  function W.press(name, block) W.calls, W.passed = {}, {}; actions["agent_dash" .. name]({ session_id = "s", block_id = block }) end
   function W.got() return table.concat(W.calls, ",") .. "|" .. table.concat(W.passed, ",") end
   W.made_outline = made
   return W

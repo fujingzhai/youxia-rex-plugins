@@ -11,6 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = "https://github.com/fujingzhai/youxia-rex-plugins"
 LOCAL = re.compile(r"/Users/[A-Za-z]|/home/[a-z]|/private/tmp|[A-Z]:\\Users\\")
 LUA = shutil.which("lua") or shutil.which("luajit")
+RENAMED = {"rex-session-outline": "rex-agent-dash"}      # 改过名的插件，旧目录里只有一个转到新名字的 init.lua
 errors = []
 
 
@@ -53,7 +54,10 @@ def main():
     if not LUA:
         sys.exit("需要 lua 或 luajit")
     tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\n")
-    plugins = sorted({f.split("/")[0] for f in tracked if re.fullmatch(r"rex-[^/]+/init\.lua", f)})
+    plugins = sorted({f.split("/")[0] for f in tracked if re.fullmatch(r"rex-[^/]+/init\.lua", f)} - RENAMED.keys())
+    for old, new in RENAMED.items():
+        code, out = run([LUA, "-e", 'package.preload["x.%s"] = function() return "ok" end; assert(loadfile("%s/init.lua")("x.%s") == "ok")' % (new, old, old)], ROOT)
+        expect(code == 0, "%s 没有转到 %s\n%s" % (old, new, out))
     expect(plugins, "没有发现已纳入 Git 的插件")
     home, tests = halves(read("README.md"), "首页"), []
     license_text = read("LICENSE")

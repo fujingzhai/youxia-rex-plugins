@@ -2,16 +2,17 @@
 local root = arg[0]:match("^(.*)/tests/") or "."
 local home = os.tmpname()
 os.remove(home)
-local dir = home .. "/rex-session-outline"
-os.execute("mkdir -p '" .. home .. "'")
+local dir = home .. "/rex-agent-dash"
+os.execute("mkdir -p '" .. home .. "/rex-session-outline'")
+local old = assert(io.open(home .. "/rex-session-outline/width-antigravity", "w")); old:write("0.33\n"); old:close()
 local getenv = os.getenv
 os.getenv = function(name) if name == "XDG_STATE_HOME" then return home end return getenv(name) end      -- luacheck: ignore
 rex = { exec = function(list) os.execute(("%s %s '%s'"):format(list[1], list[2], list[3])) end }
-package.preload["rex-session-outline.names"] = function() return { of = function() end } end
-for _, name in ipairs{ "width", "dock" } do
-  package.preload["rex-session-outline." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-session-outline." .. name) end
+package.preload["rex-agent-dash.names"] = function() return { of = function() end } end
+for _, name in ipairs{ "store", "width", "dock" } do
+  package.preload["rex-agent-dash." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-agent-dash." .. name) end
 end
-local width, dock = require("rex-session-outline.width"), require("rex-session-outline.dock")
+local width, dock = require("rex-agent-dash.width"), require("rex-agent-dash.dock")
 
 local count, fails = 0, 0
 local function same(name, got, want)
@@ -22,6 +23,7 @@ local function same(name, got, want)
 end
 local function write(name, s) local f = assert(io.open(dir .. "/" .. name, "w")); f:write(s); f:close() end
 
+same("改名前记的还在", width.load("antigravity"), 0.33)
 same("都没记过", width.load("claude"), nil)
 same("没记过就用设置里的", dock.share(200, "claude", 0.2), 0.2)
 width.save("claude", 0.31)
