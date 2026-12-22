@@ -419,6 +419,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 
 - 对话压缩后，被 agent 从界面上清掉的提问仍列在大纲里，但跳不过去，大纲底部会有说明。
 - agent 正开着对话框时滚不动，大纲底部会有说明。
+- 从别的电脑远程连过来时，单击不能跳转，要点两下：补的那一下点击只能发生在插件所在的电脑上。
 - Codex 恢复的长对话是分段载入的，跳到很早的提问要等几秒。
 - 金额是按公开单价估算的，与账单会有出入。Claude Code 没有接管底栏、也没有填 `quota.py` 时，压缩对话、网页搜索等不写进会话记录的请求算不进去；自定了 Claude 模型的单价，或混用了别家的模型时也一样。
 - 在别的设备或工具里用掉的 Codex 额度，最长约 6 分钟后才反映出来。
@@ -859,6 +860,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 
 - After a conversation is compacted, prompts the agent has cleared from its screen stay in the outline but cannot be reached; a note at the bottom says so.
 - The conversation cannot be scrolled while the agent has a dialog open; a note at the bottom says so.
+- When you connect from another computer, it takes two clicks to jump: the plugin can only add the extra click on the computer it runs on.
 - Codex loads long resumed conversations in parts, so jumping to a very early prompt takes a few seconds.
 - The cost is an estimate based on public prices and will differ from a bill. For Claude Code, if you have neither taken over the status line nor set up `quota.py`, requests that are not in the conversation record, such as compacting and web search, are missing; the same goes when you set your own prices for Claude models or mix in models from other companies.
 - Codex usage on other devices or in other tools can take up to about 6 minutes to show up.
