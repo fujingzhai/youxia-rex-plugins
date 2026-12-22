@@ -348,9 +348,49 @@ class Takeover(Home):
         for d in done.values():
             d["at"] = "/old"
         self.write(path, done)
-        self.assertEqual(len(self.auto()["taken"]), 4)
+        got = self.files()
+        for name in (".claude/settings.json", ".codex/config.toml", ".gemini/antigravity-cli/settings.json"):      # 假装原来在别处
+            self.write(name, json.loads(self.read(name).replace(ROOT, "/old/rex-agent-dash")) if name.endswith("json") else self.read(name).replace(ROOT, "/old/rex-agent-dash"))
+        self.assertEqual(self.auto()["taken"], [])      # 悄悄接上，不再说一遍
+        self.assertEqual(self.files(), got)
+        self.assertEqual({d["at"] for d in json.loads(self.read(path)).values()}, {ROOT})
         self.run_("--restore")
         self.assertEqual(self.files(), first)
+
+    def test_moved_after_change(self):
+        """换位置之前用户已经自己改过底栏的，照样不抢。"""
+        self.installed()
+        self.auto()
+        path, mine = ".local/state/rex-agent-dash/takeover.json", {"type": "command", "command": "new.sh"}
+        done = json.loads(self.read(path))
+        for d in done.values():
+            d["at"] = "/old"
+        self.write(path, done)
+        self.write(".claude/settings.json", dict(json.loads(self.read(".claude/settings.json")), statusLine=mine))
+        self.write(".gemini/antigravity-cli/settings.json", {"statusLine": mine})
+        self.write(".codex/config.toml", 'model = "x"\n')
+        os.unlink(os.path.join(self.home, ".pi/agent/extensions/rex-agent-dash"))
+        self.assertEqual(self.auto(), {"taken": [], "restored": [], "failed": []})
+        got = self.files()
+        self.assertEqual([got[".claude/settings.json"]["statusLine"], got[".gemini/antigravity-cli/settings.json"]["statusLine"], got[".codex/config.toml"], got["pi"]],
+                         [mine, mine, 'model = "x"\n', False])
+
+    def test_failed_once(self):
+        """没接管成的只说一次；配置没改就不再试，改好了自然接上。"""
+        def copies():
+            d = os.path.join(self.home, ".local/state/rex-agent-dash/backup")
+            return sum(len(f) for _, _, f in os.walk(d))
+        self.write(".claude/settings.json", "{坏的")
+        self.assertEqual(len(self.auto()["failed"]), 1)
+        n = copies()
+        for text in ("{坏的", "{坏的", "{还是坏的"):
+            self.write(".claude/settings.json", text)
+            self.assertEqual(self.auto(), {"taken": [], "restored": [], "failed": []})
+        self.assertLessEqual(copies(), n + 1)
+        self.assertIn("没有完成", self.run_("claude=ours").stdout)      # 手动运行总会说
+        self.write(".claude/settings.json", {})
+        self.assertEqual(self.auto()["taken"], ["Claude Code"])
+        self.assertEqual(json.loads(self.read(".local/state/rex-agent-dash/takeover.json"))["failed"], {})
 
     def test_settings(self):
         """不带参数时照 setup 里写的来；没装的不管。"""

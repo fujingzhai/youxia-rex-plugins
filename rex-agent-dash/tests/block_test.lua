@@ -2,7 +2,7 @@
 -- luajit tests/block_test.lua [起始种子] [场数]
 local root = arg[0]:match("^(.*)/tests/") or "."
 told = {}      -- 写给底栏的
-package.preload["rex-agent-dash.store"] = function() return { write = function(name, text) told[name] = text end, read = function() end, script = function(name) return name end } end
+package.preload["rex-agent-dash.store"] = function() return { write = function(name, text) told[name] = text end, read = function(name) return told[name] end, remove = function(name) told[name] = nil end, script = function(name) return name end } end
 for _, name in ipairs{ "fold", "seek", "names", "width", "status", "agents", "panel" } do
   package.preload["rex-agent-dash." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-agent-dash." .. name) end
 end
@@ -347,12 +347,16 @@ do
   check("不问别的窗格", not asked.shell)
 end
 
--- 载入后照设置接管底栏，动了哪几家写在大纲底部，过一阵撤掉
+-- 载入后照设置接管底栏，动了哪几家写在大纲底部。用户看见了才开始计时，说过就不再说
 for seed = 1, 12 do
+  told.news = seed % 2 == 0 and "上次没人看见的" or nil
   local W, self, _, run, pass = world(seed)
   local tasks, words = {}, nil
   local exec = rex.exec
-  rex.call = function() end
+  local app = { info = { kind = "app", name = "Rex" } }
+  local clients = { { info = { kind = "other", name = "Lua plugin agent-dash" } } }
+  rex.call = function(name) if name == "session.list_clients" then return { clients = clients } end end
+  W.view = { session_id = "s", active_window_id = "别的", windows = { { window_id = "这个", layers = { { blocks = { { block_id = "me" } } } } } } }
   rex.after = function(s, f) tasks[#tasks + 1] = { s, f } end
   rex.exec = function(argv, opts)
     if argv[4] ~= "auto" then return exec(argv, opts) end
@@ -373,9 +377,27 @@ for seed = 1, 12 do
     check("说接管了哪几家", drawn:find("已接管底栏：ClaudeCode", 1, true) or drawn:find("读取会话记录失败", 1, true) or size[2] < 10, drawn)      -- 出了错先说错在哪
     pass(1)
   end
-  check("过一阵撤掉", tasks[n + 1] and tasks[n + 1][1] == 180)
-  tasks[n + 1][2]()
-  check("撤掉了", not table.concat(W.draw("提示"), ""):find("接管", 1, true))
+  local function says()
+    W.W, W.H = 37, 40
+    local t = table.concat(W.draw("提示"), ""):gsub("%s", "")
+    return t:find("已接管底栏", 1, true) and true or t:find("读取会话记录失败", 1, true) and "出错" or false, t
+  end
+  local function wait(s, want, why)
+    for _ = 1, s do pass(1); says() end
+    local got, t = says()
+    check(why, got == want or got == "出错", t)
+  end
+  wait(400, true, "没人连着，一直留着")
+  check("没人看见，文件也留着", told.news and told.news:find("已接管底栏：Claude Code、Pi", 1, true), told.news)
+  check("上次没说完的接着说", seed % 2 == 1 or told.news:find("上次没人看见的", 1, true) == 1, told.news)
+  clients[2] = app
+  wait(400, true, "在别的标签里，也留着")
+  check("文件还在", told.news)
+  W.view.active_window_id = "这个"
+  wait(60, true, "看见以后再留一阵")
+  check("说过了，重新载入不再说", told.news == nil or select(1, says()) == "出错", told.news)
+  wait(260, false, "过一阵撤掉")
+  wait(300, false, "不再出现")
 end
 
 print(count .. " 项，失败 " .. fails)

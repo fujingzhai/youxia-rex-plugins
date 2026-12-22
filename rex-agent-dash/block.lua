@@ -29,8 +29,9 @@ local SHARE = 0.45       -- 用量最多占窗格高度的比例
 local SPARE = 300        -- 不显示、只管跳转的那种，这么多秒没人按就关掉
 local ALIVE = 20         -- 每隔几秒告诉底栏一次大纲还开着
 local LOW = 12           -- 窗格矮于这么多行就不写用量
-local TOLD = 180         -- 接管了底栏，这件事说几秒
-local news               -- 对所有大纲说的话
+local TOLD = 180         -- 接管了底栏，这件事从用户看见起说几秒
+local HEARD = 10         -- 在眼前停了这么多秒，就算说过了，重新载入也不再说
+local news               -- 要说的话 { text, since = 什么时候开始看见的 }
 
 local style = rex.tui.style
 local dim, warn = style{ dim = true }, style{ fg = "red" }
@@ -368,6 +369,30 @@ hear("terminal.program_status_changed", function(me, e)
   c.state = state
 end)
 
+-- 接管底栏的事只说一次：画在用户眼前了才开始计时。在别的标签里、没人连着的会话里都不算
+local function heard(self)
+  if not news or self.cache.told ~= news then return end
+  local now = rex.time.monotonic()
+  if not news.since then
+    local view = rex.session.view()
+    local got = view and rex.call("session.list_clients", { session_id = view.session_id })
+    local someone
+    for _, one in ipairs(got and got.clients or {}) do      -- 插件自己也在名单里，不算
+      if not tostring(one.info and one.info.name):find("^Lua plugin") then someone = true end
+    end
+    for _, w in ipairs(someone and view.windows or {}) do
+      if w.window_id == view.active_window_id then
+        for _, layer in ipairs(w.layers or {}) do
+          for _, b in ipairs(layer.blocks or {}) do if b.block_id == self.id then news.since = now end end
+        end
+      end
+    end
+  elseif now - news.since >= HEARD and not news.kept then
+    news.kept = true
+    store.remove("news")
+  end
+end
+
 local ready      -- 提问头一次读完，补上之前按的
 
 function List:create()
@@ -397,6 +422,7 @@ function List:create()
     measure(me)
     tone(me)
     me:every(CHECK, measure)
+    me:every(CHECK, heard)
     me:every(TONE, tone)
   end)
 end
@@ -694,12 +720,14 @@ function List:draw(frame)
   if HEAD > 0 then top_line(self, frame, w, set) end
   local note = c.note or c.failed
   local foot = note and { warn(fold.fold(note, w - 2, 1, text.width)[1]) } or {}      -- 写在列表底下的话
-  if news and not note then
-    foot = fold.fold(news, math.max(4, w - 2), 6, text.width)
+  if news and news.since and rex.time.monotonic() - news.since >= TOLD then news = nil end
+  c.told = news and not note and h - HEAD >= 4 and news or nil
+  if c.told then
+    foot = fold.fold(news.text, math.max(4, w - 2), 6, text.width)
     for i, l in ipairs(foot) do foot[i] = dim(l) end
   end
   if n == 0 then
-    for i, l in ipairs((note or news) and text.wrap(note or news, math.max(4, w - 4)) or {}) do
+    for i, l in ipairs((note or c.told) and text.wrap(note or news.text, math.max(4, w - 4)) or {}) do
       if HEAD + i <= h then frame:print(3, HEAD + i, dim(l)) end
     end
     return
@@ -791,7 +819,7 @@ end
 
 rex.after(1, function() sweep() end)
 
--- 照设置接管各家的底栏，做过的不会再做。动了哪几家，在大纲底部说一声
+-- 照设置接管各家的底栏，做过的不会再做。动了哪几家，在大纲底部说一声；还没人看见就留着，下次载入接着说
 rex.after(2, function()
   local words = { PYTHON, "-I", store.script("takeover.py") or "takeover.py", "auto" }
   for _, who in ipairs(kinds.LIST) do
@@ -805,9 +833,11 @@ rex.after(2, function()
     local list = got[kind] or {}
     if #list > 0 then said[#said + 1] = ({ "已接管底栏：", "已还原底栏：", "底栏没有接管成功：" })[i] .. table.concat(list, "、") .. (i == 1 and "。新开的会话生效，不想要就把 footer 设为 false" or "") end
   end
+  local left = store.read("news")
+  if left and left ~= "" and #(got.restored or {}) == 0 then table.insert(said, 1, left) end      -- 又还原了，前面的就不用说了
   if #said == 0 then return end
-  news = table.concat(said, "；")
-  rex.after(TOLD, function() news = nil end)
+  news = { text = table.concat(said, "；") }
+  store.write("news", news.text)
 end)
 rex.after(3, function() tell(true) end)      -- 重新载入后，上次没收尾的不算数
 if always then always.start() end

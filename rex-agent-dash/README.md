@@ -169,7 +169,7 @@ agents = {
 
 右侧的大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。标签分了栏、窗口太窄、大纲被你收起，或 `always_open` 设成了 `false`，都算没开着。
 
-插件载入时自动接管，新开的会话生效；Pi 已开着的会话执行 `/reload` 即可。动了哪几家，大纲底部会写明。怎么接管由 `footer` 决定：
+插件载入时自动接管，新开的会话生效；Pi 已开着的会话执行 `/reload` 即可。动了哪几家，大纲底部会提示一次：你看到以后三分钟撤掉，之后不再出现。怎么接管由 `footer` 决定：
 
 | `footer` | 效果 |
 |---|---|
@@ -189,7 +189,7 @@ agents = {
 
 有的底栏脚本除了显示还做别的事，比如改标签标题、记录日志。Antigravity 的脚本接管后照常运行，只是不显示它的输出；Claude Code 的不再运行，需要它就用 `"keep"`。
 
-每家只接管一次。之后你自己又改了 agent 的底栏配置，插件不会改回去；想重新接管，运行一次 `python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py`。
+每家只接管一次。之后你自己又改了 agent 的底栏配置，插件不会改回去；没接管成功的也只提示一次，那家的配置改动后会自动再试。想重新接管，运行一次 `python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py`。
 
 内容分成四组：模型与思考档位、token 与速度、上下文与额度、金额。宽的窗格写成一行；放不下时只在组与组之间折行，先是前两组一行、后两组一行，再窄就让模型单独一行。圆环在这里改成细线条，`gauge = "text"` 时只写数字；金额右边没有细柱。[显示哪些](#显示哪些内容)、文字和颜色都与大纲用同一套设置。
 
@@ -587,7 +587,7 @@ The command runs only while an outline is open or the status line shows the figu
 
 While the outline on the right is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The outline counts as not open when the tab is split, the window is too narrow, you closed it, or `always_open` is `false`.
 
-The plugin takes over when it loads, and new sessions show it; in a Pi session that is already open, run `/reload`. A note at the bottom of the outline says which agents were changed. `footer` decides how:
+The plugin takes over when it loads, and new sessions show it; in a Pi session that is already open, run `/reload`. A note at the bottom of the outline says once which agents were changed; it goes away three minutes after you see it and does not come back. `footer` decides how:
 
 | `footer` | Effect |
 |---|---|
@@ -607,7 +607,7 @@ agents = {
 
 Some status line scripts do more than display, such as setting the tab title or keeping a log. In Antigravity your script keeps running and only its output is hidden; in Claude Code it no longer runs, so use `"keep"` if you need it.
 
-Each agent is taken over only once. If you later change its status line settings yourself, the plugin does not change them back. To take over again, run `python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py`.
+Each agent is taken over only once. If you later change its status line settings yourself, the plugin does not change them back. A failed attempt is also reported only once, and is retried after that agent's settings change. To take over again, run `python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py`.
 
 The figures form four groups: model and reasoning effort, tokens and speed, context and limits, cost. A wide pane shows them on one line. When they do not fit, lines break only between groups: first two groups on each line, and in a narrower pane the model gets its own line. The rings become thin lines here, or numbers only with `gauge = "text"`, and there are no bars next to the cost. [What is shown](#what-is-shown), the labels and the colors follow the same settings as the outline.
 

@@ -42,6 +42,8 @@ function M.write(name, text)
   return os.rename(path .. ".new", path) ~= nil
 end
 
+function M.remove(name) os.remove(M.dir() .. "/" .. name) end
+
 -- 0.11 以前插件叫 rex-session-outline，文件夹还没有就把旧的改名接着用
 os.rename(home() .. "/rex-session-outline", M.dir())
 

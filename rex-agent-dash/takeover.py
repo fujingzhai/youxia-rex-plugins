@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))      # 不解开软链，挪了仓库也不受影响
 sys.path.insert(0, HERE)
@@ -61,6 +62,14 @@ class Agent:
     def there(self):
         return os.path.isdir(os.path.dirname(self.path))
 
+    def stamp(self):
+        """配置文件的指纹，看它改没改过。"""
+        try:
+            with open(self.path, "rb") as f:
+                return zlib.crc32(f.read())
+        except OSError:
+            return 0
+
     def backup(self):
         if os.path.isfile(self.path):
             folder = os.path.join(quota.folder(), "backup", time.strftime("%Y%m%d-%H%M%S"))
@@ -83,6 +92,11 @@ class Agent:
                 return f.read()
         except FileNotFoundError:
             return ""
+
+
+    def dropped(self):
+        """接管之后，用户自己又换掉了。"""
+        return False
 
 
 class Settings(Agent):
@@ -122,6 +136,10 @@ class Claude(Settings):
         dirs = ((d.get("env") or {}).get(Claude.DIRS) or "").split(":")
         return [x for x in dirs if x and not re.search(r"rex-agent-dash/claude/?$", x)]
 
+    def dropped(self):
+        d = self.load()
+        return len(self.others(d)) == len([x for x in ((d.get("env") or {}).get(self.DIRS) or "").split(":") if x])
+
     def apply(self, choice):
         d = self.load()
         old, mine = d.get("statusLine"), self.theirs(d)
@@ -153,6 +171,9 @@ class Antigravity(Settings):
     def where(self):
         return os.path.join(HOME, ".gemini", "antigravity-cli", "settings.json")
 
+    def dropped(self):
+        return "rex-agent-dash/footer.py" not in str((self.load().get("statusLine") or {}).get("command"))
+
     def apply(self, choice):
         """原来的命令一直照常运行，它可能还管着标签标题之类的事；换成我们的，只是不显示它的输出。"""
         d = self.load()
@@ -166,7 +187,7 @@ class Antigravity(Settings):
 
     def restore(self, undo):
         d = self.load()
-        if "rex-agent-dash/footer.py" not in str((d.get("statusLine") or {}).get("command")):      # 用户后来自己换掉了
+        if self.dropped():
             return
         if undo.get("statusLine"):
             d["statusLine"] = undo["statusLine"]
@@ -205,6 +226,9 @@ class Codex(Agent):
             if r.returncode:
                 self.write(before)
                 raise ValueError("Codex 读不了改好的 config.toml，已改回原样：" + (r.stderr.strip().splitlines() or [""])[-1])
+
+    def dropped(self):
+        return self.LINE not in self.read()
 
     def apply(self, choice):
         before, text = self.read(), self.bare()
@@ -256,6 +280,9 @@ class Pi(Agent):
                             break
         return "、".join(found)
 
+    def dropped(self):
+        return not os.path.islink(self.link())
+
     def apply(self, choice):
         link = self.link()
         os.makedirs(os.path.dirname(link), exist_ok=True)
@@ -280,6 +307,7 @@ def settle(agent, want, done, again):
     """把一家调成想要的样子。返回做了什么：taken、restored，或 None 表示不用动。
 
     接管只做一次。之后用户自己又改了配置，就随他去；要再接管，手动运行一次本程序。
+    插件挪了位置会悄悄接到新的地方，不算又接管一次。
     """
     had = done.get(agent.key)
     if had and had["choice"] != want:      # 换了选法，先回到最初的样子
@@ -289,15 +317,17 @@ def settle(agent, want, done, again):
         usage.save(record(), done)
     if want == SKIP:
         return "restored" if had else None
-    if had and had["choice"] == want and had.get("at") == HERE and not again:
+    same = bool(had) and had["choice"] == want and not again
+    if same and (had.get("at") == HERE or agent.dropped()):
         return None
     if want == KEEP and not agent.hides and agent.now() or agent.least and version(agent.program) < agent.least:
         return None
     agent.backup()
-    undo = agent.apply(want)      # 插件挪了位置会再接一次，最初的样子仍以头一回记的为准
+    keep = same and want == OURS and agent.key == "claude" and agent.now()      # 挪位置之前，用户自己又设了一条
+    undo = agent.apply(KEEP if keep else want)      # 再接一次时，最初的样子仍以头一回记的为准
     done[agent.key] = {"choice": want, "undo": (done.get(agent.key) or {}).get("undo", undo), "at": HERE}
     usage.save(record(), done)
-    return "taken"
+    return None if same else "taken"
 
 
 def wanted():
@@ -320,11 +350,20 @@ def main(words):
         done = usage.load(record()) or {}
         for key, want in ({key: SKIP for key in names or AGENTS} if back else picked or wanted()).items():
             agent = AGENTS[key]()
+            lost, mark = done.get("failed") or {}, "%s %08x" % (want, agent.stamp())
+            if auto and lost.get(key) == mark:      # 上次没成，配置也没改过，再试还是一样
+                continue
             try:
                 did = settle(agent, want, done, not auto) if agent.there() else None
             except (OSError, ValueError, subprocess.SubprocessError) as e:
-                out["failed"].append("%s：%s" % (agent.name, e))
+                if not auto or key not in lost:      # 没成也只说一次，之后悄悄地试
+                    out["failed"].append("%s：%s" % (agent.name, e))
+                done["failed"] = dict(lost, **{key: mark})
+                usage.save(record(), done)
                 continue
+            if key in lost:
+                done["failed"] = {k: v for k, v in lost.items() if k != key}
+                usage.save(record(), done)
             if did:
                 out[did].append(agent.name)
     if auto:
