@@ -2,29 +2,35 @@
 local M = {}
 local max, min = math.max, math.min
 
--- 能显示的数据，默认要不要。缓存读取由输入和命中率就能算出来，默认不显示
+-- 能显示的数据，默认要不要
 M.SHOW = {
-  workspace = true, model = true, effort = true, input = true, output = true, speed = true,
-  cache_read = false, cache_hit = true, context = true, cost = true, five_hour = true, week = true,
+  workspace = true, model = true, provider = true, effort = true, input = true, cache_read = true, cache_hit = true, output = true, speed = true,
+  context = true, cost = true, five_hour = true, week = true, balance = true,
 }
--- 标在数字旁边的字
+-- 标在数字旁边的字。上下文和额度默认不标：圆环的次序固定，下面写的总量和重置时间也认得出来
 M.LABELS = {
-  input = "↑", output = "↓", speed = "TPS", cache_read = "R", cache_hit = "CH", context = "CTX", cost = "API", five_hour = "H", week = "W",
+  input = "↑", cache_read = "", cache_hit = "◎", output = "↓", speed = "↯", context = "", five_hour = "", week = "", cost = "≈", balance = "¤",
 }
 
 -- 青绿黄橙红表示好坏，在哪一项里意思都一样：青极好，绿正常，黄留意，橙偏糟，红该处理了。
 -- 各项档数不同，只是从这条色阶上各取几格。思考档位是自己选的，不分好坏，另用一组冷色，越高越浓。
--- 模型名按出品方配色，几个颜色从左到右渐变
+-- 模型名按出品方配色，几个颜色从左到右渐变，取自各家的图标和拟人形象
 M.COLORS = {
   dark = {
     red = "#f0686a", orange = "#f08f47", yellow = "#ebd060", green = "#84d17c", teal = "#5ed0c7", dim = "#7d8494", track = "#454b57",
     effort_low = "#7d8494", effort_medium = "#8f9cb3", effort_high = "#75aef5", effort_xhigh = "#a791fa", effort_max = "#e377ce",
-    model_claude = { "#ffb48a", "#f07f8f" }, model_gpt = { "#7be0c3", "#74a8ff" }, model_gemini = { "#6ea8ff", "#b48cff", "#ff8fb0" }, model_other = { "#8fb4ff", "#6fd6ef" },
+    model_claude = { "#ffb48a", "#f07f8f" }, model_gpt = { "#7be0c3", "#74a8ff" }, model_gemini = { "#6ea8ff", "#b48cff", "#ff8fb0" }, model_grok = { "#f2f4f8", "#8f9ab0" },
+    model_deepseek = { "#7289ff", "#8fdcff" }, model_kimi = { "#eef2ff", "#4f9fff" }, model_glm = { "#4fa3ff", "#8f86ff" }, model_qwen = { "#8583ff", "#d58cff" },
+    model_minimax = { "#ff5fa2", "#ff9360" }, model_doubao = { "#7f8fff", "#c08fff", "#5fe3c8" }, model_hunyuan = { "#4a90ff", "#45dcff" }, model_step = { "#5b9dff", "#8af0c8" },
+    model_mimo = { "#ff8a3d", "#ffd28a" }, model_ernie = { "#5f95ff", "#ff7f8c" }, model_other = { "#8fb4ff", "#6fd6ef" },
   },
   light = {
     red = "#be222a", orange = "#c65e0b", yellow = "#94780a", green = "#36822f", teal = "#0b7f7f", dim = "#8a8a85", track = "#d6d4cb",
     effort_low = "#8a8a85", effort_medium = "#707b8d", effort_high = "#2a6ac0", effort_xhigh = "#6b40c9", effort_max = "#b72494",
-    model_claude = { "#c8501e", "#b0305a" }, model_gpt = { "#0b7a62", "#2356c4" }, model_gemini = { "#1f5fd0", "#7a3fd0", "#c22f6e" }, model_other = { "#2f55c8", "#0b7f9c" },
+    model_claude = { "#c8501e", "#b0305a" }, model_gpt = { "#0b7a62", "#2356c4" }, model_gemini = { "#1f5fd0", "#7a3fd0", "#c22f6e" }, model_grok = { "#1f2530", "#6b7587" },
+    model_deepseek = { "#3350e0", "#0f82b8" }, model_kimi = { "#22283c", "#0f6fe0" }, model_glm = { "#1a6fd8", "#504af4" }, model_qwen = { "#3a3fe0", "#9a35d0" },
+    model_minimax = { "#cc1470", "#cf4a1c" }, model_doubao = { "#1e37fc", "#8a45e8", "#0b8570" }, model_hunyuan = { "#0055e9", "#0082b0" }, model_step = { "#1f62d8", "#128560" },
+    model_mimo = { "#d15400", "#a06c00" }, model_ernie = { "#0a51c3", "#c4303f" }, model_other = { "#2f55c8", "#0b7f9c" },
   },
 }
 local EFFORT = { none = "low", off = "low", minimal = "low", low = "low", medium = "medium", xhigh = "xhigh", max = "max", ultra = "max", persistent = "max" }
@@ -80,10 +86,14 @@ function M.palette(colors, style)
   end })
 end
 
-local MAKER = { { "claude", "opus", "sonnet", "haiku", "fable" }, { "gpt", "codex" }, { "gemini" } }
+-- 模型名里有哪个词就是哪家的
+local MAKER = {
+  { "claude", "opus", "sonnet", "haiku", "fable" }, { "gpt", "codex" }, { "gemini" }, { "grok" }, { "deepseek" }, { "kimi", "moonshot" }, { "glm" }, { "qwen", "qwq" },
+  { "minimax" }, { "doubao", "^seed%-" }, { "hunyuan", "^hy%d" }, { "step" }, { "mimo" }, { "ernie" },
+}
 local function maker(model)
   local s = model:lower()
-  for _, names in ipairs(MAKER) do for _, word in ipairs(names) do if s:find(word, 1, true) then return "model_" .. names[1] end end end
+  for _, names in ipairs(MAKER) do for _, word in ipairs(names) do if s:find(word) then return "model_" .. names[1] end end end
   return "model_other"
 end
 
@@ -96,6 +106,12 @@ local function count(n)
   if n < 9.95e6 then return ("%.1fM"):format(n / 1e6) end
   if n < 9.995e8 then return ("%.0fM"):format(n / 1e6) end
   return ("%.1fB"):format(n / 1e9)
+end
+
+-- 余额：数字写短，文字照抄
+local function balance(v)
+  if type(v) ~= "number" then return tostring(v) end
+  return v >= 1e4 and count(v) or v % 1 == 0 and ("%d"):format(v) or ("%.2f"):format(v)
 end
 
 local function money(v) return (v < 1000 and "%.2f" or "%.0f"):format(v) end
@@ -136,13 +152,16 @@ function M.items(u, set, now)
   end
   local d = { nums = {}, cost = {}, gauges = {}, cost_label = labels.cost }
   local function add(name, row, least, value, tight, short)
-    if show[name] then
-      table.insert(d.nums, { label = labels[name], row = row, least = least, value = value or { "--", "dim" }, tight = tight or least, short = short })
-    end
+    if not show[name] then return end
+    d.nums[#d.nums + 1] = { label = labels[name], row = row, least = least, value = value or { "--", "dim" }, tight = tight or least, short = short }
+    return d.nums[#d.nums]
   end
   local function tokens(n) return { count(n), n == 0 and "dim" or nil } end
 
-  if show.model and u.model then d.model = { u.model, maker(u.model) } end
+  local provider = show.provider and u.provider and (set.names[u.provider] or u.provider) or ""
+  if show.model and u.model then
+    d.model = { set.names[u.model] or u.model, maker(u.model), provider ~= "" and "(" .. provider .. ")" or nil }
+  end
   if show.effort and u.effort then
     local level = set.effort == "bar" and u.level or {}
     d.effort = { text = u.effort, color = "effort_" .. (EFFORT[u.effort] or "high"), at = level[1], of = level[2] }
@@ -150,11 +169,12 @@ function M.items(u, set, now)
 
   local seen = u.input + u.cache_read
   local hit = seen > 0 and 100 * u.cache_read / seen
-  add("input", 1, 4, tokens(u.input))
-  add("output", 1, 4, tokens(u.output))
-  add("cache_read", 1, 4, tokens(u.cache_read))
+  local input, read = add("input", 1, 4, tokens(u.input)), "(" .. labels.cache_read .. count(u.cache_read) .. ")"
+  if not input then add("cache_read", 1, 6, { read, "dim" })
+  elseif show.cache_read and u.cache_read > 0 then input.more = { read, "dim" } end      -- 从缓存读取的，括注在输入后面
+  add("cache_hit", 1, 5, hit and { percent(hit), tier("cache_hit", hit) }, 3, hit and math.floor(hit) .. "%")
+  add("output", 2, 4, tokens(u.output))
   add("speed", 2, 3, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) })
-  add("cache_hit", 2, 5, hit and { percent(hit), tier("cache_hit", hit) }, 3, hit and math.floor(hit) .. "%")
 
   if show.cost then
     for _, c in ipairs(u.cost or {}) do
@@ -167,8 +187,11 @@ function M.items(u, set, now)
   if show.context then
     local g = { name = labels.context, room = 4 }
     if u.size and u.size > 0 then
-      local used = max(0, min(100, math.floor(100 * u.used / u.size + 0.5)))
-      g.value, g.color, g.note = set.context == "used" and used or 100 - used, tier("context", 100 - used), count(u.size)
+      g.note = count(u.size)
+      if u.used then      -- 刚压缩过，要等下一次回复才知道占了多少
+        local used = max(0, min(100, math.floor(100 * u.used / u.size + 0.5)))
+        g.value, g.color = set.context == "used" and used or 100 - used, tier("context", 100 - used)
+      end
     end
     d.gauges[1] = g
   end
@@ -178,13 +201,15 @@ function M.items(u, set, now)
       local live = not q.resets_at or q.resets_at > now      -- 过了重置时刻就是满额
       local left = live and q.left or 100
       local label = labels[name]
-      if q.minutes ~= 300 and q.minutes ~= 10080 then      -- 套餐用了别的周期，照实写
+      if q.label then label = q.label
+      elseif label ~= "" and q.minutes ~= 300 and q.minutes ~= 10080 then      -- 套餐用了别的周期，照实写
         label = q.minutes < 1440 and ("%.0fh"):format(q.minutes / 60) or ("%.0fd"):format(q.minutes / 1440)
       end
       d.gauges[#d.gauges + 1] = { name = label, value = set.quota == "used" and 100 - left or left, color = tier("quota", left),
         note = live and q.resets_at and remain(q.resets_at - now) or nil, room = 5 }
     end
   end
+  if show.balance and u.balance then d.balance = { label = labels.balance, value = { balance(u.balance) } } end
   return d
 end
 

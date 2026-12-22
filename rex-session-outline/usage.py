@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """算一场对话的用量：模型、token、速度、金额、上下文和订阅额度。
 
-用法：usage.py claude|codex|antigravity 会话ID|-
-标准输入：{"state": 上次输出里的 state 或 null, "prices": 用户自定的单价或 null, "quota": 要不要额度, "cwd": 工作目录}
+用法：usage.py claude|codex|antigravity|pi 会话ID|-
+标准输入：{"state": 上次输出里的 state 或 null, "prices": 用户自定的单价或 null, "quota": 要不要额度, "cwd": 工作目录,
+          "command": 用户自定的查额度的命令或 null, "every": 隔多少秒查一次}
 输出：{"state": 交给下次的进度, "watch": [变了就该重算的文件], "status": {…}}
 会话记录只读新增的部分，读到哪里记在 state 里，由调用方保管。
 
-usage.py codex-quota：请 Codex 查一次额度，存进 quota-codex.json。由上面的用法在后台启动。
+usage.py codex-quota：请 Codex 查一次额度，存进 quota-codex.json。
+usage.py quota-command：运行用户自定的命令，存下它给出的额度。这两种由上面的用法在后台启动。
 """
 import fnmatch
 import glob
@@ -14,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -29,6 +32,7 @@ SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入
 WEEK = 7 * 86400
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]      # 查不到某个模型有几档思考时按这个
 ASK = 300             # Codex 的额度旧了这么多秒就再查一次
+PATIENCE = 20        # 自定的命令最多跑这么多秒
 TAIL = 256 * 1024    # 从别的 Codex 会话末尾读这么多，找最近一次额度
 
 
@@ -127,7 +131,7 @@ class Prices:
 # ---- 累计 ----
 
 class Tally:
-    ask, cwd = False, ""      # 准不准请 Codex 查额度；窗格的工作目录，记录里没有时用
+    ask, cwd, provider, key = False, "", "", ""      # 准不准请 Codex 查额度；窗格的工作目录，记录里没有时用；模型是哪个提供商的；速度记在哪个名下
 
     def __init__(self, sid, state, prices):
         self.prices = prices
@@ -158,13 +162,13 @@ class Tally:
                     if isinstance(record, dict):
                         yield record, mine
 
-    def add(self, model, at, fresh, write, write_1h, read, out, fast=False, tokens=True):
+    def add(self, model, at, fresh, write, write_1h, read, out, fast=False, tokens=True, spent=None):
         if tokens:
             for i, n in enumerate((fresh + write + write_1h, out, read)):
                 self.s["sum"][i] += n
         if not (fresh or write or write_1h or read or out):
             return
-        got = self.prices.cost(model or "", at or time.time(), fresh, write, write_1h, read, out, fast)
+        got = self.prices.cost(model or "", at or time.time(), fresh, write, write_1h, read, out, fast) or spent      # spent 是记录里现成的金额
         if got:
             self.s["cost"][got[0]] = self.s["cost"].get(got[0], 0) + got[1]
         else:
@@ -226,6 +230,67 @@ def saved_quotas(agent, group, now):
             if not resets or now - resets < WEEK:      # 过期一周还没有新消息，多半是换了套餐
                 out.append(window(w["left"], resets, minutes, now))
     return out
+
+
+# 用户自定的来源：一条命令，把额度写成 JSON 打印出来。放到后台跑，结果按 agent、提供商、模型分开存，下一轮就读得到
+
+def custom_quotas(command, every, who, now):
+    """返回 (额度, 余额, 存在哪个文件)。旧了就在后台再查一次。"""
+    path = quota_file("%s-%08x" % (who["AGENT"], zlib.crc32(json.dumps([command, who["PROVIDER"], who["MODEL"]]).encode())))
+    saved = load(path) or {}
+    at = number(saved.get("at"))
+    if now - max(at, number(saved.get("asked"))) >= max(every, PATIENCE + 5):
+        save(path, dict(saved, asked=now))
+        p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "quota-command"], stdin=subprocess.PIPE,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        with p.stdin:
+            p.stdin.write(json.dumps({"command": command, "path": path, "who": who}).encode())
+    if now - at >= WEEK:
+        return [], None, path
+    return [dict(window(w["left"], w["resets_at"], w["minutes"], now), label=w["label"]) for w in saved.get("limits") or []], saved.get("balance"), path
+
+
+def custom_run(asked):
+    """跑一次命令。跑不成就留着上次的结果，把原因记在 error 里。"""
+    command, path = asked["command"], asked["path"]
+    words = ["/bin/sh", "-c", command] if isinstance(command, str) else [os.path.expanduser(w) for w in command]
+    places = [os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin", os.path.join(HOME, ".local", "bin")]
+    env = dict(os.environ, PATH=os.pathsep.join(filter(None, places)), **{"REX_OUTLINE_" + k: v for k, v in asked["who"].items()})
+    found, error = None, None
+    try:
+        p = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=HOME, env=env, start_new_session=True)
+        try:
+            out, wrong = p.communicate(timeout=PATIENCE)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+            raise ValueError("%d 秒还没跑完" % PATIENCE)
+        if p.returncode:
+            raise ValueError("退出码 %d：%s" % (p.returncode, wrong.decode(errors="replace").strip()[-300:]))
+        found = custom_read(json.loads(out))
+    except (OSError, ValueError, TypeError) as e:
+        error = str(e) or type(e).__name__
+    saved = load(path) or {}
+    save(path, dict(saved, error=error) if error else dict(found, asked=saved.get("asked"), at=time.time()))
+
+
+def custom_read(got):
+    """命令打印的内容：一列额度，或 {"limits": 一列额度, "balance": 余额}。"""
+    got = {"limits": got} if isinstance(got, list) else got
+    rows = (got.get("limits") or []) if isinstance(got, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(w, dict) for w in rows):
+        raise ValueError("要打印一列额度，或 {\"limits\": …, \"balance\": …}")
+    limits, balance = [], got.get("balance")
+    for w in rows:
+        minutes, left, resets = w.get("minutes"), w.get("left"), w.get("resets_at")
+        if left is None and w.get("used") is not None:
+            left = 100 - w["used"]
+        if not number(minutes) or left is None or number(left) != left:
+            raise ValueError("额度要有 minutes，和 left 或 used：%s" % json.dumps(w, ensure_ascii=False))
+        resets = stamp(resets) if isinstance(resets, str) else number(resets)
+        limits.append({"minutes": minutes, "left": left, "resets_at": resets / 1000 if resets and resets > 1e11 else resets or None,
+                       "label": str(w["label"])[:8] if w.get("label") else None})
+    return {"limits": limits, "balance": balance if number(balance) or isinstance(balance, str) and balance else None}
 
 
 # ---- 各家 ----
@@ -663,31 +728,109 @@ def antigravity(sid, tally, now):
     return tally, watch + [quota_file("antigravity")], label or s.get("model") or "", 200000 if group == "3p" else 1048576, saved_quotas("antigravity", group, now), EFFORTS[:3 if re.search("claude|carbon", label, re.I) else 4]
 
 
-READERS = {"claude": claude, "codex": codex, "antigravity": antigravity}
+PI_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
-def measure(agent, sid, state, own, now=None, ask=False, cwd=""):
+def pi_model(base, provider, model):
+    """这个模型的名称、上下文总量和思考档位，从 Pi 自己存的几份模型表里找；同一项以后面的为准。"""
+    out, other = {}, {}
+
+    def take(group, rows):
+        for m in rows if isinstance(rows, list) else []:
+            if isinstance(m, dict) and m.get("id") == model:
+                (out if m.get("provider", group) == provider else other).update(m)
+    for path in [os.path.join(base, "models-store.json")] + sorted(glob.glob(os.path.join(base, "*-models-cache.json"))):
+        got = load(path)
+        for group, v in (got if isinstance(got, dict) else {}).items():
+            take(group, v if group == "models" else v.get("models") if isinstance(v, dict) else None)
+    mine = ((load(os.path.join(base, "models.json")) or {}).get("providers") or {}).get(provider) or {}
+    for m in mine.get("models") or []:
+        take(provider, [dict({"contextWindow": 128000}, **m)])      # 没写总量时 Pi 按这个算
+    change = (mine.get("modelOverrides") or {}).get(model) or {}
+    levels = dict(out.get("thinkingLevelMap") or {}, **change.get("thinkingLevelMap") or {})
+    return dict(out or other, **dict(change, thinkingLevelMap=levels) if out else change)
+
+
+def pi(sid, tally, now):
+    base = os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(HOME, ".pi", "agent")
+    paths = glob.glob(os.path.join(glob.escape(base), "sessions", "*", "*_%s.jsonl" % sid)) if sid else []
+    s, path = tally.s, max(paths, key=os.path.getmtime) if paths else None
+    for d, mine in tally.lines(path, (b'"usage"', b'"type":"session"', b'"model_change"', b'"thinking_level_change"', b'"compaction"')) if path else ():
+        kind, m = d.get("type"), d.get("message") or {}
+        if kind == "session":
+            s.setdefault("cwd", d.get("cwd"))
+        elif kind == "model_change":
+            s.update(provider=d.get("provider"), model=d.get("modelId"), guess=False)
+        elif kind == "thinking_level_change":
+            s["effort"] = d.get("thinkingLevel")
+        elif kind == "compaction":      # 压缩之后占了多少，要等下一次回复才知道
+            s["used"] = None
+        u = m.get("usage") if kind == "message" else d.get("usage")
+        if not isinstance(u, dict):
+            continue
+        reply = m.get("role") == "assistant"
+        model = (m.get("model") if reply else m.get("model") or d.get("model")) or s.get("model") or ""
+        if m.get("responseModel") and not tally.prices.rules(model):      # 自动选模型的，按实际用的那个算
+            model = m["responseModel"]
+        fresh, write, read, out = (number(u.get(k)) for k in ("input", "cacheWrite", "cacheRead", "output"))
+        hour = min(write, number(u.get("cacheWrite1h")))
+        spent = number((u.get("cost") or {}).get("total"))      # Pi 自己按美元单价算好的
+        end, start = stamp(d.get("timestamp")), number(m.get("timestamp")) / 1000
+        tally.add(model, start or end, fresh, write - hour, hour, read, out, spent=("USD", spent) if spent > 0 else None)
+        if reply:
+            s.update(provider=m.get("provider"), model=m.get("model"), effort=m.get("thinkingLevel") or s.get("effort"), guess=False)
+            if m.get("stopReason") in ("stop", "toolUse", "length") and start and end:
+                tally.pace("%s/%s" % (s["provider"], s["model"]), out, end - start)
+            if m.get("stopReason") not in ("error", "aborted") and fresh + write + read + out:
+                s["used"] = number(u.get("totalTokens")) or fresh + write + read + out
+    files = [os.path.join(tally.cwd or s.get("cwd") or HOME, ".pi", "settings.json"), os.path.join(base, "settings.json")]
+    blank = s.get("guess") or not s.get("model")
+    if blank:      # 还没提问：用设置里的默认模型和档位，项目里的优先
+        found = [d for d in map(load, files) if isinstance(d, dict)]
+        pick = lambda key: next((d[key] for d in found if d.get(key)), None)
+        s.update(guess=True, provider=pick("defaultProvider"), model=pick("defaultModel"))
+        own = pick("modelThinkingLevels") or {}
+        s["effort"] = own.get("%s/%s" % (s["provider"], s["model"])) or pick("defaultThinkingLevel")
+    known = pi_model(base, s.get("provider"), s.get("model")) if s.get("model") else {}
+    levels = known.get("thinkingLevelMap") or {}
+    efforts = [e for e in PI_LEVELS if e != "off" and (levels.get(e) or e not in ("xhigh", "max") and e not in levels)] if known.get("reasoning", True) else []
+    if blank and s.get("effort") != "off" and efforts and s.get("effort") not in efforts and s.get("effort") in PI_LEVELS:      # 没有这一档，Pi 会换成就近的
+        at = PI_LEVELS.index(s["effort"])
+        s["effort"] = next((e for e in efforts if PI_LEVELS.index(e) > at), efforts[-1])
+    tally.provider, tally.key = s.get("provider") or "", "%s/%s" % (s.get("provider"), s.get("model"))
+    watch = [path] if path else []
+    return tally, watch + ([f for f in files if os.path.isfile(f)] if blank else []), known.get("name") or s.get("model"), known.get("contextWindow"), [], efforts
+
+
+READERS = {"claude": claude, "codex": codex, "antigravity": antigravity, "pi": pi}
+
+
+def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, every=60):
     now = now or time.time()
     prices = Prices(own)
-    try:
+    for state in (state, None):
         tally = Tally(sid, state, prices)
-        tally.ask, tally.cwd = ask, cwd
-        result, watch, name, size, quotas, efforts = READERS[agent](sid, tally, now)
-    except Restart:
-        tally = Tally(sid, None, prices)
-        tally.ask, tally.cwd = ask, cwd
-        result, watch, name, size, quotas, efforts = READERS[agent](sid, tally, now)
-    s = result.s
-    speed = s["speed"].get(s.get("model") or "")
+        tally.ask, tally.cwd = ask and not command, cwd
+        try:
+            result, watch, name, size, quotas, efforts = READERS[agent](sid, tally, now)
+            break
+        except Restart:
+            continue
+    s, balance = result.s, None
+    if ask and command:
+        who = {"AGENT": agent, "PROVIDER": tally.provider, "MODEL": s.get("model") or "", "SESSION": sid, "CWD": s.get("cwd") or cwd}
+        quotas, balance, path = custom_quotas(command, every, who, now)
+        watch = watch + [path]
+    speed, effort = s["speed"].get(tally.key or s.get("model") or ""), s.get("effort") if efforts else None
     status = {
         "workspace": place(s.get("cwd") or ""),
-        "model": name or None, "effort": s.get("effort"),
-        "level": [efforts.index(s["effort"]) + 1, len(efforts)] if s.get("effort") in efforts else None,      # 第几档、共几档
+        "model": name or None, "provider": tally.provider or None, "effort": effort,
+        "level": [0 if effort == "off" else efforts.index(effort) + 1, len(efforts)] if effort in efforts + ["off"] else None,      # 第几档、共几档
         "input": s["sum"][0], "output": s["sum"][1], "cache_read": s["sum"][2],
         "speed": round(speed[0] / speed[1], 1) if speed else None,
         "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)],
-        "used": s.get("used") or 0, "size": size or 0,
-        "quotas": quotas,
+        "used": s.get("used", 0), "size": size or 0,
+        "quotas": quotas, "balance": balance,
     }
     return {"state": json.dumps(tally.s, separators=(",", ":")), "watch": watch, "status": status}
 
@@ -695,18 +838,21 @@ def measure(agent, sid, state, own, now=None, ask=False, cwd=""):
 def main():
     if sys.argv[1] == "codex-quota":
         return codex_refresh()
-    agent, sid = sys.argv[1], sys.argv[2]
+    agent, sid = sys.argv[1], (sys.argv + ["-"])[2]
     try:
         asked = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         asked = {}
     asked = asked if isinstance(asked, dict) else {}
+    if agent == "quota-command":
+        return custom_run(asked)
     try:
         state = json.loads(asked.get("state") or "null")
     except ValueError:
         state = None
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    json.dump(measure(agent, "" if sid == "-" else sid, state, asked.get("prices"), ask=asked.get("quota") is True, cwd=asked.get("cwd") or ""), sys.stdout, ensure_ascii=False)
+    json.dump(measure(agent, "" if sid == "-" else sid, state, asked.get("prices"), ask=asked.get("quota") is True, cwd=asked.get("cwd") or "",
+                      command=asked.get("command") or None, every=number(asked.get("every")) or 60), sys.stdout, ensure_ascii=False)
 
 
 if __name__ == "__main__":

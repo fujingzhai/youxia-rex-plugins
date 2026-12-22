@@ -1,9 +1,9 @@
 -- 用量的排版：给定宽高，返回一行行的 { {x, 文字, 颜色名}, … }，x 从 0 数。measure(s) 给显示宽度，便于脱离 Rex 测试。
--- d = { model = {名称, 渐变色名}, effort = { at = 第几档, of = 共几档, text, color }, nums = {数据…},
---       cost = {一种货币一段…}, cost_label, gauges = {余量…} }
---   数据 = { label, value = {文字, 颜色名}, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
+-- d = { model = {名称, 渐变色名, 供应商}, effort = { at = 第几档, of = 共几档, text, color }, nums = {数据…},
+--       cost = {一种货币一段…}, cost_label, balance = {label, value}, gauges = {余量…} }
+--   数据 = { label, value = {文字, 颜色名}, more = 跟在后面的括注, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
 --   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列 }
--- 从上到下：分隔线，模型与档位，一行数据，几个圆环，金额
+-- 从上到下：分隔线，模型与档位，一行数据，几个圆环，金额与余额
 local M = {}
 
 local atan2 = math.atan2 or math.atan
@@ -36,39 +36,77 @@ function M.clip(s, W, measure)
   return W > 0 and out .. "…" or ""
 end
 
+-- 几段文字铺满一行，隔得一样开：给出各段从哪一列起。除不尽的从两头往中间一格一格加，左右对称；剩下一格就空在行末
+local function places(sizes, W)
+  local out, free, n = {}, W, #sizes - 1
+  for _, w in ipairs(sizes) do free = free - w end
+  local gap = n > 0 and floor(free / n) or 0
+  local extra, x = floor((free - gap * n) / 2), n == 0 and floor(free / 2) or 0
+  for i, w in ipairs(sizes) do
+    out[i] = x
+    x = x + w + gap + ((i <= extra or i > n - extra) and 1 or 0)
+  end
+  return out, gap
+end
+local function justify(texts, W)
+  local row, sizes = {}, {}
+  for i, text in ipairs(texts) do sizes[i] = span(text) end
+  for i, x in ipairs(places(sizes, W)) do put(row, x, texts[i]) end
+  return row
+end
+
 -- ---- 模型与档位 ----
 
--- 档位条：一档一个点，到当前这档为止点亮。step 是点与点隔几列，1 就是只有点、没有连线
-local function dots(e, step)
+-- 档位条：一档一个点，到当前这档为止点亮，把 room 列铺满，点与点至少隔一格。放不下返回 nil。
+-- 和模型名同在一行时点距都一样，除不尽的留在左边；自己占一行时首尾贴边，点距至多差一格
+local function dots(e, room, alone)
+  local step = floor((room - 1) / (e.of - 1))
+  if step < 2 then return nil end
   local out = {}
+  local function spot(i) return alone and floor((room - 1) * (i - 1) / (e.of - 1) + 0.5) or step * (i - 1) end
   for i = 1, e.of do
     local on = i <= e.at
-    if i > 1 and step > 1 then out[#out + 1] = { (on and "━" or "─"):rep(step - 1), on and e.color or "track" } end
+    if i > 1 then out[#out + 1] = { (on and "━" or "─"):rep(spot(i) - spot(i - 1) - 1), on and e.color or "track" } end
     out[#out + 1] = { i < e.at and "●" or on and "◉" or "○", on and e.color or "dim" }
   end
   return out
 end
 
--- 模型靠左，档位靠右、约占一半。放不下时先缩短档位条，再截短模型名
+-- 模型（供应商）和档位依次写在一行，放不下就从供应商或档位那里换行。一行都写不下的名称才截短
 local function head(d, W)
-  local e, row, name, tail = d.effort, {}, d.model and d.model[1], nil
-  if e and e.at and e.of > 1 then
-    local step = floor((min(20, ceil((W - 3) / 2) + 1, name and W - width(name) - 1 or W) - 1) / (e.of - 1))
-    if step < 1 then step = W - 2 * e.of >= 10 and 2 or 1 end
-    tail = dots(e, step)
-  elseif e then tail = { { e.text, e.color } } end
-  if tail and span(tail) > (name and W - 5 or W) then tail = nil end
-  if tail then put(row, name and W - span(tail) or 0, tail) end
-  if name then
-    name = M.clip(name, tail and W - span(tail) - 1 or W)
+  local e, m, rows = d.effort, d.model, {}
+  local bar = e and e.at and e.of > 1
+  local function finish(row, x)      -- 从 x 往右写上档位，隔一格；放不下返回 false
+    local tail = bar and dots(e, W - x - 1) or e and not bar and width(e.text) < W - x and { { e.text, e.color } }
+    if tail then put(row, W - span(tail), tail) end
+    return tail and true or false
+  end
+  if m then
+    local row, after, below = {}, m[3], nil
+    if after and width(m[1]) + 1 + width(after) > W and width(after) <= W then
+      below = {}
+      put(below, 0, { { after, "dim" } })
+      if e and not finish(below, width(after)) then below = nil end
+    end
+    after = not below and after and M.clip(after, W - min(6, width(m[1])) - 1) or ""
+    local name = M.clip(m[1], W - (after ~= "" and width(after) + 1 or 0))
     local n, i, x = 0, 0, 0
     for _ in chars(name) do n = n + 1 end
     for c in chars(name) do
-      if c ~= " " then row[#row + 1] = { x, c, ("%s@%.2f"):format(d.model[2], i / max(1, n - 1)) } end
+      if c ~= " " then row[#row + 1] = { x, c, ("%s@%.2f"):format(m[2], i / max(1, n - 1)) } end
       i, x = i + 1, x + width(c)
     end
+    if below then return { row, below } end
+    if after ~= "" then put(row, x + 1, { { after, "dim" } }); x = x + 1 + width(after) end
+    rows[1] = row
+    if finish(row, x) then return rows end
   end
-  return #row > 0 and { row } or {}
+  if e then
+    local row = {}
+    put(row, 0, bar and dots(e, W, true) or { { M.clip(e.text, W), e.color } })
+    rows[#rows + 1] = row
+  end
+  return rows
 end
 
 -- ---- 数据与金额 ----
@@ -76,11 +114,12 @@ end
 -- 一项数据：标签是一个符号就紧贴数值，是字母就隔一格
 local function word(it, brief)
   local v = { brief and it.short or it.value[1], it.value[2] }
-  return { { it.label .. (width(it.label) > 1 and " " or ""), "dim" }, v }
+  return { { it.label .. (width(it.label) > 1 and " " or ""), "dim" }, v, it.more }
 end
+local MORE = 6      -- 括注最宽 (999M)
 local function size(it, brief)      -- 按数值最长时算，免得数字一变就换样子
   local text = word(it, brief)
-  return max(span(text), width(text[1][1]) + (brief and it.tight or it.least))
+  return max(span(text), width(text[1][1]) + (brief and it.tight or it.least) + (it.more and MORE or 0))
 end
 local function total(list, brief)
   local n = max(0, #list - 1)
@@ -88,76 +127,68 @@ local function total(list, brief)
   return n
 end
 
--- 写在一行：首尾贴边，中间隔得一样开，除不尽的留在前后两组之间；太宽时最多隔八列，整体居中
-local function spread(list, W, brief)
-  local row, free, texts, split = {}, W, {}, nil
-  for i, it in ipairs(list) do
-    texts[i] = word(it, brief)
-    free = free - span(texts[i])
-    if i > 1 and it.row ~= list[i - 1].row then split = i end
-  end
-  local n = #list - 1
-  local gap = n > 0 and min(8, floor(free / n)) or 0
-  local spare = free - gap * n
-  local x = (gap == 8 or n == 0 or not split) and floor(spare / 2) or 0
-  for i, text in ipairs(texts) do
-    if i == split and gap < 8 then x = x + spare end
-    put(row, x, text)
-    x = x + span(text) + gap
-  end
-  return row
-end
-
--- 能写一行就写一行，不行先省去小数，再不行分两行、各项上下对齐，还不行就一项一行
+-- 能写一行就写一行，挤了先省去小数，再不行分两行、各项上下对齐，还不行就一项一行
 local function numbers(list, W)
   if #list == 0 then return {} end
-  for _, brief in ipairs{ false, true } do if total(list, brief) <= W then return { spread(list, W, brief) } end end
-  local two, n = { {}, {} }, 0
-  for _, it in ipairs(list) do table.insert(two[it.row], it) end
-  n = max(#two[1], #two[2])
   for _, brief in ipairs{ false, true } do
-    local rows, ok = {}, #two[1] > 0 and #two[2] > 0
-    for k, items in ipairs(two) do
-      local row, free = {}, 0
-      for i, it in ipairs(items) do
-        local x = floor(W * (i - 1) / n + 0.5)
-        ok = ok and x >= free and x + size(it, brief) <= W
-        put(row, x, word(it, brief))
-        free = x + size(it, brief) + 1
-      end
-      rows[k] = row
+    if total(list, brief) + (brief and 0 or #list - 1) <= W then      -- 不省小数时至少隔两格
+      local texts = {}
+      for i, it in ipairs(list) do texts[i] = word(it, brief) end
+      return { justify(texts, W) }
     end
-    if ok then return rows end
+  end
+  local two = { {}, {} }
+  for _, it in ipairs(list) do table.insert(two[it.row], it) end
+  for _, brief in ipairs{ false, true } do
+    local rows, sizes = { {}, {} }, {}
+    for _, items in ipairs(two) do for i, it in ipairs(items) do sizes[i] = max(sizes[i] or 0, size(it, brief)) end end
+    local at, gap = places(sizes, W)
+    if #two[1] > 0 and #two[2] > 0 and gap > 0 then
+      for k, items in ipairs(two) do for i, it in ipairs(items) do put(rows[k], at[i], word(it, brief)) end end
+      return rows
+    end
   end
   local rows = {}
   for i, it in ipairs(list) do
     local n = width(it.value[1])
     rows[i] = {}
+    local tail = it.more and n + width(it.more[1]) <= W and it.more or nil
+    n = n + (tail and width(tail[1]) or 0)
     if width(it.label) + 1 + n <= W then put(rows[i], 0, { { it.label, "dim" } }) end
-    put(rows[i], max(0, W - n), { it.value })
+    put(rows[i], max(0, W - n), { it.value, tail })
   end
   return rows
 end
 
--- 金额居中，几种货币用加号连着；放不下就一种一行
-local function money(d, W)
-  if #d.cost == 0 then return {} end
-  local label = { d.cost_label .. (d.cost_label ~= "" and " " or ""), "dim" }
-  local all, rows = { label }, {}
-  for i, c in ipairs(d.cost) do
-    if i > 1 then all[#all + 1] = { " + ", "dim" } end
-    all[#all + 1] = c
-  end
-  local lines = { all }
-  if span(all) > W then
-    lines = {}
-    for i, c in ipairs(d.cost) do lines[i] = i == 1 and span{ label, c } <= W and { label, c } or { c } end
-  end
+local function centre(lines, W)
+  local rows = {}
   for i, text in ipairs(lines) do
     rows[i] = {}
     put(rows[i], max(0, floor((W - span(text)) / 2)), text)
   end
   return rows
+end
+
+-- 金额和余额写在一行，整体居中，几种货币用加号连着；放不下就分行
+local function money(d, W)
+  local lines, all, bal = {}, nil, d.balance and word(d.balance)
+  if #d.cost > 0 then
+    all = word{ label = d.cost_label, value = d.cost[1] }
+    lines = { all }
+    for i = 2, #d.cost do
+      all[#all + 1] = { " + ", "dim" }
+      all[#all + 1] = d.cost[i]
+    end
+    if span(all) > W then
+      lines = {}
+      for i, c in ipairs(d.cost) do lines[i] = i == 1 and span{ all[1], c } <= W and { all[1], c } or { c } end
+    end
+  end
+  if bal and #lines == 1 and span(all) + 3 + span(bal) <= W then
+    all[#all + 1] = { "   " }
+    for _, s in ipairs(bal) do all[#all + 1] = s end
+  elseif bal then lines[#lines + 1] = bal end
+  return centre(lines, W)
 end
 
 -- ---- 余量 ----
@@ -197,47 +228,44 @@ local function ring(g)
   local s, color = number(g)
   local at = 3 - ceil(#s / 2)
   local middle = { { at, s, color } }
-  for _, dot in ipairs(rows[2]) do if dot[1] < at or dot[1] >= at + #s then middle[#middle + 1] = dot end end      -- 给数字让出位置
+  for _, dot in ipairs(rows[2]) do      -- 给数字让出位置，左右一样
+    if math.abs(dot[1] - (RING - 1) / 2) > RING / 2 - at then middle[#middle + 1] = dot end
+  end
   rows[2] = middle
   return rows
 end
 
--- 圆环从哪一列起：三个以上时首尾贴边，两个时各居一半的正中
-local function spot(i, n, W)
-  if n < 3 then return floor(W * (i - 0.5) / n - RING / 2) end
-  return floor((W - RING) * (i - 1) / (n - 1))
-end
-local function under(x, n, W) return max(0, min(W - n, x + RING / 2 - floor(n / 2))) end      -- n 列宽的字写在圆环正下方
-
--- 几个圆环并排，下面一行写名称和小字。按小字最长时算，放得下才画，免得时间一变就换样子
+-- 几个圆环等距并排，名称和小字居中写在各自下面。按小字最长时算，放得下才画，免得时间一变就换样子
 local function rings(d, W)
-  local n, free = #d.gauges, 0
+  local n = #d.gauges
   if n < 2 then return nil end
+  local pitch = floor(W / n)      -- 每个圆环占多宽
+  local left, free, rows = floor((W - pitch * (n - 1) - RING) / 2), 0, { {}, {}, {}, {} }
+  local function under(i, w) return left + pitch * (i - 1) + RING / 2 - floor(w / 2) end
+  if left < 0 or pitch <= RING then return nil end
   for i, g in ipairs(d.gauges) do
-    local x, w = spot(i, n, W), width(g.name) + 1 + g.room
-    local from = under(x, w, W)
-    if min(x, from) < free then return nil end
-    free = max(x + RING, from + w) + 1
+    local w = width(g.name) + 1 + g.room
+    if under(i, w) < free then return nil end
+    free = under(i, w) + w + 1
   end
   if free - 1 > W then return nil end
-  local rows = { {}, {}, {}, {} }
   for i, g in ipairs(d.gauges) do
-    local x = spot(i, n, W)
-    for k, row in ipairs(ring(g)) do for _, s in ipairs(row) do table.insert(rows[k], { x + s[1], s[2], s[3] }) end end
+    for k, row in ipairs(ring(g)) do for _, s in ipairs(row) do table.insert(rows[k], { left + pitch * (i - 1) + s[1], s[2], s[3] }) end end
     local text = { { g.name .. (g.note and g.name ~= "" and " " or "") .. (g.note or ""), "dim" } }
-    put(rows[4], under(x, span(text), W), text)
+    put(rows[4], under(i, span(text)), text)
   end
   return rows
 end
 
--- 一项一行。bar 为真时画进度格，宽就分十格，窄就五格；再窄或 bar 为假时只写数字
+-- 一项一行。bar 为真时画进度格，把数字以外的地方铺满，至少五格；再窄或 bar 为假时只写数字
 local function cells(d, W, bar)
   local name, note = 0, 0
   for _, g in ipairs(d.gauges) do name, note = max(name, width(g.name)), max(note, g.room) end
   if name > 0 then name = name + 1 end
   local k, tail = 0, 0
-  for _, try in ipairs(bar and { { 10, note }, { 5, note }, { 10, 0 }, { 5, 0 }, { 0, note } } or { { 0, note } }) do
-    if name + (try[1] > 0 and try[1] + 1 or 0) + 3 + (try[2] > 0 and try[2] + 2 or 0) <= W then k, tail = try[1], try[2]; break end
+  for _, try in ipairs(bar and { { 5, note }, { 5, 0 }, { 0, note } } or { { 0, note } }) do
+    local free = W - name - 3 - (try[2] > 0 and try[2] + 1 or 0)
+    if free >= (try[1] > 0 and try[1] + 1 or 1) then k, tail = try[1] > 0 and free - 1 or 0, try[2]; break end
   end
   local rows = {}
   for i, g in ipairs(d.gauges) do
@@ -249,25 +277,24 @@ local function cells(d, W, bar)
       put(row, x, { { ("■"):rep(on), g.color }, { ("■"):rep(k - on), "track" } })
       x = x + k + 1
     end
-    put(row, x + 3 - #s, { { s, color } })
+    put(row, name == 0 and k == 0 and 0 or x + 3 - #s, { { s, color } })
     if tail > 0 and g.note then put(row, W - width(g.note), { { g.note, "dim" } }) end
     rows[i] = row
   end
   return rows
 end
 
--- 全写在一行，几项之间隔得一样开。放不下返回 nil
+-- 全写在一行，几项之间隔得一样开。没有标签的带上小字才认得出。放不下返回 nil
 local function line(d, W)
-  local row, n, all, x = {}, #d.gauges, 0, 0
-  for _, g in ipairs(d.gauges) do all = all + width(g.name) + (g.name ~= "" and 1 or 0) + 3 end
-  if all + n - 1 > W then return nil end
+  local texts, all = {}, #d.gauges - 1
   for i, g in ipairs(d.gauges) do
     local s, color = number(g)
-    local text = { { g.name .. (g.name ~= "" and " " or ""), "dim" }, { s, color } }
-    put(row, i == n and n > 1 and W - span(text) or floor(x), text)
-    x = x + span(text) - #s + 3 + (W - all) / max(1, n - 1)
+    local bare = g.name == ""
+    texts[i] = { { g.name .. (bare and "" or " "), "dim" }, { s, color }, bare and g.note and { " " .. g.note, "dim" } or nil }
+    all = all + width(texts[i][1][1]) + 3 + (bare and g.room or 0)
   end
-  return n > 0 and { row } or {}
+  if all > W then return nil end
+  return #texts > 0 and { justify(texts, W) } or {}
 end
 
 local GAP, HALF = 4, 27      -- 够宽时余量挪到右边：和左边隔开多少、占多宽
@@ -275,7 +302,7 @@ local GAP, HALF = 4, 27      -- 够宽时余量挪到右边：和左边隔开多
 -- H 是最多能占的行数，连分隔线在内。放不下就依次把圆环改成进度格、改成一行数字，再不行舍掉 token、舍掉余量
 function M.layout(d, W, H, measure, gauge)
   width = measure
-  if not (d.model or d.effort or #d.nums + #d.gauges + #d.cost > 0) then return {} end
+  if not (d.model or d.effort or #d.nums + #d.gauges + #d.cost > 0 or d.balance) then return {} end
   local rule = { { { 0, ("─"):rep(W), "track" } } }
   local function gauges(w)
     return gauge == "ring" and rings(d, w) or cells(d, w, gauge ~= "text")

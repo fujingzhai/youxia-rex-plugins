@@ -111,11 +111,11 @@ local function identify(self)
   if sid and who then return who, sid end
 end
 
--- 对这家 agent 生效的设置。还没认出是哪家时，按不显示用量的 Pi 来
-local NONE = kinds.resolve{}.pi
+-- 对这家 agent 生效的设置。还没认出是哪家时，只显示工作目录
+local NONE = kinds.resolve{}[""]
 local function own(self)
   local c, all = self.cache, SET.agents or {}
-  return all[c.kind or c.who or ""] or all.pi or NONE
+  return all[c.kind or c.who or ""] or all[""] or NONE
 end
 
 -- 顶上占几行
@@ -189,10 +189,12 @@ local function measure(self)
   local kind, cwd = kinds.present(self.options.from)
   if sid ~= c.sid then return end      -- 问的工夫里换了对话，由新的一轮去算
   c.kind, c.cwd = c.who or kind or c.kind, cwd or c.cwd
-  local show = c.kind and own(self).show
-  if show and status.wanted(show) then
+  local set = own(self)
+  local show, command = set.show, set.quota_command
+  if c.kind and status.wanted(show) then
     local r = rex.exec({ PYTHON, "-I", script("usage.py") or "usage.py", c.kind, sid or "-" },
-      { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices, quota = show.five_hour or show.week, cwd = c.cwd } })
+      { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices, cwd = c.cwd,
+        quota = show.five_hour or show.week or command and show.balance, command = command, every = set.quota_every } })
     if sid ~= c.sid then return end
     local got = r and r.ok and rex.json.decode(r.stdout)
     if got then

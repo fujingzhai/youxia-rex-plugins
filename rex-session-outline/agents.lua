@@ -101,6 +101,15 @@ local function colors(v, old, where)
   return out
 end
 
+-- 查额度的命令：一行 shell 命令，或程序和参数分开写成表
+local function command(v, _, where)
+  local list = type(v) == "table" and v or { v }
+  if v == false then return false end
+  for _, w in ipairs(list) do if type(w) ~= "string" or w == "" then list = {} break end end
+  if #list == 0 then fail(where, "要写成命令，如 \"my-quota --json\" 或 { \"my-quota\", \"--json\" }，或写 false") end
+  return v
+end
+
 -- 每一项：默认值、怎么读
 local OPTIONS = {
   always_open = { true, flag },
@@ -112,9 +121,21 @@ local OPTIONS = {
   show = { status.SHOW, show },
   gauge = { "ring", one_of("ring", "cells", "text") },
   quota = { "left", one_of("left", "used") },
+  quota_command = { false, command },
+  quota_every = { 60, function(v, _, where)
+    if type(v) ~= "number" or v < 30 then fail(where, "要写秒数，至少 30") end
+    return v
+  end },
   context = { "left", one_of("left", "used") },
   effort = { "bar", one_of("bar", "text") },
   labels = { status.LABELS, patch(status.LABELS, word) },
+  names = { {}, function(v, old, where)
+    if type(v) ~= "table" then fail(where, "要写成表") end
+    local out = {}
+    for name, was in pairs(old) do out[name] = was end
+    for name, x in pairs(v) do out[name] = word(x, nil, where .. "." .. tostring(name)) end
+    return out
+  end },
   levels = { status.LEVELS, patch(status.LEVELS, levels) },
   colors = { status.COLORS, colors },
 }
@@ -168,10 +189,8 @@ function M.resolve(options)
   for _, who in ipairs(M.LIST) do
     local mine = own[who]
     out[who] = mine ~= false and read(type(mine) == "table" and mine or {}, base, "agents." .. who .. ".") or false
-    if who == "pi" and out.pi then      -- Pi 自带底栏，只跟着显示工作目录
-      out.pi.show = show({ workspace = out.pi.show.workspace }, show(false), "")
-    end
   end
+  out[""] = read({ show = { workspace = base.show.workspace } }, setmetatable({ show = show(false) }, { __index = base }), "")      -- 还没认出是哪家
   return out
 end
 

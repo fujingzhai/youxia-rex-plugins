@@ -48,11 +48,11 @@ class Case(unittest.TestCase):
             f.write(content)
         return path
 
-    def ask(self, agent, sid=SID, state=None, prices=None, cwd=None):
+    def ask(self, agent, sid=SID, state=None, **more):
         r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "usage.py"), agent, sid], env=self.env, text=True,
-                           input=json.dumps({"state": state, "prices": prices, "cwd": cwd}), capture_output=True, check=True)
+                           input=json.dumps(dict(more, state=state)), capture_output=True, check=True)
         got = json.loads(r.stdout)
-        self.state = got["state"]
+        self.state, self.watch = got["state"], got["watch"]
         return got["status"]
 
 
@@ -321,6 +321,133 @@ class Antigravity(Case):
         c.commit()
         c.close()
         self.assertEqual(self.ask("antigravity", state=self.state)["output"], 1500)
+
+
+class Pi(Case):
+    PATH = ".pi/agent/sessions/--x--/2026-12-22T00-00-00-000Z_%s.jsonl" % SID
+
+    def reply(self, at, took, out, provider="qoder-cn", model="DeepSeek-Flash", stop="stop", cost=0, **more):
+        u = {"input": 1000, "output": out, "cacheRead": 9000, "cacheWrite": 0, "totalTokens": 10000 + out, "cost": {"total": cost}}
+        return {"type": "message", "id": "a%d" % at, "timestamp": ts(at + took), "message": dict({
+            "role": "assistant", "provider": provider, "model": model, "usage": u, "stopReason": stop, "timestamp": (T0 + at) * 1000, "thinkingLevel": "high"}, **more)}
+
+    def start(self, provider="qoder-cn", model="DeepSeek-Flash", level="max"):
+        return [{"type": "session", "version": 3, "id": SID, "timestamp": ts(0), "cwd": "/a/project"},
+                {"type": "model_change", "id": "m", "timestamp": ts(0), "provider": provider, "modelId": model},
+                {"type": "thinking_level_change", "id": "t", "timestamp": ts(0), "thinkingLevel": level}]
+
+    def raw(self, relative, rows):      # Pi 写的 JSON 不带空格
+        return self.write(relative, "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+
+    def models(self):
+        self.write(".pi/agent/models-store.json", json.dumps({"openai": {"models": [
+            {"id": "gpt-6.3-astra", "name": "GPT-6.3 Astra", "contextWindow": 272000, "reasoning": True, "thinkingLevelMap": {"off": None, "minimal": None, "xhigh": "xhigh", "max": "max"}}]}}))
+        self.write(".pi/agent/qoder-cn-models-cache.json", json.dumps({"models": [
+            {"id": "DeepSeek-Flash", "name": "DeepSeek-Flash", "provider": "qoder-cn", "contextWindow": 1000000, "reasoning": True,
+             "thinkingLevelMap": {"off": "disabled", "minimal": None, "low": "low", "medium": None, "high": "high", "xhigh": None, "max": "max"}}]}))
+        self.write(".pi/agent/models.json", json.dumps({"providers": {
+            "local": {"models": [{"id": "plain", "reasoning": False}, {"id": "deep", "contextWindow": 64000, "reasoning": True}]},
+            "qoder-cn": {"modelOverrides": {"DeepSeek-Flash": {"name": "DeepSeek V4.1 Flash"}}}}}))
+
+    def test_counts(self):
+        self.models()
+        self.raw(self.PATH, self.start() + [
+            self.reply(1, 2, 200, stop="toolUse"), {"type": "message", "message": {"role": "toolResult", "content": "x"}},
+            self.reply(5, 3, 300), self.reply(9, 9, 500, stop="aborted")])      # 中断的不算速度，也不改上下文
+        s = self.ask("pi")
+        self.assertEqual((s["input"], s["output"], s["cache_read"], s["speed"]), (3000, 1000, 27000, 100.0))
+        self.assertEqual((s["workspace"], s["model"], s["provider"], s["effort"], s["level"]), ("project", "DeepSeek V4.1 Flash", "qoder-cn", "high", [2, 3]))
+        self.assertEqual((s["used"], s["size"], s["quotas"], s["balance"]), (10300, 1000000, [], None))
+        self.assertEqual(s["cost"][0][0], "CNY")
+
+    def test_cost(self):      # 表里没有的用 Pi 自己算的；自动选模型的按实际用的那个；都没有就不给总数
+        self.raw(self.PATH, self.start() + [self.reply(1, 1, 200, "x", "unheard-of", cost=0.5)])
+        self.assertEqual(self.ask("pi")["cost"], [["USD", 0.5]])
+        self.raw(self.PATH, self.start() + [self.reply(1, 1, 200, "x", "auto", responseModel="vendor/gpt-6.2-sol")])
+        self.assertEqual(self.ask("pi")["cost"], [["USD", round((1000 * 2 + 9000 * .1 + 200 * 10) / 1e6, 4)]])
+        self.raw(self.PATH, self.start() + [self.reply(1, 1, 200, "x", "unheard-of")])
+        self.assertIsNone(self.ask("pi")["cost"])
+
+    def test_incremental(self):      # 分几次读和一次读完一样；换模型、压缩之后立刻反映出来
+        self.models()
+        rows = self.start() + [self.reply(1, 2, 200), self.reply(5, 3, 300)]
+        self.raw(self.PATH, rows[:4])
+        self.ask("pi")
+        self.raw(self.PATH, rows)
+        s = self.ask("pi", state=self.state)
+        self.assertEqual(s, self.ask("pi"))
+        rows += [{"type": "compaction", "id": "c", "timestamp": ts(9), "usage": {"input": 7, "output": 5, "cacheRead": 0, "cacheWrite": 0}},
+                 {"type": "model_change", "id": "m2", "timestamp": ts(10), "provider": "openai", "modelId": "gpt-6.3-astra"}]
+        self.raw(self.PATH, rows)
+        s = self.ask("pi", state=self.state)
+        self.assertEqual((s["input"], s["output"], s["used"], s["size"], s["model"], s["speed"], s["level"]), (2007, 505, None, 272000, "GPT-6.3 Astra", None, [3, 5]))
+
+    def test_default(self):      # 还没提问：按设置里的来，项目里的优先；没有这一档就换成就近的
+        self.models()
+        conf = {"defaultProvider": "qoder-cn", "defaultModel": "DeepSeek-Flash", "defaultThinkingLevel": "medium"}
+        path = self.write(".pi/agent/settings.json", json.dumps(conf))
+        s = self.ask("pi", "-")
+        self.assertEqual((s["model"], s["provider"], s["effort"], s["level"], s["size"], s["used"]), ("DeepSeek V4.1 Flash", "qoder-cn", "high", [2, 3], 1000000, 0))
+        self.assertEqual(self.watch, [path])
+        self.write(".pi/agent/settings.json", json.dumps(dict(conf, modelThinkingLevels={"openai/gpt-6.3-astra": "max"})))
+        self.write("p/.pi/settings.json", json.dumps({"defaultProvider": "openai", "defaultModel": "gpt-6.3-astra"}))
+        s = self.ask("pi", "-", cwd=os.path.join(self.home, "p"))
+        self.assertEqual((s["model"], s["effort"], s["level"]), ("GPT-6.3 Astra", "max", [5, 5]))
+        self.raw(self.PATH, self.start("local", "plain", "off"))
+        s = self.ask("pi")
+        self.assertEqual((s["model"], s["effort"], s["size"]), ("plain", None, 128000))      # 不能思考的不写档位
+        self.raw(self.PATH, self.start("local", "deep", "off"))
+        s = self.ask("pi")
+        self.assertEqual((s["effort"], s["level"], s["size"]), ("off", [0, 4], 64000))
+
+    def test_nothing_yet(self):
+        s = self.ask("pi", "-")
+        self.assertEqual((s["model"], s["effort"], s["size"], s["cost"]), (None, None, 0, []))
+
+
+class Command(Case):      # 用户自定的查额度的命令
+    WHO = {"AGENT": "pi", "PROVIDER": "p", "MODEL": "m", "SESSION": "", "CWD": ""}
+
+    def run_once(self, command):
+        self.path = os.path.join(self.home, "q.json")
+        subprocess.run([sys.executable, "-I", os.path.join(ROOT, "usage.py"), "quota-command"], env=self.env, text=True, check=True,
+                       input=json.dumps({"command": command, "path": self.path, "who": self.WHO}))
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_run(self):
+        got = self.run_once("printf '[{\"minutes\":300,\"used\":24,\"resets_at\":%d}]' 1800000000")
+        self.assertEqual(got["limits"], [{"minutes": 300, "left": 76, "resets_at": 1800000000, "label": None}])
+        got = self.run_once(["/bin/sh", "-c", 'printf \'{"balance":"%s","limits":[{"minutes":43200,"left":40,"resets_at":"2027-01-01T00:00:00Z","label":"Plus"}]}\' "$REX_OUTLINE_PROVIDER/$REX_OUTLINE_MODEL"'])
+        self.assertEqual((got["balance"], got["limits"]), ("p/m", [{"minutes": 43200, "left": 40, "resets_at": 1798761600.0, "label": "Plus"}]))
+        at = got["at"]
+        for bad in ("exit 3", "echo nonsense", "echo '[{\"left\":5}]'", ["/nowhere/at/all"], "echo 5", "echo '[5]'", "echo '[{\"minutes\":300,\"used\":\"x\"}]'"):      # 没跑成：留着上次的，记下原因
+            got = self.run_once(bad)
+            self.assertEqual((got["balance"], got["at"], bool(got["error"])), ("p/m", at, True), bad)
+        got = self.run_once("echo '[]'")
+        self.assertEqual((got["limits"], got["balance"], "error" in got), ([], None, False))
+
+    def test_measure(self):      # 第一次在后台查，查完的下一轮就读得到；每个提供商和模型各存一份
+        self.write(".pi/agent/settings.json", json.dumps({"defaultProvider": "x", "defaultModel": "y"}))
+        command = 'echo "[{\\"minutes\\":300,\\"left\\":7}]"; echo "$REX_OUTLINE_PROVIDER" >> "$HOME/ran"'
+        ask = lambda **more: self.ask("pi", "-", quota=True, command=command, **more)
+        self.assertEqual(ask()["quotas"], [])
+        path = self.watch[-1]
+        for _ in range(100):
+            if "limits" in (U.load(path) or {}):
+                break
+            U.time.sleep(.05)
+        self.assertEqual(ask()["quotas"], [{"left": 7, "resets_at": None, "minutes": 300, "label": None}])
+        with open(os.path.join(self.home, "ran")) as f:
+            self.assertEqual(f.read(), "x\n")      # 没旧就不再查
+        self.assertEqual(self.ask("pi", "-", quota=False, command=command)["quotas"], [])
+        self.write(".pi/agent/settings.json", json.dumps({"defaultProvider": "z", "defaultModel": "y"}))
+        self.assertEqual(ask()["quotas"], [])
+        self.assertNotEqual(self.watch[-1], path)
+        for _ in range(100):
+            if "limits" in (U.load(self.watch[-1]) or {}):
+                break
+            U.time.sleep(.05)
 
 
 class Rules(unittest.TestCase):

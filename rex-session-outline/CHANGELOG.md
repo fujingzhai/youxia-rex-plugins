@@ -2,10 +2,11 @@
 
 ## [0.12.0] - 2026-12-23
 
-- 新增：大纲下方显示这场对话的模型与思考档位、输入与输出的 token、输出速度、缓存命中率、上下文余量、按 API 单价折算的金额，以及 5 小时与每周额度，支持 Claude Code、Codex 和 Antigravity。Claude Code 和 Antigravity 的额度需要把自带的 `quota.py` 填进 `statusLine`，见说明。
+- 新增：大纲下方显示这场对话的模型与思考档位、输入与输出的 token、缓存读取与命中率、输出速度、上下文余量、按 API 单价折算的金额，以及 5 小时与每周额度，四家 agent 都支持；Pi 还显示供应商。Claude Code 和 Antigravity 的额度需要把自带的 `quota.py` 填进 `statusLine`，见说明。
+- 新增设置 `quota_command`：用自己的命令提供额度和余额。Pi 的额度靠它显示，其他 agent 也可以用。
 - 新增：最上面一行显示工作目录，▲ ▼ 移到右边，与条次放在一起。
-- 新增：随插件附带主流模型的单价表，可用 `prices` 补充或覆盖。
-- 新增设置：`show` 决定显示哪些内容，`quota`、`context` 决定写剩余还是已用，`gauge`、`effort`、`labels`、`levels`、`colors` 决定样式、文字、变色的界线和颜色，`count`、`arrows`、`lines`、`float` 决定条次、▲ ▼、提问行数和浮出宽度。
+- 新增：随插件附带美国和中国主流模型的单价表，可用 `prices` 补充或覆盖。模型名按出品方配色。
+- 新增设置：`show` 决定显示哪些内容，`quota`、`context` 决定写剩余还是已用，`gauge`、`effort`、`labels`、`names`、`levels`、`colors` 决定样式、文字、模型和供应商的叫法、变色的界线和颜色，`count`、`arrows`、`lines`、`float` 决定条次、▲ ▼、提问行数和浮出宽度。
 - 新增：`agents` 可以让插件对某家 agent 完全不起作用，或单独改它的设置。
 - 变更：设置的名称或格式写错时报错，并指出是哪一项。
 - 修复：标签分了栏或大纲没开着时，⌥↑、⌥↓ 不能跳转。现在焦点在 agent 窗格里就能用。

@@ -65,30 +65,33 @@ require("youxia-rex-plugins.rex-session-outline").setup{ always_open = false }
 
 ## 用量
 
-大纲最下方显示这场对话的用量，支持 Claude Code、Codex 和 Antigravity。Pi 自带底栏，只在顶上显示工作目录，不显示用量。
+大纲最下方显示这场对话的用量，四家 agent 都支持。
 
 | 位置 | 名称 | 内容 |
 |---|---|---|
 | 最上面一行 | `workspace` | 工作目录的名字 |
 | 分隔线下面 | `model` | 模型。按出品方配色，几种颜色渐变 |
+| | `provider` | 模型由哪个供应商提供，写在模型后面的括号里。只有 Pi 有这一项 |
 | | `effort` | 思考档位。这个模型有几档就画几个点，点亮到当前这档 |
-| 数据行 | `input`、`output` | ↑ 输入、↓ 输出的 token。从缓存读取的不算在输入里 |
-| | `cache_read` | R，从缓存读取的 token。由 ↑ 和 CH 就能推算，默认不显示 |
-| | `speed` | TPS，当前模型平均每秒输出的 token，含等首字的时间；不足 100 token 的回复不计 |
-| | `cache_hit` | CH，缓存命中率，即 R ÷（↑ + R） |
-| 圆环 | `context` | CTX，上下文还剩百分之几，下面写总共能用多少 |
-| | `five_hour`、`week` | H 与 W，5 小时与每周额度还剩百分之几，下面写多久后重置 |
-| 最下面一行 | `cost` | API，按 API 单价折算的金额，Claude Code 和 Codex 的子代理也算在内。订阅用户并不会被收这笔钱。美国模型用美元，中国模型用人民币，都用过就分别列出 |
+| 数据行 | `input` | ↑ 输入的 token，从缓存读取的不算在内 |
+| | `cache_read` | 从缓存读取的 token，写在输入后面的括号里 |
+| | `cache_hit` | ◎ 缓存命中率，即从缓存读取的占全部输入的百分之几 |
+| | `output` | ↓ 输出的 token |
+| | `speed` | ↯ 当前模型平均每秒输出的 token，含等首字的时间；不足 100 token 的回复不计 |
+| 圆环，从左到右 | `context` | 上下文还剩百分之几，下面写总共能用多少 |
+| | `five_hour`、`week` | 5 小时与每周额度还剩百分之几，下面写多久后重置 |
+| 最下面一行 | `cost` | ≈ 按 API 单价折算的金额，Claude Code 和 Codex 的子代理也算在内。订阅用户并不会被收这笔钱。美国模型用美元，中国模型用人民币，都用过就分别列出 |
+| | `balance` | ¤ 供应商那里的余额或剩余积分。要自己[接来源](#自己接额度来源) |
 
-还是零的用淡色。数据写在一行，挤的时候省去命中率的小数，再窄就分成两行。窗格窄或只有一项余量时，圆环改成一行五格或十格的进度格；窗格矮时余量合写成一行数字。
+还是零的用淡色。每一行都铺满窗格的宽度：模型和档位写不下时，档位另起一行；数据行挤的时候省去命中率的小数，再窄就分成两行。窗格很窄或只有一项余量时，圆环改成一行进度格；窗格矮时余量合写成一行数字。
 
-思考档位有几档取自 Claude Code 和 Codex 存在本机的模型表，查不到的按五档；Antigravity 不提供这张表，由插件内置。
+思考档位有几档、上下文总共多少，取自 Claude Code、Codex 和 Pi 存在本机的模型表和设置，查不到档位的按五档；Antigravity 不提供这张表，由插件内置。
 
 上下文的总量是实际生效的窗口，不是模型的上限。Claude Code 会在到达自动压缩窗口时压缩对话，默认约 40 万 token，可以用 `/autocompact` 逐个模型修改；插件按 Claude Code 的次序读取这些设置。
 
 ### 单价
 
-单价依次取自：设置里的 `prices`、Claude Code 缓存在本机的官方价、随插件附带的 [prices.json](prices.json)。附带的表只收主流模型的刊例价，随插件更新。有一次请求查不到单价，金额就显示 `--`。自己补充或改价，单位是每 100 万 token，名称可以用 `*` 通配：
+单价依次取自：设置里的 `prices`、Claude Code 缓存在本机的官方价、随插件附带的 [prices.json](prices.json)。附带的表收录美国和中国主流模型的刊例价，随插件更新；DeepSeek 等分时段计价的，按每次请求的时间算。Pi 用的模型不在表里时，取 Pi 自己算出的美元金额。有一次请求查不到单价，金额就显示 `--`。自己补充或改价，单位是每 100 万 token，名称可以用 `*` 通配：
 
 ```lua
 prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, cache_write = 2, output = 8 } },
@@ -113,6 +116,35 @@ Antigravity 改 `~/.gemini/antigravity-cli/settings.json`：
 ```
 
 `quota.py` 只存下额度，不在 agent 里显示任何内容。已经有状态栏脚本的，把原来的命令接在后面，状态栏照常显示：`… quota.py claude ~/.claude/statusline.sh`。
+
+### 自己接额度来源
+
+Pi 可以用很多家供应商，各人查用量的插件也不一样，所以额度的来源由你指定：把 `quota_command` 设成一条能给出额度的命令。没设就不显示额度。另外三家也可以这样设，设了就代替上面的来源。
+
+```lua
+agents = {
+  pi = { quota_command = "cat ~/.pi/agent/usage/$REX_OUTLINE_PROVIDER.json" },
+},
+```
+
+命令把额度打印成 JSON，有几项写几项，一项都没有就写 `[]`：
+
+```json
+{
+  "limits": [
+    { "minutes": 300, "left": 76, "resets_at": 1798761600 },
+    { "minutes": 10080, "used": 35, "resets_at": "2027-01-01T00:00:00Z" }
+  ],
+  "balance": 2000
+}
+```
+
+- `limits` 是各项额度。`minutes` 是周期有多长，一天以内的归 `five_hour`，更长的归 `week`；`left` 是还剩百分之几，也可以用 `used` 写已用百分之几；`resets_at` 是重置时间，写 Unix 时间戳或 ISO 8601，可省略；`label` 是写在旁边的名称，可省略。
+- `balance` 是余额，写数字或文字，可省略。没有余额时，也可以只打印 `limits` 里的那个列表。
+
+命令里可以用这几个环境变量：`REX_OUTLINE_AGENT`、`REX_OUTLINE_PROVIDER`、`REX_OUTLINE_MODEL`、`REX_OUTLINE_CWD`、`REX_OUTLINE_SESSION`，依次是哪家 agent、供应商、模型、工作目录和会话 ID，查不到的为空。写成一行文字时由 `/bin/sh` 执行，也可以把程序和参数分开写成表。
+
+命令只在开着大纲时运行，每隔 `quota_every` 秒一次，默认 60；换了供应商或模型会立刻再查。每次最多运行 20 秒。没有成功时沿用上次的结果，原因记在 `~/.local/state/rex-session-outline/` 里 `quota-` 开头的文件的 `error` 一项。
 
 ## 自定义
 
@@ -148,8 +180,9 @@ quota = "used", context = "used",
 
 - `gauge` 是上下文和额度的样式：`"ring"` 圆环，`"cells"` 进度格，`"text"` 只写数字。
 - `effort` 是思考档位的样式：`"bar"` 档位条，`"text"` 写出名称，如 `xhigh`。
-- `labels` 是各项旁边的文字，设为 `""` 则不写。
-- `colors` 是各种颜色，深色和浅色主题各一套，按当前主题自动选用。写在 `dark` 或 `light` 里只改那一套，直接写则两套都改。`dim` 用于次要文字，`track` 用于分隔线和圆环空着的部分。`model_claude`、`model_gpt`、`model_gemini`、`model_other` 是模型名的渐变，依次写几个颜色；只写一个就是单色。
+- `labels` 是各项旁边的符号或文字，设为 `""` 则不写。
+- `names` 是模型和供应商的叫法，如 `names = { ["openai-codex"] = "Codex" }`，左边照大纲里显示的写。
+- `colors` 是各种颜色，深色和浅色主题各一套，按当前主题自动选用。写在 `dark` 或 `light` 里只改那一套，直接写则两套都改。`dim` 用于次要文字，`track` 用于分隔线和圆环空着的部分。`model_` 开头的是各家模型名的渐变，依次写几个颜色，只写一个就是单色；`model_other` 用于没有单独配色的。
 - `levels` 是变色的界线。
 
 青、绿、黄、橙、红表示好坏，在各项里意思一样，红色只用于该处理的情况；思考档位没有好坏之分，另用一组冷色。默认的界线：
@@ -204,21 +237,25 @@ require("youxia-rex-plugins.rex-session-outline").setup{
   -- 显示哪些内容
   show = {
     workspace = true,
-    model = true, effort = true,
-    input = true, output = true, speed = true,
-    cache_read = false, cache_hit = true, context = true,
-    cost = true, five_hour = true, week = true,
+    model = true, provider = true, effort = true,
+    input = true, cache_read = true, cache_hit = true, output = true, speed = true,
+    context = true, five_hour = true, week = true,
+    cost = true, balance = true,
   },
   quota = "left",          -- 额度写剩余；"used" 写已用
   context = "left",        -- 上下文写剩余；"used" 写已用
+  quota_command = false,   -- 查额度的命令，见“自己接额度来源”
+  quota_every = 60,        -- 每隔多少秒运行一次，至少 30
   gauge = "ring",          -- 上下文和额度画成圆环；"cells" 是进度格，"text" 只写数字
   effort = "bar",          -- 思考档位画成档位条；"text" 写出名称
 
-  -- 各项旁边的文字
+  names = {},              -- 模型和供应商的叫法
+
+  -- 各项旁边的符号或文字
   labels = {
-    input = "↑", output = "↓", speed = "TPS",
-    cache_read = "R", cache_hit = "CH", context = "CTX",
-    cost = "API", five_hour = "H", week = "W",
+    input = "↑", cache_read = "", cache_hit = "◎", output = "↓", speed = "↯",
+    context = "", five_hour = "", week = "",
+    cost = "≈", balance = "¤",
   },
 
   -- 变色的界线，从小到大
@@ -237,14 +274,26 @@ require("youxia-rex-plugins.rex-session-outline").setup{
       dim = "#7d8494", track = "#454b57",
       effort_low = "#7d8494", effort_medium = "#8f9cb3", effort_high = "#75aef5", effort_xhigh = "#a791fa", effort_max = "#e377ce",
       model_claude = { "#ffb48a", "#f07f8f" }, model_gpt = { "#7be0c3", "#74a8ff" },
-      model_gemini = { "#6ea8ff", "#b48cff", "#ff8fb0" }, model_other = { "#8fb4ff", "#6fd6ef" },
+      model_gemini = { "#6ea8ff", "#b48cff", "#ff8fb0" }, model_grok = { "#f2f4f8", "#8f9ab0" },
+      model_deepseek = { "#7289ff", "#8fdcff" }, model_kimi = { "#eef2ff", "#4f9fff" },
+      model_glm = { "#4fa3ff", "#8f86ff" }, model_qwen = { "#8583ff", "#d58cff" },
+      model_minimax = { "#ff5fa2", "#ff9360" }, model_doubao = { "#7f8fff", "#c08fff", "#5fe3c8" },
+      model_hunyuan = { "#4a90ff", "#45dcff" }, model_step = { "#5b9dff", "#8af0c8" },
+      model_mimo = { "#ff8a3d", "#ffd28a" }, model_ernie = { "#5f95ff", "#ff7f8c" },
+      model_other = { "#8fb4ff", "#6fd6ef" },
     },
     light = {
       red = "#be222a", orange = "#c65e0b", yellow = "#94780a", green = "#36822f", teal = "#0b7f7f",
       dim = "#8a8a85", track = "#d6d4cb",
       effort_low = "#8a8a85", effort_medium = "#707b8d", effort_high = "#2a6ac0", effort_xhigh = "#6b40c9", effort_max = "#b72494",
       model_claude = { "#c8501e", "#b0305a" }, model_gpt = { "#0b7a62", "#2356c4" },
-      model_gemini = { "#1f5fd0", "#7a3fd0", "#c22f6e" }, model_other = { "#2f55c8", "#0b7f9c" },
+      model_gemini = { "#1f5fd0", "#7a3fd0", "#c22f6e" }, model_grok = { "#1f2530", "#6b7587" },
+      model_deepseek = { "#3350e0", "#0f82b8" }, model_kimi = { "#22283c", "#0f6fe0" },
+      model_glm = { "#1a6fd8", "#504af4" }, model_qwen = { "#3a3fe0", "#9a35d0" },
+      model_minimax = { "#cc1470", "#cf4a1c" }, model_doubao = { "#1e37fc", "#8a45e8", "#0b8570" },
+      model_hunyuan = { "#0055e9", "#0082b0" }, model_step = { "#1f62d8", "#128560" },
+      model_mimo = { "#d15400", "#a06c00" }, model_ernie = { "#0a51c3", "#c4303f" },
+      model_other = { "#2f55c8", "#0b7f9c" },
     },
   },
 
@@ -272,6 +321,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - **Rex 事件**：监听 agent 的状态、标题和续接命令的变化，好及时更新大纲；常驻时还监听窗格的开关和大小变化，用来判断何时打开和收起。
 - **不显示的窗格**：大纲没开着时按 ⌥↑、⌥↓，会在后台建一个不放进窗口的大纲来跳转，5 分钟没再按就关掉。
 - **磁盘**：只写 `~/.local/state/rex-session-outline/`，里面是记住的宽度和最近一次的额度。
+- **你设的命令**：设了 `quota_command` 才会运行，除此之外插件不执行别的外部脚本。
 
 ## 限制
 
@@ -280,6 +330,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - Codex 恢复的长对话是分段载入的，跳到很早的提问要等几秒。
 - 金额是按公开单价估算的，与账单会有出入。Claude Code 压缩对话的那次请求不写进会话记录，算不进去。
 - 在别的设备或工具里用掉的 Codex 额度，最长约 6 分钟后才反映出来。
+- Pi 压缩对话之后，上下文剩余要等下一次回复才显示。
 - 第一次回复之前，模型、思考档位和上下文总量按设置文件显示。启动时用命令行参数指定的，要等第一次回复之后才准。
 - 启动 Claude Code 时用 `--autocompact` 或 shell 里的环境变量临时改了自动压缩窗口，插件看不到，仍按设置文件显示。
 - 支持的 agent 或 Rex 改版后，跳转和用量可能失准。Rex 的插件接口目前仍属实验性质。
@@ -359,30 +410,33 @@ require("youxia-rex-plugins.rex-session-outline").setup{ always_open = false }
 
 ### Usage figures
 
-The bottom of the outline shows the usage of the conversation for Claude Code, Codex and Antigravity. Pi has its own footer, so only the working directory is shown for it, in the top line.
+The bottom of the outline shows the usage of the conversation, for all four agents.
 
 | Position | Name | Content |
 |---|---|---|
 | Top line | `workspace` | Name of the working directory |
 | Below the divider | `model` | Model, in a gradient that depends on its maker |
+| | `provider` | Provider the model is served by, in brackets after the model. Pi only |
 | | `effort` | Reasoning effort: one dot for each level the model has, lit up to the current one |
-| Line of figures | `input`, `output` | ↑ input and ↓ output tokens. Tokens read from the cache are not counted as input |
-| | `cache_read` | R, tokens read from the cache. It follows from ↑ and CH, so it is off by default |
-| | `speed` | TPS, average output tokens per second of the current model, including the wait for the first token; replies under 100 tokens are left out |
-| | `cache_hit` | CH, cache hit rate: R ÷ (↑ + R) |
-| Rings | `context` | CTX, percentage of the context window left, with its size below |
-| | `five_hour`, `week` | H and W, percentage left of the 5-hour and weekly limits, with the time until they reset below |
-| Bottom line | `cost` | API, what the tokens would cost at API prices, including subagents in Claude Code and Codex. Subscribers are not charged this. US models are in US dollars and Chinese models in yuan; if you used both, both are shown |
+| Line of figures | `input` | ↑ input tokens, not counting those read from the cache |
+| | `cache_read` | Tokens read from the cache, in brackets after the input |
+| | `cache_hit` | ◎ cache hit rate: the share of all input that was read from the cache |
+| | `output` | ↓ output tokens |
+| | `speed` | ↯ average output tokens per second of the current model, including the wait for the first token; replies under 100 tokens are left out |
+| Rings, left to right | `context` | Percentage of the context window left, with its size below |
+| | `five_hour`, `week` | Percentage left of the 5-hour and weekly limits, with the time until they reset below |
+| Bottom line | `cost` | ≈ what the tokens would cost at API prices, including subagents in Claude Code and Codex. Subscribers are not charged this. US models are in US dollars and Chinese models in yuan; if you used both, both are shown |
+| | `balance` | ¤ balance or credits left with the provider. You need to [connect a source](#connecting-your-own-source) for it |
 
-Anything still at zero is dimmed. The figures share one line; when space is tight the cache hit rate loses its decimal, and in a narrower pane they take two lines. In a narrow pane, or when there is only one of them, the rings become rows of five or ten cells; in a short pane they become one line of numbers.
+Anything still at zero is dimmed. Every line fills the width of the pane: when the model and the effort do not fit together, the effort takes its own line; when the figures are tight the cache hit rate loses its decimal, and in a narrower pane they take two lines. In a very narrow pane, or when there is only one of them, the rings become rows of cells; in a short pane they become one line of numbers.
 
-The levels of reasoning effort come from the model lists that Claude Code and Codex keep on your machine; models not listed there are taken to have five. Antigravity has no such list, so its levels are built into the plugin.
+The levels of reasoning effort and the size of the context window come from the model lists and settings that Claude Code, Codex and Pi keep on your machine; models whose levels are not listed are taken to have five. Antigravity has no such list, so its levels are built into the plugin.
 
 The size of the context window is the one in effect, not the maximum of the model. Claude Code compacts a conversation when it reaches the auto-compact window, about 400K tokens by default, which you can change for each model with `/autocompact`. The plugin reads these settings in the same order as Claude Code.
 
 #### Prices
 
-Prices come from, in order: `prices` in the settings, the official prices Claude Code caches on your machine, and the [prices.json](prices.json) that ships with the plugin. That file lists the public prices of mainstream models and is updated with the plugin. If any request has no known price, the cost shows `--`. To add or change prices, per million tokens, with `*` as a wildcard in names:
+Prices come from, in order: `prices` in the settings, the official prices Claude Code caches on your machine, and the [prices.json](prices.json) that ships with the plugin. That file lists the public prices of mainstream US and Chinese models and is updated with the plugin; where prices depend on the time of day, as with DeepSeek, each request is priced by when it was made. When a model used in Pi is not in it, the amount in US dollars that Pi calculated is used. If any request has no known price, the cost shows `--`. To add or change prices, per million tokens, with `*` as a wildcard in names:
 
 ```lua
 prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, cache_write = 2, output = 8 } },
@@ -407,6 +461,35 @@ For Antigravity, in `~/.gemini/antigravity-cli/settings.json`:
 ```
 
 `quota.py` only saves the limits and displays nothing in the agent. If you already have a status line script, put its command at the end and it keeps working: `… quota.py claude ~/.claude/statusline.sh`.
+
+#### Connecting your own source
+
+Pi works with many providers, and people track their usage with different extensions, so you choose where its limits come from: set `quota_command` to a command that prints them. Without it no limits are shown. It works for the other three agents too, where it replaces the sources above.
+
+```lua
+agents = {
+  pi = { quota_command = "cat ~/.pi/agent/usage/$REX_OUTLINE_PROVIDER.json" },
+},
+```
+
+The command prints JSON with as many limits as there are, or `[]` if there are none:
+
+```json
+{
+  "limits": [
+    { "minutes": 300, "left": 76, "resets_at": 1798761600 },
+    { "minutes": 10080, "used": 35, "resets_at": "2027-01-01T00:00:00Z" }
+  ],
+  "balance": 2000
+}
+```
+
+- `limits` lists the limits. `minutes` is the length of the period: up to a day counts as `five_hour`, anything longer as `week`. `left` is the percentage left; use `used` instead for the percentage used. `resets_at` is when it resets, as a Unix timestamp or in ISO 8601, and is optional. `label` is a name to show next to it, also optional.
+- `balance` is the balance, as a number or text, and is optional. Without one you can print just the list that would go into `limits`.
+
+The command can use these environment variables: `REX_OUTLINE_AGENT`, `REX_OUTLINE_PROVIDER`, `REX_OUTLINE_MODEL`, `REX_OUTLINE_CWD` and `REX_OUTLINE_SESSION`, for the agent, provider, model, working directory and session ID; unknown ones are empty. A string is run by `/bin/sh`; you can also give the program and its arguments as a table.
+
+The command runs only while an outline is open, every `quota_every` seconds, 60 by default, and right away when the provider or model changes. Each run may take up to 20 seconds. If it fails, the last result stays and the reason is recorded under `error` in the file starting with `quota-` in `~/.local/state/rex-session-outline/`.
 
 ### Customizing
 
@@ -442,8 +525,9 @@ quota = "used", context = "used",
 
 - `gauge` is how the context window and the limits are drawn: `"ring"`, `"cells"`, or `"text"` for numbers only.
 - `effort` is how the reasoning effort is drawn: `"bar"`, or `"text"` for its name, such as `xhigh`.
-- `labels` is the text next to each item; `""` removes it.
-- `colors` holds one set for dark themes and one for light themes, chosen by the current theme. Colors inside `dark` or `light` change that set only; written directly, they change both. `dim` is for secondary text, `track` for the divider and the empty part of a ring. `model_claude`, `model_gpt`, `model_gemini` and `model_other` are the gradients of the model name: list the colors in order, or give just one for a plain color.
+- `labels` is the symbol or text next to each item; `""` removes it.
+- `names` renames models and providers, as in `names = { ["openai-codex"] = "Codex" }`; write the left side as the outline shows it.
+- `colors` holds one set for dark themes and one for light themes, chosen by the current theme. Colors inside `dark` or `light` change that set only; written directly, they change both. `dim` is for secondary text, `track` for the divider and the empty part of a ring. The ones starting with `model_` are the gradients of the model names, one for each maker: list the colors in order, or give just one for a plain color. `model_other` is for makers without their own.
 - `levels` is where the colors change.
 
 Teal, green, yellow, orange and red run from good to bad and mean the same everywhere; red is kept for things that need attention. Reasoning effort is neither good nor bad, so it has its own set of cool colors. The default levels:
@@ -498,21 +582,25 @@ require("youxia-rex-plugins.rex-session-outline").setup{
   -- What is shown
   show = {
     workspace = true,
-    model = true, effort = true,
-    input = true, output = true, speed = true,
-    cache_read = false, cache_hit = true, context = true,
-    cost = true, five_hour = true, week = true,
+    model = true, provider = true, effort = true,
+    input = true, cache_read = true, cache_hit = true, output = true, speed = true,
+    context = true, five_hour = true, week = true,
+    cost = true, balance = true,
   },
   quota = "left",          -- limits show what is left; "used" shows what is used
   context = "left",        -- context shows what is left; "used" shows what is used
+  quota_command = false,   -- command that prints the limits, see "Connecting your own source"
+  quota_every = 60,        -- seconds between runs, at least 30
   gauge = "ring",          -- draw context and limits as rings; "cells" or "text"
   effort = "bar",          -- draw reasoning effort as a bar; "text" writes its name
 
-  -- Text next to each item
+  names = {},              -- names for models and providers
+
+  -- Symbol or text next to each item
   labels = {
-    input = "↑", output = "↓", speed = "TPS",
-    cache_read = "R", cache_hit = "CH", context = "CTX",
-    cost = "API", five_hour = "H", week = "W",
+    input = "↑", cache_read = "", cache_hit = "◎", output = "↓", speed = "↯",
+    context = "", five_hour = "", week = "",
+    cost = "≈", balance = "¤",
   },
 
   -- Where the colors change, in ascending order
@@ -531,14 +619,26 @@ require("youxia-rex-plugins.rex-session-outline").setup{
       dim = "#7d8494", track = "#454b57",
       effort_low = "#7d8494", effort_medium = "#8f9cb3", effort_high = "#75aef5", effort_xhigh = "#a791fa", effort_max = "#e377ce",
       model_claude = { "#ffb48a", "#f07f8f" }, model_gpt = { "#7be0c3", "#74a8ff" },
-      model_gemini = { "#6ea8ff", "#b48cff", "#ff8fb0" }, model_other = { "#8fb4ff", "#6fd6ef" },
+      model_gemini = { "#6ea8ff", "#b48cff", "#ff8fb0" }, model_grok = { "#f2f4f8", "#8f9ab0" },
+      model_deepseek = { "#7289ff", "#8fdcff" }, model_kimi = { "#eef2ff", "#4f9fff" },
+      model_glm = { "#4fa3ff", "#8f86ff" }, model_qwen = { "#8583ff", "#d58cff" },
+      model_minimax = { "#ff5fa2", "#ff9360" }, model_doubao = { "#7f8fff", "#c08fff", "#5fe3c8" },
+      model_hunyuan = { "#4a90ff", "#45dcff" }, model_step = { "#5b9dff", "#8af0c8" },
+      model_mimo = { "#ff8a3d", "#ffd28a" }, model_ernie = { "#5f95ff", "#ff7f8c" },
+      model_other = { "#8fb4ff", "#6fd6ef" },
     },
     light = {
       red = "#be222a", orange = "#c65e0b", yellow = "#94780a", green = "#36822f", teal = "#0b7f7f",
       dim = "#8a8a85", track = "#d6d4cb",
       effort_low = "#8a8a85", effort_medium = "#707b8d", effort_high = "#2a6ac0", effort_xhigh = "#6b40c9", effort_max = "#b72494",
       model_claude = { "#c8501e", "#b0305a" }, model_gpt = { "#0b7a62", "#2356c4" },
-      model_gemini = { "#1f5fd0", "#7a3fd0", "#c22f6e" }, model_other = { "#2f55c8", "#0b7f9c" },
+      model_gemini = { "#1f5fd0", "#7a3fd0", "#c22f6e" }, model_grok = { "#1f2530", "#6b7587" },
+      model_deepseek = { "#3350e0", "#0f82b8" }, model_kimi = { "#22283c", "#0f6fe0" },
+      model_glm = { "#1a6fd8", "#504af4" }, model_qwen = { "#3a3fe0", "#9a35d0" },
+      model_minimax = { "#cc1470", "#cf4a1c" }, model_doubao = { "#1e37fc", "#8a45e8", "#0b8570" },
+      model_hunyuan = { "#0055e9", "#0082b0" }, model_step = { "#1f62d8", "#128560" },
+      model_mimo = { "#d15400", "#a06c00" }, model_ernie = { "#0a51c3", "#c4303f" },
+      model_other = { "#2f55c8", "#0b7f9c" },
     },
   },
 
@@ -566,6 +666,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - **Rex events**: it listens for changes in the agent's status, title and resume command to update the outline promptly. With `always_open` on, it also listens for panes opening, closing and resizing, to decide when to open and close.
 - **A pane you do not see**: when you press ⌥↑ or ⌥↓ with no outline open, an outline that is not placed in any window is created in the background to do the jump. It closes after 5 minutes without another press.
 - **Disk**: it writes only to `~/.local/state/rex-session-outline/`: the remembered width and the latest limits.
+- **Your command**: it runs only if you set `quota_command`; the plugin runs no other outside scripts.
 
 ### Limitations
 
@@ -574,6 +675,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - Codex loads long resumed conversations in parts, so jumping to a very early prompt takes a few seconds.
 - The cost is an estimate based on public prices and will differ from a bill. Claude Code does not record the request that compacts a conversation, so its cost is missing.
 - Codex usage on other devices or in other tools can take up to about 6 minutes to show up.
+- After Pi compacts a conversation, the context left is shown again only after the next reply.
 - Until the first reply, the model, reasoning effort and context size are taken from the settings files. If you set them on the command line, they are right only after the first reply.
 - If you change the auto-compact window with `--autocompact` or an environment variable in your shell when starting Claude Code, the plugin cannot see it and goes by the settings files.
 - Jumping and usage figures may become inaccurate after an agent or Rex changes its interface. Rex's plugin API is still experimental.
