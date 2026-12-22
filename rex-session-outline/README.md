@@ -4,7 +4,7 @@
 
 给 [Rex](https://www.superlogical.com/rex) 里的 agent 对话加一份目录。启动 Claude Code、Codex、Antigravity 或 Pi，右侧就出现一条窄栏，依次列出这场对话里的每条提问；点一条，对话就滚回那里。提问下方是这场对话的模型、用量、金额和订阅额度。显示哪些、什么样式都可以改，也可以按 agent 分别设置。
 
-它只在 agent 外面工作：不装 hook，不改 agent 的配置，不往对话里添加任何内容，也不联网。所有数据都由插件自己读取和计算，不需要另装状态栏或别的工具。
+它只在 agent 外面工作：不装 hook，不改 agent 的配置，不往对话里添加任何内容，自己也不联网。所有数据都由插件自己读取和计算，不需要另装状态栏或别的工具。
 
 ## 安装
 
@@ -94,9 +94,11 @@ require("youxia-rex-plugins.rex-session-outline").setup{ always_open = false }
 prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, cache_write = 2, output = 8 } },
 ```
 
-### Claude Code 和 Antigravity 的额度
+### 额度从哪里来
 
-Codex 把额度写在会话记录里，直接就能显示。Claude Code 和 Antigravity 只把额度交给 `statusLine` 里设置的命令，要把插件自带的 `quota.py` 填在那里，没填就不显示这两项。
+Codex 不用设置。它每次回复都把额度写进会话记录，插件直接读取；记录超过 5 分钟没有更新，就在后台临时启动一个 `codex app-server`，让 Codex 自己查询账号，与 `/status` 是同一个来源，几秒钟查完即退出。只在开着 Codex 的大纲时才查；`five_hour` 和 `week` 都不显示就不查。
+
+Claude Code 和 Antigravity 只把额度交给 `statusLine` 里设置的命令，要把插件自带的 `quota.py` 填在那里，没填就不显示这两项。
 
 Claude Code 改 `~/.claude/settings.json`：
 
@@ -269,7 +271,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - **窗格布局**：Rex 的 Autobalance Splits 会把新分栏改成对半，但不动正在放大的标签。所以打开大纲时先把标签放大，约 0.2 秒后还原，Rex 的设置不受影响。
 - **Rex 事件**：监听 agent 的状态、标题和续接命令的变化，好及时更新大纲；常驻时还监听窗格的开关和大小变化，用来判断何时打开和收起。
 - **不显示的窗格**：大纲没开着时按 ⌥↑、⌥↓，会在后台建一个不放进窗口的大纲来跳转，5 分钟没再按就关掉。
-- **磁盘**：只写 `~/.local/state/rex-session-outline/`，里面是记住的宽度；用了 `quota.py` 的，还有最近一次的额度。
+- **磁盘**：只写 `~/.local/state/rex-session-outline/`，里面是记住的宽度和最近一次的额度。
 
 ## 限制
 
@@ -277,7 +279,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - agent 正开着对话框时滚不动，大纲底部会有说明。
 - Codex 恢复的长对话是分段载入的，跳到很早的提问要等几秒。
 - 金额是按公开单价估算的，与账单会有出入。Claude Code 压缩对话的那次请求不写进会话记录，算不进去。
-- Codex 的额度以本机会话记录里最近一次为准。在别的设备或工具里用掉的，要等 Codex 在本机回复一次才更新。
+- 在别的设备或工具里用掉的 Codex 额度，最长约 6 分钟后才反映出来。
 - 启动 Claude Code 时用 `--autocompact` 或 shell 里的环境变量临时改了自动压缩窗口，插件看不到，仍按设置文件显示。
 - 支持的 agent 或 Rex 改版后，跳转和用量可能失准。Rex 的插件接口目前仍属实验性质。
 
@@ -295,7 +297,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 
 A table of contents for agent conversations in [Rex](https://www.superlogical.com/rex). Start Claude Code, Codex, Antigravity or Pi and a narrow pane opens on the right, listing every prompt in the conversation. Click one and the conversation scrolls back to it. Below the prompts are the model, usage, cost and subscription limits of the conversation. You choose what is shown and how it looks, for all agents or for each one.
 
-It works entirely from outside the agent: no hooks, no changes to agent settings, nothing added to the conversation, no network access. The plugin reads and calculates everything itself; it does not need a separate status line or any other tool.
+It works entirely from outside the agent: no hooks, no changes to agent settings, nothing added to the conversation, no network access of its own. The plugin reads and calculates everything itself; it does not need a separate status line or any other tool.
 
 ### Install
 
@@ -385,9 +387,11 @@ Prices come from, in order: `prices` in the settings, the official prices Claude
 prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, cache_write = 2, output = 8 } },
 ```
 
-#### Limits for Claude Code and Antigravity
+#### Where the limits come from
 
-Codex writes its limits into the conversation file, so they show up right away. Claude Code and Antigravity only pass them to the command set in `statusLine`. Put the plugin's own `quota.py` there; until then these two items are not shown.
+Codex needs no setup. It writes its limits into the conversation file with every reply, and the plugin reads them there. When that is more than 5 minutes old, the plugin briefly starts a `codex app-server` in the background and lets Codex look up the account itself, the same source as `/status`; it exits a few seconds later. This happens only while an outline is open for Codex, and not at all if both `five_hour` and `week` are hidden.
+
+Claude Code and Antigravity only pass them to the command set in `statusLine`. Put the plugin's own `quota.py` there; until then these two items are not shown.
 
 For Claude Code, in `~/.claude/settings.json`:
 
@@ -560,7 +564,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - **Pane layout**: Rex's Autobalance Splits would resize the new split to half, but it leaves a zoomed tab alone. So the tab is zoomed while the outline opens and restored about 0.2 seconds later. Your Rex settings are not touched.
 - **Rex events**: it listens for changes in the agent's status, title and resume command to update the outline promptly. With `always_open` on, it also listens for panes opening, closing and resizing, to decide when to open and close.
 - **A pane you do not see**: when you press ⌥↑ or ⌥↓ with no outline open, an outline that is not placed in any window is created in the background to do the jump. It closes after 5 minutes without another press.
-- **Disk**: it writes only to `~/.local/state/rex-session-outline/`: the remembered width and, if you use `quota.py`, the latest limits.
+- **Disk**: it writes only to `~/.local/state/rex-session-outline/`: the remembered width and the latest limits.
 
 ### Limitations
 
@@ -568,7 +572,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - The conversation cannot be scrolled while the agent has a dialog open; a note at the bottom says so.
 - Codex loads long resumed conversations in parts, so jumping to a very early prompt takes a few seconds.
 - The cost is an estimate based on public prices and will differ from a bill. Claude Code does not record the request that compacts a conversation, so its cost is missing.
-- Codex limits are the latest ones in the session files on this machine. What you use on other devices or in other tools shows up after the next reply from Codex here.
+- Codex usage on other devices or in other tools can take up to about 6 minutes to show up.
 - If you change the auto-compact window with `--autocompact` or an environment variable in your shell when starting Claude Code, the plugin cannot see it and goes by the settings files.
 - Jumping and usage figures may become inaccurate after an agent or Rex changes its interface. Rex's plugin API is still experimental.
 

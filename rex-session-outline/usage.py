@@ -2,17 +2,22 @@
 """算一场对话的用量：模型、token、速度、金额、上下文和订阅额度。
 
 用法：usage.py claude|codex|antigravity 会话ID|-
-标准输入：{"state": 上次输出里的 state 或 null, "prices": 用户自定的单价或 null}
+标准输入：{"state": 上次输出里的 state 或 null, "prices": 用户自定的单价或 null, "quota": 要不要额度}
 输出：{"state": 交给下次的进度, "watch": [变了就该重算的文件], "status": {…}}
-会话记录只读新增的部分，读到哪里记在 state 里，由调用方保管，不写磁盘。
+会话记录只读新增的部分，读到哪里记在 state 里，由调用方保管。
+
+usage.py codex-quota：请 Codex 查一次额度，存进 quota-codex.json。由上面的用法在后台启动。
 """
 import fnmatch
 import glob
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
+import threading
 import time
 import zlib
 from datetime import datetime, timedelta, timezone
@@ -23,6 +28,7 @@ VERSION = 2
 SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
 WEEK = 7 * 86400
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]      # 查不到某个模型有几档思考时按这个
+ASK = 300             # Codex 的额度旧了这么多秒就再查一次
 TAIL = 256 * 1024    # 从别的 Codex 会话末尾读这么多，找最近一次额度
 
 
@@ -121,6 +127,8 @@ class Prices:
 # ---- 累计 ----
 
 class Tally:
+    ask = False      # 准不准请 Codex 查额度
+
     def __init__(self, sid, state, prices):
         self.prices = prices
         if not state or state.get("v") != VERSION or state.get("sid") != sid:
@@ -193,6 +201,17 @@ def place(cwd):
 def quota_file(agent):
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
     return os.path.join(base, "rex-session-outline", "quota-%s.json" % agent)
+
+
+def save(path, data):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        part = "%s.%d" % (path, os.getpid())
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(part, path)
+    except OSError:
+        pass
 
 
 def saved_quotas(agent, group, now):
@@ -332,6 +351,88 @@ def codex_quota(raw, now):
     return sorted(out, key=lambda w: w["minutes"] or 0)
 
 
+# Codex 只在回复时往会话记录里写一次额度，在别处用掉的它不知道。所以记录旧了就请 Codex 自己查一次，
+# 和 /status 是同一个来源。查询要几秒，放到后台，结果存进 quota-codex.json，下一轮就读得到
+
+def codex_program():
+    """正在运行的 codex 在哪里、用什么代理；没有就按常见位置找。"""
+    found, proxy = None, {}
+    try:
+        for line in subprocess.run(["/bin/ps", "-xo", "pid=,comm="], capture_output=True, text=True, timeout=5).stdout.splitlines():
+            pid, _, path = line.strip().partition(" ")
+            if os.path.basename(path) == "codex" and os.access(path.strip(), os.X_OK) and os.path.isabs(path.strip()):
+                found = path.strip()
+                words = subprocess.run(["/bin/ps", "eww", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=5).stdout
+                proxy = dict(re.findall(r"(?:^|\s)((?:https?|all|no)_proxy)=(\S+)", words, re.I)) or proxy
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not found:
+        places = [os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin", os.path.join(HOME, ".local", "bin")]
+        found = shutil.which("codex", path=os.pathsep.join(places))
+    return found, proxy
+
+
+def codex_query(program, proxy, limit=20):
+    """临时起一个 codex app-server，问完就关。返回和会话记录里同样格式的额度。"""
+    p = subprocess.Popen([program, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         cwd="/", env=dict(os.environ, **proxy), start_new_session=True)
+    timer = threading.Timer(limit, p.kill)
+    timer.start()
+
+    def send(message):
+        p.stdin.write(json.dumps(message).encode() + b"\n")
+        p.stdin.flush()
+    try:
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "rex-session-outline", "version": "1"}}})
+        for line in p.stdout:
+            try:
+                got = json.loads(line)
+            except ValueError:
+                continue
+            if got.get("id") == 1:
+                send({"method": "initialized"})
+                send({"id": 2, "method": "account/rateLimits/read"})
+            elif got.get("id") == 2:
+                r = got.get("result") or {}
+                r = (r.get("rateLimitsByLimitId") or {}).get("codex") or r.get("rateLimits") or {}
+                return {key: {"used_percent": w.get("usedPercent"), "window_minutes": w.get("windowDurationMins"), "resets_at": w.get("resetsAt")}
+                        for key, w in r.items() if key in ("primary", "secondary") and isinstance(w, dict)}
+    except OSError:
+        pass
+    finally:
+        timer.cancel()
+        p.kill()
+        p.wait()
+    return None
+
+
+def codex_refresh():
+    program, proxy = codex_program()
+    limits = program and codex_query(program, proxy)
+    if limits:
+        save(quota_file("codex"), dict(load(quota_file("codex")) or {}, at=time.time(), limits=limits))
+
+
+def codex_latest(base, newest, now, ask):
+    """会话记录里的和上次查到的，取较新的。都旧了，或换过账号，就在后台再查一次。"""
+    path = quota_file("codex")
+    saved = load(path) or {}
+    at, asked = number(saved.get("at")), number(saved.get("asked"))
+    if saved.get("limits") and (not newest or at > newest[0]):
+        newest = [at, saved["limits"]]
+    try:
+        login = os.path.getmtime(os.path.join(base, "auth.json"))
+    except OSError:
+        login = 0      # 登录信息也可能存在钥匙串里
+    known = newest[0] if newest else 0
+    due = now - known >= ASK and now - asked >= (ASK if at >= asked else 3 * ASK)      # 上次没查成，隔久一点
+    if ask and (due or login > max(known, asked)):
+        save(path, dict(saved, asked=now))
+        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "codex-quota"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return newest
+
+
 def codex(sid, tally, now):
     base = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
     s, paths = tally.s, []
@@ -352,8 +453,9 @@ def codex(sid, tally, now):
         got = codex_tail(f)
         if got and (not newest or got[0] > newest[0]):
             newest = got
+    newest = codex_latest(base, newest, now, tally.ask)
     quotas = codex_quota(newest[1], now) if newest and now - newest[0] < WEEK else []
-    conf, watch = os.path.join(base, "config.toml"), paths[:1]
+    conf, watch = os.path.join(base, "config.toml"), paths[:1] + [quota_file("codex")]
     if s.get("guess") or not s.get("model"):      # 还没提问：用配置里的默认模型，配置改了就跟着改
         s["guess"], got = True, {}
         try:
@@ -544,14 +646,16 @@ def antigravity(sid, tally, now):
 READERS = {"claude": claude, "codex": codex, "antigravity": antigravity}
 
 
-def measure(agent, sid, state, own, now=None):
+def measure(agent, sid, state, own, now=None, ask=False):
     now = now or time.time()
     prices = Prices(own)
     try:
         tally = Tally(sid, state, prices)
+        tally.ask = ask
         result, watch, name, size, quotas, efforts = READERS[agent](sid, tally, now)
     except Restart:
         tally = Tally(sid, None, prices)
+        tally.ask = ask
         result, watch, name, size, quotas, efforts = READERS[agent](sid, tally, now)
     s = result.s
     speed = s["speed"].get(s.get("model") or "")
@@ -569,6 +673,8 @@ def measure(agent, sid, state, own, now=None):
 
 
 def main():
+    if sys.argv[1] == "codex-quota":
+        return codex_refresh()
     agent, sid = sys.argv[1], sys.argv[2]
     try:
         asked = json.loads(sys.stdin.read() or "{}")
@@ -580,7 +686,7 @@ def main():
     except ValueError:
         state = None
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    json.dump(measure(agent, "" if sid == "-" else sid, state, asked.get("prices")), sys.stdout, ensure_ascii=False)
+    json.dump(measure(agent, "" if sid == "-" else sid, state, asked.get("prices"), ask=asked.get("quota") is True), sys.stdout, ensure_ascii=False)
 
 
 if __name__ == "__main__":

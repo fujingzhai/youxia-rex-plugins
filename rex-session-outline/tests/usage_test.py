@@ -196,6 +196,63 @@ class Codex(Case):
         self.assertEqual((s["model"], s["effort"], s["input"]), ("GPT-6.3-Astra", "high", 0))
         self.assertEqual((s["level"], s["size"]), ([3, 5], 0))      # 模型表里没有它：档数按五档，总量不知道
 
+    FAKE = """#!%s
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m["method"] == "initialize":
+        print("not json", flush=True)
+        print(json.dumps({"method": "remoteControl/status/changed", "params": {}}), flush=True)
+        print(json.dumps({"id": m["id"], "result": {}}), flush=True)
+    elif m["method"] == "account/rateLimits/read":
+        w = lambda used, minutes: {"usedPercent": used, "windowDurationMins": minutes, "resetsAt": 1798100000}
+        print(json.dumps({"id": m["id"], "result": RESULT}), flush=True)
+"""
+
+    def query(self, result):
+        path = self.write("bin/codex", (self.FAKE % sys.executable).replace("RESULT", result))
+        os.chmod(path, 0o755)
+        return U.codex_query(path, {}, 10)
+
+    def test_query(self):      # 请 Codex 自己查：格式和会话记录里的一样
+        got = self.query('{"rateLimits": {"primary": w(1, 300)}, "rateLimitsByLimitId": {"other": {}, "codex": {"planType": "plus", "primary": w(100, 300), "secondary": w(76, 10080)}}}')
+        self.assertEqual([(w["left"], w["minutes"]) for w in U.codex_quota(got, T0)], [(0, 300), (24, 10080)])
+        got = self.query('{"rateLimits": {"primary": w(30, 10080), "secondary": None}}')
+        self.assertEqual([(w["left"], w["minutes"]) for w in U.codex_quota(got, T0)], [(70, 10080)])
+        self.assertFalse(self.query("None"))      # 没有登录
+        path = self.write("bin/stuck", "#!/bin/sh\nexec sleep 30\n")
+        os.chmod(path, 0o755)
+        t = U.time.time()
+        self.assertIsNone(U.codex_query(path, {}, 0.5))      # 一直不答就不等了
+        self.assertLess(U.time.time() - t, 5)
+
+    def test_latest(self):      # 记录和查到的取较新的；旧了才查，没查成就隔久一点
+        started, limits = [], lambda used: {"primary": {"used_percent": used, "window_minutes": 300, "resets_at": T0 + 9999}}
+        file, popen, find = os.path.join(self.home, "quota-codex.json"), U.subprocess.Popen, U.quota_file
+        U.quota_file, U.subprocess.Popen = lambda agent: file, lambda *a, **k: started.append(a)
+
+        def go(newest, now, ask=True):
+            del started[:]
+            got = U.codex_latest(self.home, newest, now, ask)
+            return got and got[1]["primary"]["used_percent"], len(started)
+        try:
+            self.assertEqual(go(None, T0, False), (None, 0))
+            self.assertEqual(go(None, T0), (None, 1))
+            self.assertEqual(go(None, T0 + 2), (None, 0))      # 正在查
+            self.assertEqual(go(None, T0 + 400), (None, 0))
+            self.assertEqual(go(None, T0 + 901), (None, 1))      # 上次没查成
+            U.save(file, {"asked": T0 + 901, "at": T0 + 905, "limits": limits(76)})
+            self.assertEqual(go([T0, limits(57)], T0 + 910), (76, 0))
+            self.assertEqual(go([T0 + 908, limits(80)], T0 + 910), (80, 0))      # 刚回复过，以记录为准
+            self.assertEqual(go([T0, limits(57)], T0 + 1206), (76, 1))
+            U.save(file, {"asked": T0 + 1206, "at": T0 + 1210, "limits": limits(76)})
+            login = self.write("auth.json", "")
+            os.utime(login, (T0 + 1300, T0 + 1300))
+            self.assertEqual(go(None, T0 + 1301), (76, 1))      # 换过账号
+            self.assertEqual(go(None, T0 + 1302), (76, 0))
+        finally:
+            U.quota_file, U.subprocess.Popen = find, popen
+
     def test_levels(self):      # 有几档、还没提问时的上下文总量，都从 Codex 的模型表里取；配置里写了总量的以配置为准
         self.write(".codex/models_cache.json", json.dumps({"models": [
             {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "context_window": 200000, "effective_context_window_percent": 95,

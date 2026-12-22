@@ -189,9 +189,10 @@ local function measure(self)
   local kind, cwd = kinds.present(self.options.from)
   if sid ~= c.sid then return end      -- 问的工夫里换了对话，由新的一轮去算
   c.kind, c.cwd = c.who or kind or c.kind, cwd or c.cwd
-  if c.kind and status.wanted(own(self).show) then
+  local show = c.kind and own(self).show
+  if show and status.wanted(show) then
     local r = rex.exec({ PYTHON, "-I", script("usage.py") or "usage.py", c.kind, sid or "-" },
-      { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices } })
+      { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices, quota = show.five_hour or show.week } })
     if sid ~= c.sid then return end
     local got = r and r.ok and rex.json.decode(r.stdout)
     if got then
