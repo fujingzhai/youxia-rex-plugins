@@ -206,7 +206,8 @@ function M.items(u, set, now)
         label = q.minutes < 1440 and ("%.0fh"):format(q.minutes / 60) or ("%.0fd"):format(q.minutes / 1440)
       end
       d.gauges[#d.gauges + 1] = { name = label, value = set.quota == "used" and 100 - left or left, color = tier("quota", left),
-        note = live and q.resets_at and remain(q.resets_at - now) or nil, room = 5 }
+        note = live and q.resets_at and remain(q.resets_at - now) or nil, room = 5,
+        more = live and show.balance and q.balance and "(" .. balance(q.balance) .. ")" or nil }
     end
   end
   if show.balance and u.balance then d.balance = { label = labels.balance, value = { balance(u.balance) } } end

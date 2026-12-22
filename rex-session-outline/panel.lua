@@ -2,12 +2,12 @@
 -- d = { model = {名称, 渐变色名, 供应商}, effort = { at = 第几档, of = 共几档, text, color }, nums = {数据…},
 --       cost = {一种货币一段…}, cost_label, balance = {label, value}, gauges = {余量…} }
 --   数据 = { label, value = {文字, 颜色名}, more = 跟在后面的括注, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
---   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列 }
--- 从上到下：分隔线，模型与档位，一行数据，几个圆环，金额与余额
+--   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列, more = 小字后面的括注 }
+-- 从上到下：分隔线，模型与档位，一行数据，几个圆环，余额，金额
 local M = {}
 
 local atan2 = math.atan2 or math.atan
-local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
+local floor, max, min = math.floor, math.max, math.min
 local width
 
 local function span(list) local n = 0 for _, s in ipairs(list) do n = n + width(s[1]) end return n end
@@ -169,9 +169,9 @@ local function centre(lines, W)
   return rows
 end
 
--- 金额和余额写在一行，整体居中，几种货币用加号连着；放不下就分行
+-- 余额和金额各写一行，居中。几种货币用加号连着，放不下就分行
 local function money(d, W)
-  local lines, all, bal = {}, nil, d.balance and word(d.balance)
+  local lines, all = {}, nil
   if #d.cost > 0 then
     all = word{ label = d.cost_label, value = d.cost[1] }
     lines = { all }
@@ -184,10 +184,7 @@ local function money(d, W)
       for i, c in ipairs(d.cost) do lines[i] = i == 1 and span{ all[1], c } <= W and { all[1], c } or { c } end
     end
   end
-  if bal and #lines == 1 and span(all) + 3 + span(bal) <= W then
-    all[#all + 1] = { "   " }
-    for _, s in ipairs(bal) do all[#all + 1] = s end
-  elseif bal then lines[#lines + 1] = bal end
+  if d.balance then table.insert(lines, 1, word(d.balance)) end
   return centre(lines, W)
 end
 
@@ -201,18 +198,21 @@ local BIT = { { 1, 8 }, { 2, 16 }, { 4, 32 }, { 64, 128 } }
 local RING = 6      -- 圆环多宽
 
 local function number(g) return g.value and tostring(g.value) or "--", g.value and g.color or "dim" end
+local function small(g) return (g.note or "") .. (g.more or "") end
+local function room(g) return g.room + width(g.more or "") end      -- 小字按最长时算
 
 -- 圆环：盲文点拼成，6 列 3 行即 12×12 点。只用下面 11 排，点距竖着略大，这样才圆，也和上一行的字隔开一点。
--- 从十二点起顺时针画，数字写在圆心
+-- 从十二点起顺时针画，数字写在圆心。数字是一位或三位时，整个圆环右移一个点（半列），圆心才对得准
 local function ring(g)
-  local rows = {}
+  local s, color = number(g)
+  local odd, rows = #s % 2, {}
   for r = 0, 2 do
     local row = {}
-    for c = 0, RING - 1 do
+    for c = 0, RING - 1 + odd do
       local on, off, bits = 0, 0, 0
       for y = 0, 3 do
         for x = 0, 1 do
-          local dx, dy = c * 2 + x - 5.5, (r * 4 + y - 6) * 1.1
+          local dx, dy = c * 2 + x - 5.5 - odd, (r * 4 + y - 6) * 1.1
           local far = math.sqrt(dx * dx + dy * dy)
           if r * 4 + y > 0 and far <= 6.05 and far > 4.1 then
             local turn = atan2(dx, -dy) / (2 * math.pi) % 1
@@ -225,13 +225,7 @@ local function ring(g)
     end
     rows[#rows + 1] = row
   end
-  local s, color = number(g)
-  local at = 3 - ceil(#s / 2)
-  local middle = { { at, s, color } }
-  for _, dot in ipairs(rows[2]) do      -- 给数字让出位置，左右一样
-    if math.abs(dot[1] - (RING - 1) / 2) > RING / 2 - at then middle[#middle + 1] = dot end
-  end
-  rows[2] = middle
+  table.insert(rows[2], { (RING + odd - #s) / 2, s, color })
   return rows
 end
 
@@ -244,14 +238,15 @@ local function rings(d, W)
   local function under(i, w) return left + pitch * (i - 1) + RING / 2 - floor(w / 2) end
   if left < 0 or pitch <= RING then return nil end
   for i, g in ipairs(d.gauges) do
-    local w = width(g.name) + 1 + g.room
+    local w = width(g.name) + 1 + room(g)
     if under(i, w) < free then return nil end
     free = under(i, w) + w + 1
   end
   if free - 1 > W then return nil end
   for i, g in ipairs(d.gauges) do
     for k, row in ipairs(ring(g)) do for _, s in ipairs(row) do table.insert(rows[k], { left + pitch * (i - 1) + s[1], s[2], s[3] }) end end
-    local text = { { g.name .. (g.note and g.name ~= "" and " " or "") .. (g.note or ""), "dim" } }
+    local note = small(g)
+    local text = { { g.name .. (note ~= "" and g.name ~= "" and " " or "") .. note, "dim" } }
     put(rows[4], under(i, span(text)), text)
   end
   return rows
@@ -259,11 +254,11 @@ end
 
 -- 一项一行。bar 为真时画进度格，把数字以外的地方铺满，至少五格；再窄或 bar 为假时只写数字
 local function cells(d, W, bar)
-  local name, note = 0, 0
-  for _, g in ipairs(d.gauges) do name, note = max(name, width(g.name)), max(note, g.room) end
+  local name, note, short = 0, 0, 0
+  for _, g in ipairs(d.gauges) do name, note, short = max(name, width(g.name)), max(note, room(g)), max(short, g.room) end
   if name > 0 then name = name + 1 end
   local k, tail = 0, 0
-  for _, try in ipairs(bar and { { 5, note }, { 5, 0 }, { 0, note } } or { { 0, note } }) do
+  for _, try in ipairs(bar and { { 5, note }, { 5, short }, { 5, 0 }, { 0, short } } or { { 0, note }, { 0, short } }) do
     local free = W - name - 3 - (try[2] > 0 and try[2] + 1 or 0)
     if free >= (try[1] > 0 and try[1] + 1 or 1) then k, tail = try[1] > 0 and free - 1 or 0, try[2]; break end
   end
@@ -278,7 +273,8 @@ local function cells(d, W, bar)
       x = x + k + 1
     end
     put(row, name == 0 and k == 0 and 0 or x + 3 - #s, { { s, color } })
-    if tail > 0 and g.note then put(row, W - width(g.note), { { g.note, "dim" } }) end
+    local text = tail == note and small(g) or tail > 0 and g.note or ""
+    put(row, W - width(text), { { text, "dim" } })
     rows[i] = row
   end
   return rows
@@ -290,8 +286,9 @@ local function line(d, W)
   for i, g in ipairs(d.gauges) do
     local s, color = number(g)
     local bare = g.name == ""
-    texts[i] = { { g.name .. (bare and "" or " "), "dim" }, { s, color }, bare and g.note and { " " .. g.note, "dim" } or nil }
-    all = all + width(texts[i][1][1]) + 3 + (bare and g.room or 0)
+    local note = bare and small(g) or g.more or ""
+    texts[i] = { { g.name .. (bare and "" or " "), "dim" }, { s, color }, { (note ~= "" and " " or "") .. note, "dim" } }
+    all = all + width(texts[i][1][1]) + 3 + (bare and room(g) or width(g.more or ""))
   end
   if all > W then return nil end
   return #texts > 0 and { justify(texts, W) } or {}

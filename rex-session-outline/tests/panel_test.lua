@@ -67,11 +67,18 @@ has("缺单价", usage{ cost = false }, "≈$--")
 has("还没花钱", usage{ cost = {} }, "≈$0.00")
 has("还没花钱，按人民币写", usage{ cost = { { "CNY", 0 } } }, "≈¥0.00")
 has("重置倒计时", usage(), "H 2h42m", { labels = WORDS })
-has("余额跟在金额后面", usage{ balance = 2000 }, "≈$1.53 ¤2000")
+has("余额单独一行，在金额上面", usage{ balance = 2000 }, "¤2000\n ≈$1.53")
 has("余额写短", usage{ balance = 12345.6 }, "¤12k")
 has("余额照抄文字", usage{ balance = "¥3.50" }, "¤¥3.50")
 has("只有余额", usage{ balance = 7.25 }, "¤7.25", { show = { "balance" } })
 has("不要余额", usage{ balance = 7.25 }, "≈$1.53", { show = { balance = false } })
+local function pool(more) local q = { left = 28, resets_at = NOW + 770400, minutes = 43200, balance = 2523 } for k, v in pairs(more or {}) do q[k] = v end return usage{ quotas = { q } } end
+has("额度还剩多少，括注在时间后面", pool(), "8d22h(2523)")
+has("改成一行数字也写", pool(), "28 8d22h(2523)", { gauge = "text" })
+has("标了名称也写", pool{ label = "M" }, "M 8d22h(2523)")
+has("没有重置时间", pool{ resets_at = false }, " (2523)")
+has("过了重置时刻，剩余数量作废", pool{ resets_at = NOW - 5 }, "■ 100\n", { gauge = "cells", show = { context = false } })
+has("不要余额，额度里的也不写", pool(), "8d22h\n", { show = { balance = false } })
 has("少于一天只写小时", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 10080 } } }, "W 23h", { labels = WORDS })
 has("别的周期照实写", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200 } } }, "30d 23h", { labels = WORDS })
 has("命令给的标签", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200, label = "Plus" } } }, "Plus 23h")
@@ -80,6 +87,29 @@ do
   local t = page(usage{ quotas = { { left = 3, resets_at = NOW - 5, minutes = 300 } } }, { show = { "five_hour" }, labels = WORDS }, 27, 9)
   check("过了重置时刻就是满额", t:find("100", 1, true) and t:find("H", 1, true), t)
   check("没有额度就不画", #lay(usage{ quotas = {} }, set{ show = { "five_hour", "week" } }, 27, 20) == 0)
+end
+
+-- 各个圆环的圆心在第几列：按盲文点的左右边缘算，精确到半列。y 是圆环的第一行
+local function hearts(rows, y)
+  local left = {}
+  for i = y, y + 2 do
+    for _, s in ipairs(rows[i]) do
+      if s[2]:byte() == 226 and s[2]:byte(2) >= 160 and s[2]:byte(2) < 164 then
+        local bits = (s[2]:byte(2) - 160) * 64 + s[2]:byte(3) - 128
+        local l, r = bits % 8 > 0 or math.floor(bits / 64) % 2 == 1, math.floor(bits / 8) % 8 > 0 or bits >= 128
+        for _, x in ipairs{ l and s[1] or false, r and s[1] + 0.5 or false } do
+          if x then left[#left + 1] = x end
+        end
+      end
+    end
+  end
+  table.sort(left)
+  local out, from = {}, nil
+  for k, x in ipairs(left) do
+    from = from or x
+    if not left[k + 1] or left[k + 1] - from >= 6 then out[#out + 1], from = (from + x + 0.5) / 2, nil end
+  end
+  return out
 end
 
 -- 从上到下：模型与档位、一行数据、圆环、居中的金额
@@ -105,9 +135,11 @@ do
   t = text(lay(two, set(), 27, 18))
   check("两种货币写在一行，不多占行", #t == 8 and t[8] == "     ≈$128.40 + ¥36.20", t[8])
   t = text(lay(usage{ cost = { { "USD", 128.4 }, { "CNY", 36.2 } }, balance = 20000 }, set(), 25, 18))
-  check("余额写在同一行", t[#t] == "≈$128.40 + ¥36.20   ¤20k", t[#t])
-  t = text(lay(usage{ cost = { { "USD", 128.4 }, { "CNY", 36.2 } }, balance = 20000 }, set(), 23, 18))
-  check("余额放不下就换行", t[#t - 1] == "   ≈$128.40 + ¥36.20" and t[#t] == "         ¤20k", t[#t - 1] .. "\n" .. t[#t])
+  check("余额和金额各自居中", t[#t - 1] == "          ¤20k" and t[#t] == "    ≈$128.40 + ¥36.20", t[#t - 1] .. "\n" .. t[#t])
+  t = text(lay(pool(), set(), 27, 18))
+  check("括注不多占行", #t == 8 and t[7] == "     1.0M      8d22h(2523)" or t[7] == "     400k      8d22h(2523)", table.concat(t, "\n"))
+  t = text(lay(pool(), set(), 16, 18))
+  check("太窄就省去括注，留着时间", t[7] == "■■       28 8d22h" or t[#t - 1]:find("28 8d22h$"), table.concat(t, "\n"))
   t = text(lay(big, set(), 22, 18))
   check("窄了分两行，上下对齐", t[4] == "↑999k(99M)      ◎99.0%" and t[5] == "↓888k           ↯321", t[4] .. "\n" .. t[5])
   t = text(lay(big, set(), 12, 18))
@@ -133,13 +165,24 @@ do
           check(name .. "时间隔均匀 " .. W, high - low <= 1, low .. " " .. high)
         end
       end
-      -- 三个圆环等距，下面的字对着各自的圆心
-      local spots, notes = {}, {}
-      for _, s in ipairs(rows[#rows - 4]) do if #spots == 0 or s[1] > spots[#spots] + 5 then spots[#spots + 1] = s[1] end end
+      -- 圆环等距（数字是一位或三位的偏一个点），下面的字对着各自的圆心
+      local spots, notes = hearts(rows, #rows - 4), {}
       for _, s in ipairs(rows[#rows - 1]) do notes[#notes + 1] = s[1] + wide(s[2]) / 2 end
-      check(name .. "时圆环等距 " .. W, #spots == 3 and spots[2] - spots[1] == spots[3] - spots[2], table.concat(spots, " "))
-      for k, x in ipairs(notes) do check(name .. "时字在圆环正下方 " .. W, #notes < 3 or math.abs(x - spots[k] - 3) <= 0.5, k .. " " .. x) end
+      check(name .. "时圆环等距 " .. W, #spots == 3 and math.abs(spots[2] - spots[1] - spots[3] + spots[2]) <= 1, table.concat(spots, " "))
+      for k, x in ipairs(notes) do check(name .. "时字在圆环正下方 " .. W, #notes < 3 or math.abs(x - spots[k]) <= 0.5, k .. " " .. x) end
     end
+  end
+  for left = 0, 100 do
+    local rows = lay(usage{ used = 4000 * (100 - left), quotas = { { left = 100 - left, resets_at = NOW + 9000, minutes = 300 }, { left = 50, resets_at = NOW + 9000, minutes = 10080 } } }, set(), 27, 18)
+    local spots, k = hearts(rows, #rows - 4), 0
+    table.sort(rows[#rows - 3], function(a, b) return a[1] < b[1] end)
+    for _, s in ipairs(rows[#rows - 3]) do
+      if s[2]:find("^%d+$") then
+        k = k + 1
+        check("数字正在圆心", spots[k] == s[1] + #s[2] / 2, left .. " 第" .. k .. "个 " .. tostring(spots[k]))
+      end
+    end
+    check("三个圆环都有数字", k == 3, left)
   end
   for _, row in ipairs(lay(ZERO, set(), 27, 18)) do
     for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" or s[2] == "¥0.00" then check("还是零的用淡色", s[3] == "dim", s[2]) end end

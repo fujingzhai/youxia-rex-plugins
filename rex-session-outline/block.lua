@@ -288,7 +288,8 @@ local function remember(self, share)
   c.drag = (c.drag or 0) + 1
   local turn = c.drag
   self:after(0.5, function(me)
-    if me.cache.drag == turn then width.save(share) end
+    local who = me.cache.kind or me.cache.who
+    if me.cache.drag == turn and who then width.save(who, share) end
   end)
 end
 

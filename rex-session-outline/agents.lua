@@ -8,7 +8,7 @@ M.LIST = { "claude", "codex", "antigravity", "pi" }
 local APPS = { ["claude-code"] = "claude", codex = "codex", antigravity = "antigravity", pi = "pi" }      -- Rex 里的叫法
 
 -- 只能整体设的几项
-local GLOBAL = { key = true, prev = true, next = true, width = true, float = true, single_click = true, prices = true, python = true, agents = true }
+local GLOBAL = { key = true, prev = true, next = true, float = true, single_click = true, prices = true, python = true, agents = true }
 
 local function fail(where, want) error("rex-session-outline：" .. where .. " " .. want, 0) end
 
@@ -113,6 +113,10 @@ end
 -- 每一项：默认值、怎么读
 local OPTIONS = {
   always_open = { true, flag },
+  width = { 0.2, function(v, _, where)
+    if type(v) ~= "number" or v < 0.05 or v > 0.6 then fail(where, "要写占标签宽度的比例，0.05 到 0.6") end
+    return v
+  end },
   time = { true, flag }, count = { true, flag }, arrows = { true, flag },
   lines = { 2, function(v, _, where)
     if type(v) ~= "number" or v % 1 ~= 0 or v < 1 or v > 9 then fail(where, "要写 1 到 9 的整数") end
@@ -163,7 +167,6 @@ function M.resolve(options)
     local v = options[name]
     if v ~= nil and (type(v) ~= "number" or v < low or v > high) then fail(name, want) end
   end
-  number("width", 0.05, 0.6, "要写占标签宽度的比例，0.05 到 0.6")
   number("float", 20, 200, "要写列数，20 到 200")
   if options.single_click ~= nil then flag(options.single_click, nil, "single_click") end
   if options.prices ~= nil and type(options.prices) ~= "table" then fail("prices", "要写成表") end

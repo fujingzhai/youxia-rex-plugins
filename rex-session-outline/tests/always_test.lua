@@ -4,6 +4,8 @@ local root = arg[0]:match("^(.*)/tests/") or "."
 local first, runs = tonumber(arg[1]) or 1, tonumber(arg[2]) or 300
 local OUTLINE, SHELL = "com.youxia.outline.list", "com.superlogical.terminal.shell"
 local fails, count, shown = 0, 0, {}
+local WIDE, KIND = { claude = 0.4, codex = 0.25, pi = 0.15 }, { ["claude-code"] = "claude", codex = "codex", antigravity = "antigravity", pi = "pi" }
+local docked = 0
 local unpack = table.unpack or unpack
 local function check(name, ok, info)      -- 同一类失败只列三个
   count = count + 1
@@ -96,6 +98,12 @@ local function world(seed)
   end
   function W.dock(w, from, share, auto)
     local o = { id = id("o"), outline = true, from = from, share = share }
+    local _, pane = W.panes(w)
+    if auto and pane and pane.agent and pane.pid == pane.told and w.cols == pane.sized then      -- 问完以后没有再变过
+      docked = docked + 1
+      local want = seed % 5 == 0 and WIDE[KIND[pane.app]] or 0.2
+      check("宽度不是这家的", math.abs(share - math.max(math.min(want, 0.2), math.min(want, 1 - 80 / w.cols))) < 0.02, seed .. " " .. pane.app .. " " .. share)
+    end
     w.newest = o
     W.always.opened(o.id, from, auto)      -- 即窗格的 create
     W.split(w, o)
@@ -104,8 +112,12 @@ local function world(seed)
   local function api(f) return function(...) W.calls = W.calls + 1; if R(4) == 1 then coroutine.yield(R() * 0.05) end; return f(...) end end
   local terminal = {
     title = function() return { title = "标题" } end,
-    size = function(w) return { columns = W.columns(w), rows = 40 } end,
+    size = function(w, b)
+      b.sized = w.cols
+      return { columns = W.columns(w), rows = 40 }
+    end,
     program_status = function(_, b)
+      b.told = b.pid
       return { records = b.app and { { app = b.app, effective_app = b.app, owner = { pid = b.pid } } } or {} }
     end,
     process = function(_, b)
@@ -179,7 +191,7 @@ local function world(seed)
     package.loaded["rex-session-outline." .. name] = nil
     package.preload["rex-session-outline." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-session-outline." .. name) end
   end
-  package.loaded["rex-session-outline.width"] = { load = function() return seed % 5 == 0 and 0.4 or nil end }
+  package.loaded["rex-session-outline.width"] = { load = function(who) return seed % 5 == 0 and WIDE[who] or nil end }
   -- 每三场里有一场：Pi 不常驻，Antigravity 整个关掉
   W.off = seed % 3 == 0 and { pi = true, antigravity = true } or {}
   rex.settings.agents = require("rex-session-outline.agents").resolve{ agents = seed % 3 == 0 and { pi = { always_open = false }, antigravity = false } or nil }
@@ -274,4 +286,5 @@ for seed = first, first + runs - 1 do
   W.pass(30)
   check("打不开还反复重试", W.calls == calls, seed)
 end
+check("没测到宽度", docked > 0)
 print(count .. " 项，失败 " .. fails)

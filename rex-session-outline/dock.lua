@@ -5,7 +5,7 @@ local width = require(ROOT .. ".width")
 
 local M = { FLAVOR = "com.youxia.outline.list" }
 local MAIN = 80            -- 分出窄栏后，对话至少要留这么多列
-local SHARE = 0.2          -- 窄栏默认占标签宽度的比例
+local SHARE = 0.2          -- 收窄时，窄栏至少留标签宽度的这么多
 
 function M.layout(session_id, from, share, auto)
   local got = rex.block.call("com.superlogical.terminal", "title", { session_id = session_id, block_id = from })
@@ -16,9 +16,9 @@ function M.layout(session_id, from, share, auto)
   }
 end
 
--- 窄栏该占多少；放不下时返回 nil。记住的宽度在这个窗口里放不下就先收窄，最窄到默认宽度
-function M.share(cols, wish)
-  local share = width.load() or wish or SHARE
+-- 这家 agent 的窄栏该占多少；放不下时返回 nil。记住的宽度在这个窗口里放不下就先收窄，最窄到两成
+function M.share(cols, who, wish)
+  local share = width.load(who) or wish
   share = math.max(math.min(share, SHARE), math.min(share, 1 - MAIN / cols))
   return cols * (1 - share) >= MAIN - 0.01 and share or nil
 end

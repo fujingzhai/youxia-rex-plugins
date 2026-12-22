@@ -247,7 +247,7 @@ def custom_quotas(command, every, who, now):
             p.stdin.write(json.dumps({"command": command, "path": path, "who": who}).encode())
     if now - at >= WEEK:
         return [], None, path
-    return [dict(window(w["left"], w["resets_at"], w["minutes"], now), label=w["label"]) for w in saved.get("limits") or []], saved.get("balance"), path
+    return [dict(window(w["left"], w["resets_at"], w["minutes"], now), label=w["label"], balance=w.get("balance")) for w in saved.get("limits") or []], saved.get("balance"), path
 
 
 def custom_run(asked):
@@ -280,7 +280,10 @@ def custom_read(got):
     rows = (got.get("limits") or []) if isinstance(got, dict) else None
     if not isinstance(rows, list) or not all(isinstance(w, dict) for w in rows):
         raise ValueError("要打印一列额度，或 {\"limits\": …, \"balance\": …}")
-    limits, balance = [], got.get("balance")
+    def amount(d):
+        v = d.get("balance")
+        return v if number(v) or isinstance(v, str) and v else None
+    limits = []
     for w in rows:
         minutes, left, resets = w.get("minutes"), w.get("left"), w.get("resets_at")
         if left is None and w.get("used") is not None:
@@ -289,8 +292,8 @@ def custom_read(got):
             raise ValueError("额度要有 minutes，和 left 或 used：%s" % json.dumps(w, ensure_ascii=False))
         resets = stamp(resets) if isinstance(resets, str) else number(resets)
         limits.append({"minutes": minutes, "left": left, "resets_at": resets / 1000 if resets and resets > 1e11 else resets or None,
-                       "label": str(w["label"])[:8] if w.get("label") else None})
-    return {"limits": limits, "balance": balance if number(balance) or isinstance(balance, str) and balance else None}
+                       "label": str(w["label"])[:8] if w.get("label") else None, "balance": amount(w)})
+    return {"limits": limits, "balance": amount(got)}
 
 
 # ---- 各家 ----

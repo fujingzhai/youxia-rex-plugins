@@ -417,9 +417,9 @@ class Command(Case):      # 用户自定的查额度的命令
 
     def test_run(self):
         got = self.run_once("printf '[{\"minutes\":300,\"used\":24,\"resets_at\":%d}]' 1800000000")
-        self.assertEqual(got["limits"], [{"minutes": 300, "left": 76, "resets_at": 1800000000, "label": None}])
-        got = self.run_once(["/bin/sh", "-c", 'printf \'{"balance":"%s","limits":[{"minutes":43200,"left":40,"resets_at":"2027-01-01T00:00:00Z","label":"Plus"}]}\' "$REX_OUTLINE_PROVIDER/$REX_OUTLINE_MODEL"'])
-        self.assertEqual((got["balance"], got["limits"]), ("p/m", [{"minutes": 43200, "left": 40, "resets_at": 1798761600.0, "label": "Plus"}]))
+        self.assertEqual(got["limits"], [{"minutes": 300, "left": 76, "resets_at": 1800000000, "label": None, "balance": None}])
+        got = self.run_once(["/bin/sh", "-c", 'printf \'{"balance":"%s","limits":[{"minutes":43200,"left":40,"resets_at":"2027-01-01T00:00:00Z","label":"Plus","balance":2523}]}\' "$REX_OUTLINE_PROVIDER/$REX_OUTLINE_MODEL"'])
+        self.assertEqual((got["balance"], got["limits"]), ("p/m", [{"minutes": 43200, "left": 40, "resets_at": 1798761600.0, "label": "Plus", "balance": 2523}]))
         at = got["at"]
         for bad in ("exit 3", "echo nonsense", "echo '[{\"left\":5}]'", ["/nowhere/at/all"], "echo 5", "echo '[5]'", "echo '[{\"minutes\":300,\"used\":\"x\"}]'"):      # 没跑成：留着上次的，记下原因
             got = self.run_once(bad)
@@ -437,7 +437,7 @@ class Command(Case):      # 用户自定的查额度的命令
             if "limits" in (U.load(path) or {}):
                 break
             U.time.sleep(.05)
-        self.assertEqual(ask()["quotas"], [{"left": 7, "resets_at": None, "minutes": 300, "label": None}])
+        self.assertEqual(ask()["quotas"], [{"left": 7, "resets_at": None, "minutes": 300, "label": None, "balance": None}])
         with open(os.path.join(self.home, "ran")) as f:
             self.assertEqual(f.read(), "x\n")      # 没旧就不再查
         self.assertEqual(self.ask("pi", "-", quota=False, command=command)["quotas"], [])

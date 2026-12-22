@@ -37,7 +37,7 @@ rex config check && rex config reload
 | 右键点一条提问 | 原地展开全文（最多 1200 字），再右键收起 |
 | ⌥↑、⌥↓，或点 ▲、▼ | 跳到上一条、下一条；已在最后一条时，⌥↓ 滚到最底部。大纲没开着、标签分了栏时，这两个键照样能用 |
 | 滚轮 | 翻看列表 |
-| 拖动大纲与对话的分界 | 调整宽度，以后打开时沿用 |
+| 拖动大纲与对话的分界 | 调整宽度，以后打开时沿用。各家 agent 分别记住 |
 
 大纲会跟着对话走：
 
@@ -81,7 +81,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{ always_open = false }
 | 圆环，从左到右 | `context` | 上下文还剩百分之几，下面写总共能用多少 |
 | | `five_hour`、`week` | 5 小时与每周额度还剩百分之几，下面写多久后重置 |
 | 最下面一行 | `cost` | ≈ 按 API 单价折算的金额，Claude Code 和 Codex 的子代理也算在内。订阅用户并不会被收这笔钱。美国模型用美元，中国模型用人民币，都用过就分别列出 |
-| | `balance` | ¤ 供应商那里的余额或剩余积分。要自己[接来源](#自己接额度来源) |
+| | `balance` | 供应商那里的余额或剩余积分：属于某项额度的，写在它的重置时间后面的括号里；其他的单独一行，¤ 开头。要自己[接来源](#自己接额度来源) |
 
 还是零的用淡色。每一行都铺满窗格的宽度：模型和档位写不下时，档位另起一行；数据行挤的时候省去命中率的小数，再窄就分成两行。窗格很窄或只有一项余量时，圆环改成一行进度格；窗格矮时余量合写成一行数字。
 
@@ -133,14 +133,14 @@ agents = {
 {
   "limits": [
     { "minutes": 300, "left": 76, "resets_at": 1798761600 },
-    { "minutes": 10080, "used": 35, "resets_at": "2027-01-01T00:00:00Z" }
+    { "minutes": 43200, "used": 35, "resets_at": "2027-01-01T00:00:00Z", "balance": 1300 }
   ],
-  "balance": 2000
+  "balance": "$5.20"
 }
 ```
 
-- `limits` 是各项额度。`minutes` 是周期有多长，一天以内的归 `five_hour`，更长的归 `week`；`left` 是还剩百分之几，也可以用 `used` 写已用百分之几；`resets_at` 是重置时间，写 Unix 时间戳或 ISO 8601，可省略；`label` 是写在旁边的名称，可省略。
-- `balance` 是余额，写数字或文字，可省略。没有余额时，也可以只打印 `limits` 里的那个列表。
+- `limits` 是各项额度。`minutes` 是周期有多长，一天以内的归 `five_hour`，更长的归 `week`；`left` 是还剩百分之几，也可以用 `used` 写已用百分之几；`resets_at` 是重置时间，写 Unix 时间戳或 ISO 8601，可省略；`label` 是写在旁边的名称，可省略；`balance` 是这项额度还剩多少积分或次数，写数字或文字，可省略。
+- 外层的 `balance` 是不属于任何一项额度的余额，写法相同，可省略。没有余额时，也可以只打印 `limits` 里的那个列表。
 
 命令里可以用这几个环境变量：`REX_OUTLINE_AGENT`、`REX_OUTLINE_PROVIDER`、`REX_OUTLINE_MODEL`、`REX_OUTLINE_CWD`、`REX_OUTLINE_SESSION`，依次是哪家 agent、供应商、模型、工作目录和会话 ID，查不到的为空。写成一行文字时由 `/bin/sh` 执行，也可以把程序和参数分开写成表。
 
@@ -213,7 +213,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{
 
 这里 Antigravity 完全不受影响；Pi 要按 ⌥⌘O 才打开大纲，也不显示工作目录；Codex 不显示金额，额度用进度格；其余照默认，额度都写已用。
 
-除了 `key`、`prev`、`next`、`width`、`float`、`single_click`、`prices` 和 `python`，其他设置都可以按 agent 分别写。
+除了 `key`、`prev`、`next`、`float`、`single_click`、`prices` 和 `python`，其他设置都可以按 agent 分别写。
 
 ### 全部设置与默认值
 
@@ -303,7 +303,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{
 }
 ```
 
-拖动过分界后，宽度记在 `~/.local/state/rex-session-outline/width`，删除它就恢复为 `width` 的值。
+拖动过分界后，宽度按 agent 分别记在 `~/.local/state/rex-session-outline/width-<agent>`，删除它就恢复为 `width` 的值。没有 `-<agent>` 的 `width` 是旧版本各家共用的记录，还没单独拖过的 agent 沿用它，不要了也可以删除。
 
 ⌥↑、⌥↓ 只在 agent 窗格里起作用，别的窗格照常收到按键。agent 自己正要用这两个键时也留给它：Codex 和 Pi 有排队的消息时的 ⌥↑，Pi 用 `/scoped-models` 排模型顺序时，Claude Code 的 `/diff` 面板文件太多要滚动时，以及 Claude Code 的会话列表。
 
@@ -382,7 +382,7 @@ See the [collection README](../README.md#update) for updating and uninstalling. 
 | Right-click a prompt | Expand its full text in place (up to 1,200 characters); right-click again to collapse |
 | ⌥↑ / ⌥↓, or click ▲ / ▼ | Go to the previous / next prompt; on the last one, ⌥↓ scrolls to the very bottom. Both keys also work when no outline is open and when the tab is split |
 | Scroll wheel | Scroll the list |
-| Drag the divider | Resize the outline; the width is remembered |
+| Drag the divider | Resize the outline; the width is remembered for each agent |
 
 The outline follows the conversation:
 
@@ -426,7 +426,7 @@ The bottom of the outline shows the usage of the conversation, for all four agen
 | Rings, left to right | `context` | Percentage of the context window left, with its size below |
 | | `five_hour`, `week` | Percentage left of the 5-hour and weekly limits, with the time until they reset below |
 | Bottom line | `cost` | ≈ what the tokens would cost at API prices, including subagents in Claude Code and Codex. Subscribers are not charged this. US models are in US dollars and Chinese models in yuan; if you used both, both are shown |
-| | `balance` | ¤ balance or credits left with the provider. You need to [connect a source](#connecting-your-own-source) for it |
+| | `balance` | Balance or credits left with the provider: in parentheses after the reset time when it belongs to a limit, otherwise on its own line, marked ¤. You need to [connect a source](#connecting-your-own-source) for it |
 
 Anything still at zero is dimmed. Every line fills the width of the pane: when the model and the effort do not fit together, the effort takes its own line; when the figures are tight the cache hit rate loses its decimal, and in a narrower pane they take two lines. In a very narrow pane, or when there is only one of them, the rings become rows of cells; in a short pane they become one line of numbers.
 
@@ -478,14 +478,14 @@ The command prints JSON with as many limits as there are, or `[]` if there are n
 {
   "limits": [
     { "minutes": 300, "left": 76, "resets_at": 1798761600 },
-    { "minutes": 10080, "used": 35, "resets_at": "2027-01-01T00:00:00Z" }
+    { "minutes": 43200, "used": 35, "resets_at": "2027-01-01T00:00:00Z", "balance": 1300 }
   ],
-  "balance": 2000
+  "balance": "$5.20"
 }
 ```
 
-- `limits` lists the limits. `minutes` is the length of the period: up to a day counts as `five_hour`, anything longer as `week`. `left` is the percentage left; use `used` instead for the percentage used. `resets_at` is when it resets, as a Unix timestamp or in ISO 8601, and is optional. `label` is a name to show next to it, also optional.
-- `balance` is the balance, as a number or text, and is optional. Without one you can print just the list that would go into `limits`.
+- `limits` lists the limits. `minutes` is the length of the period: up to a day counts as `five_hour`, anything longer as `week`. `left` is the percentage left; use `used` instead for the percentage used. `resets_at` is when it resets, as a Unix timestamp or in ISO 8601, and is optional. `label` is a name to show next to it, also optional. `balance` is how many credits or requests are left in this limit, as a number or text, and is optional too.
+- The outer `balance` is a balance that belongs to none of the limits, written the same way and optional. Without one you can print just the list that would go into `limits`.
 
 The command can use these environment variables: `REX_OUTLINE_AGENT`, `REX_OUTLINE_PROVIDER`, `REX_OUTLINE_MODEL`, `REX_OUTLINE_CWD` and `REX_OUTLINE_SESSION`, for the agent, provider, model, working directory and session ID; unknown ones are empty. A string is run by `/bin/sh`; you can also give the program and its arguments as a table.
 
@@ -558,7 +558,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{
 
 Here Antigravity is left alone; Pi opens the outline only when you press ⌥⌘O and does not show the working directory; Codex hides the cost and draws the limits as cells; everything else is the default, with limits shown as used.
 
-Every setting can be set for each agent except `key`, `prev`, `next`, `width`, `float`, `single_click`, `prices` and `python`.
+Every setting can be set for each agent except `key`, `prev`, `next`, `float`, `single_click`, `prices` and `python`.
 
 #### All settings and their defaults
 
@@ -648,7 +648,7 @@ require("youxia-rex-plugins.rex-session-outline").setup{
 }
 ```
 
-Once you drag the divider, the width is kept in `~/.local/state/rex-session-outline/width`; delete the file to go back to `width`.
+Once you drag the divider, the width is kept for each agent in `~/.local/state/rex-session-outline/width-<agent>`; delete the file to go back to `width`. A plain `width` file there is the shared record of older versions: agents you have not resized yet still use it, and you can delete it too.
 
 ⌥↑ and ⌥↓ act only in agent panes; other panes receive the keys as usual. They are also left to the agent when it needs them itself: ⌥↑ in Codex and Pi when messages are queued, both keys in Pi while you reorder models in `/scoped-models`, in Claude Code when the `/diff` panel has more files than fit, and in Claude Code's session list.
 

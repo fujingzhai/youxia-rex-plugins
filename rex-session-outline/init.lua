@@ -87,7 +87,7 @@ function M.setup(options)
     name = "session-outline",
     module = NAME .. ".block",
     settings = {
-      module = NAME, python = options.python or "python3", width = options.width, always_open = always,
+      module = NAME, python = options.python or "python3", always_open = always,
       single_click = options.single_click ~= false, agents = each, prices = options.prices,
     },
   }
@@ -111,11 +111,11 @@ function M.setup(options)
       end
 
       local who = agents.present(ctx.block_id, ctx.session_id)
-      local own = who and each[who]
+      local own = each[who or ""]
       if own == false then return end      -- 设成了对这家不起作用
       local size = rex.block.call("com.superlogical.terminal", "size", { block_id = ctx.block_id })
       local cols = size and size.columns or 80
-      local share = dock.share(cols, options.width)
+      local share = dock.share(cols, who, own.width)
       if at.panes == 1 and at.rect and share then
         local _, err = dock.open(ctx.session_id, at.window_id, ctx.block_id, share, nap)
         if err then error(err, 0) end

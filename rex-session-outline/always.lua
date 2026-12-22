@@ -94,7 +94,7 @@ local function look_at(session_id, w)
   -- 焦点在浮动窗格上，或标签正放大着，都先不动；情况一变会再来看
   if w.focused_block_id ~= pane or w.zoomed_block_id or w.tiled_zoomed_block_id then return end
   local size = terminal(session_id, pane, "size")
-  local share = size and dock.share(size.columns, rex.settings.width)
+  local share = size and dock.share(size.columns, here, own.width)
   if not share then return end
   if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, rex.sleep, true) then hidden[pane] = true end
   return true
