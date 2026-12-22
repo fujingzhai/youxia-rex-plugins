@@ -48,9 +48,9 @@ class Case(unittest.TestCase):
             f.write(content)
         return path
 
-    def ask(self, agent, sid=SID, state=None, prices=None):
+    def ask(self, agent, sid=SID, state=None, prices=None, cwd=None):
         r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "usage.py"), agent, sid], env=self.env, text=True,
-                           input=json.dumps({"state": state, "prices": prices}), capture_output=True, check=True)
+                           input=json.dumps({"state": state, "prices": prices, "cwd": cwd}), capture_output=True, check=True)
         got = json.loads(r.stdout)
         self.state = got["state"]
         return got["status"]
@@ -124,6 +124,26 @@ class Claude(Case):
     def test_nothing_yet(self):
         s = self.ask("claude", "-")
         self.assertEqual((s["input"], s["cost"], s["used"], s["quotas"], s["model"]), (0, [], 0, [], None))
+
+    def test_default(self):      # 还没提问：模型、档位和上下文都按设置来
+        def opening(settings, local=None):
+            self.write(".claude/settings.json", json.dumps(settings))
+            self.write("project/.claude/settings.local.json", json.dumps(local or {}))
+            s = self.ask("claude", "-", cwd=os.path.join(self.home, "project"))
+            return s["model"], s["effort"], s["size"]
+        for i, ids in enumerate((("claude-opus-5-5", "claude-sonnet-5-5"), ("claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5"))):
+            path = self.write(".claude/cache/model-catalog/%d.json" % i, json.dumps({"catalog": {"config": {"models": [
+                {"id": m, "runtime": {"max_input_tokens": 1000000, "default_effort": "medium", "effort_levels": ["low", "medium", "high", "xhigh"]}} for m in ids]}}}))
+            os.utime(path, (T0 + i, T0 + i))
+        mine = {"claude-opus-5-6": {"effortLevel": "xhigh"}}
+        self.assertEqual(opening({"model": "opus", "effortLevel": "high", "modelSettings": mine}), ("Opus 5.6", "xhigh", 400000))
+        self.assertEqual(opening({"model": "sonnet[1m]", "effortLevel": "high", "modelSettings": mine}), ("Sonnet 5.6", "high", 400000))
+        self.assertEqual(opening({"model": "claude-opus-5-5"}), ("Opus 5.5", "medium", 400000))
+        self.assertEqual(opening({"model": "opus"}, {"model": "sonnet"})[0], "Sonnet 5.6")      # 项目里的优先
+        self.assertEqual(opening({}), (None, None, 0))      # 没指定就不猜
+        self.write(self.PATH, [self.user(0), self.reply(1, 2, 200, model="claude-opus-5-5")])
+        s = self.ask("claude", cwd=os.path.join(self.home, "project"))
+        self.assertEqual((s["model"], s["effort"]), ("Opus 5.5", "high"))      # 有了回复以记录为准
 
     def test_window(self):
         """上下文按实际生效的自动压缩窗口算，不按模型的上限。"""

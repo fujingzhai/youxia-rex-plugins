@@ -2,7 +2,7 @@
 """算一场对话的用量：模型、token、速度、金额、上下文和订阅额度。
 
 用法：usage.py claude|codex|antigravity 会话ID|-
-标准输入：{"state": 上次输出里的 state 或 null, "prices": 用户自定的单价或 null, "quota": 要不要额度}
+标准输入：{"state": 上次输出里的 state 或 null, "prices": 用户自定的单价或 null, "quota": 要不要额度, "cwd": 工作目录}
 输出：{"state": 交给下次的进度, "watch": [变了就该重算的文件], "status": {…}}
 会话记录只读新增的部分，读到哪里记在 state 里，由调用方保管。
 
@@ -127,7 +127,7 @@ class Prices:
 # ---- 累计 ----
 
 class Tally:
-    ask = False      # 准不准请 Codex 查额度
+    ask, cwd = False, ""      # 准不准请 Codex 查额度；窗格的工作目录，记录里没有时用
 
     def __init__(self, sid, state, prices):
         self.prices = prices
@@ -248,16 +248,32 @@ def tokens(v):
     return max(100000, int(float(m.group(1)) * {"": 1, "k": 1000, "m": 1000000}[m.group(2)])) if m else 0
 
 
-def claude_window(base, model, size, used, cwd, version):
-    """(这场对话实际能用多大的上下文, 看过的设置文件)。
+def claude_settings(base, cwd):
+    """各级设置，优先的在前：(文件, 内容)。"""
+    files = list(MANAGED) + [os.path.join(cwd, ".claude", n) for n in ("settings.local.json", "settings.json") if cwd]
+    files = [f for f in files + [os.path.join(base, "settings.json")] if os.path.isfile(f)]
+    return files, [d for d in map(load, files) if isinstance(d, dict)]
+
+
+def claude_default(scopes, newest):
+    """还没有回复时，按设置推出会用的模型和思考档位。newest 是最近一份模型表，新的型号在前。"""
+    model = next((d["model"] for d in scopes if isinstance(d.get("model"), str)), "")
+    model = re.sub(r"\[1m\]$", "", model.lower())
+    if not model.startswith("claude-"):      # opus、sonnet 这样的别名，指最新的那个
+        family = "opus" if model == "opusplan" else model
+        model = next((m for m in newest if family and m.startswith("claude-%s-" % family)), "")
+    name = re.sub(r"-\d{8}$", "", model)
+    effort = [((d.get("modelSettings") or {}).get(name) or {}).get("effortLevel") for d in scopes] + [d.get("effortLevel") for d in scopes]
+    return model, next(filter(None, effort), None) if model else None
+
+
+def claude_window(scopes, model, size, used, version):
+    """这场对话实际能用多大的上下文。
 
     Claude Code 到了自动压缩窗口就压缩，那往往比模型的上限小。先看环境变量，再按优先级看各级设置，
     同一份设置里单给这个模型写的优先；都没有就是默认的 auto。
     """
-    files = list(MANAGED) + [os.path.join(cwd, ".claude", n) for n in ("settings.local.json", "settings.json") if cwd]
-    files = [f for f in files + [os.path.join(base, "settings.json")] if os.path.isfile(f)]
-    name, scopes = re.sub(r"-\d{8}$|\[1m\]$", "", model), [load(f) for f in files]
-    scopes = [d for d in scopes if isinstance(d, dict)]
+    name = re.sub(r"-\d{8}$|\[1m\]$", "", model)
     asked = [tokens((d.get("env") or {}).get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")) for d in scopes]
     for d in scopes:
         mine = (d.get("modelSettings") or {}).get(name)
@@ -269,7 +285,7 @@ def claude_window(base, model, size, used, cwd, version):
         tuned = [f["windows"].get(name) for f in (flags or {}).values() if isinstance(f, dict) and isinstance(f.get("windows"), dict)]
         found = next((w for w in tuned if isinstance(w, int) and w >= 100000), AUTO)
     # 已经超过窗口却没压缩：续接了一场更长的对话，压缩之前按模型的上限来
-    return found if found and used <= found < size else size, files
+    return found if found and used <= found < size else size
 
 
 def claude(sid, tally, now):
@@ -318,19 +334,23 @@ def claude(sid, tally, now):
     result = Tally(sid, json.loads(json.dumps(s)), tally.prices)
     for mine in result.s["files"].values():
         close(result, mine)
-    catalog = {}
+    catalog, newest = {}, []
     files = glob.glob(os.path.join(base, "cache", "model-catalog", "*.json"))
     for f in sorted((f for f in files if not f.endswith(".badges.json")), key=os.path.getmtime):
-        for m in (((load(f) or {}).get("catalog") or {}).get("config") or {}).get("models") or []:
-            catalog[m.get("id")] = m
-    model = s.get("model") or ""
+        newest = (((load(f) or {}).get("catalog") or {}).get("config") or {}).get("models") or []
+        catalog.update((m.get("id"), m) for m in newest)
+    files, scopes = claude_settings(base, s.get("cwd") or tally.cwd)
+    model = s.get("model")
+    if not model:
+        model, result.s["effort"] = claude_default(scopes, [m.get("id") or "" for m in newest])
+        result.s["effort"] = result.s["effort"] or ((catalog.get(model) or {}).get("runtime") or {}).get("default_effort")
     size = ((catalog.get(model) or {}).get("runtime") or {}).get("max_input_tokens") or 200000
     if s.get("used", 0) > size:
         size = 1000000
     version = tuple(int(n) for n in re.findall(r"\d+", s.get("version") or "")[:3]) or AUTO_SINCE
-    size, seen = claude_window(base, model, size, s.get("used", 0), s.get("cwd") or "", version)
+    size = claude_window(scopes, model, size, s.get("used", 0), version) if model else 0
     efforts = ((catalog.get(model) or {}).get("runtime") or {}).get("effort_levels") or EFFORTS
-    return result, watch + seen + [quota_file("claude")], claude_name(model, catalog), size, saved_quotas("claude", None, now), efforts
+    return result, watch + files + [quota_file("claude")], claude_name(model, catalog), size, saved_quotas("claude", None, now), efforts
 
 
 def close(tally, mine):
@@ -402,7 +422,7 @@ def codex_query(program, proxy, limit=20):
     finally:
         timer.cancel()
         p.kill()
-        p.wait()
+        p.communicate()      # 等它退出，并关掉管道
     return None
 
 
@@ -646,16 +666,16 @@ def antigravity(sid, tally, now):
 READERS = {"claude": claude, "codex": codex, "antigravity": antigravity}
 
 
-def measure(agent, sid, state, own, now=None, ask=False):
+def measure(agent, sid, state, own, now=None, ask=False, cwd=""):
     now = now or time.time()
     prices = Prices(own)
     try:
         tally = Tally(sid, state, prices)
-        tally.ask = ask
+        tally.ask, tally.cwd = ask, cwd
         result, watch, name, size, quotas, efforts = READERS[agent](sid, tally, now)
     except Restart:
         tally = Tally(sid, None, prices)
-        tally.ask = ask
+        tally.ask, tally.cwd = ask, cwd
         result, watch, name, size, quotas, efforts = READERS[agent](sid, tally, now)
     s = result.s
     speed = s["speed"].get(s.get("model") or "")
@@ -686,7 +706,7 @@ def main():
     except ValueError:
         state = None
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    json.dump(measure(agent, "" if sid == "-" else sid, state, asked.get("prices"), ask=asked.get("quota") is True), sys.stdout, ensure_ascii=False)
+    json.dump(measure(agent, "" if sid == "-" else sid, state, asked.get("prices"), ask=asked.get("quota") is True, cwd=asked.get("cwd") or ""), sys.stdout, ensure_ascii=False)
 
 
 if __name__ == "__main__":

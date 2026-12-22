@@ -192,7 +192,7 @@ local function measure(self)
   local show = c.kind and own(self).show
   if show and status.wanted(show) then
     local r = rex.exec({ PYTHON, "-I", script("usage.py") or "usage.py", c.kind, sid or "-" },
-      { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices, quota = show.five_hour or show.week } })
+      { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices, quota = show.five_hour or show.week, cwd = c.cwd } })
     if sid ~= c.sid then return end
     local got = r and r.ok and rex.json.decode(r.stdout)
     if got then

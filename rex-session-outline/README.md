@@ -280,6 +280,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - Codex 恢复的长对话是分段载入的，跳到很早的提问要等几秒。
 - 金额是按公开单价估算的，与账单会有出入。Claude Code 压缩对话的那次请求不写进会话记录，算不进去。
 - 在别的设备或工具里用掉的 Codex 额度，最长约 6 分钟后才反映出来。
+- 第一次回复之前，模型、思考档位和上下文总量按设置文件显示。启动时用命令行参数指定的，要等第一次回复之后才准。
 - 启动 Claude Code 时用 `--autocompact` 或 shell 里的环境变量临时改了自动压缩窗口，插件看不到，仍按设置文件显示。
 - 支持的 agent 或 Rex 改版后，跳转和用量可能失准。Rex 的插件接口目前仍属实验性质。
 
@@ -573,6 +574,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - Codex loads long resumed conversations in parts, so jumping to a very early prompt takes a few seconds.
 - The cost is an estimate based on public prices and will differ from a bill. Claude Code does not record the request that compacts a conversation, so its cost is missing.
 - Codex usage on other devices or in other tools can take up to about 6 minutes to show up.
+- Until the first reply, the model, reasoning effort and context size are taken from the settings files. If you set them on the command line, they are right only after the first reply.
 - If you change the auto-compact window with `--autocompact` or an environment variable in your shell when starting Claude Code, the plugin cannot see it and goes by the settings files.
 - Jumping and usage figures may become inaccurate after an agent or Rex changes its interface. Rex's plugin API is still experimental.
 
