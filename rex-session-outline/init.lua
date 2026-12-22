@@ -77,7 +77,7 @@ function M.setup(options)
   rex.plugin{
     name = "session-outline",
     module = "rex-session-outline.block",
-    settings = { python = options.python or "python3" },
+    settings = { python = options.python or "python3", single_click = options.single_click ~= false },
   }
   rex.action{
     name = "session_outline",

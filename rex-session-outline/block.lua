@@ -8,6 +8,8 @@ local width = require("rex-session-outline.width")
 local PYTHON = (rex.settings or {}).python or "python3"
 local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
 local CHECK = 1.2        -- 多久查一次有没有换对话、有没有新提问
+local SHOW = 1           -- 停止滚动后，滚动条再显示几秒
+local AGAIN = 0.6        -- 这么短的时间里又点同一处，算同一次点击
 local LINGER = 3         -- 焦点落在窄栏上又没有下文时，过几秒还给对话
 local HEAD = 2           -- 顶上留给 ▲▼ 和计数的行数
 
@@ -22,9 +24,9 @@ local PROGRAMS = {
   { "agy", "antigravity" }, { "antigravity", "antigravity" }, { "pi", "pi" },
 }
 
-local function script()
+local function script(name)
   for template in package.path:gmatch("[^;]+") do
-    local path = template:gsub("%?.*$", "") .. "rex-session-outline/collect.py"
+    local path = template:gsub("%?.*$", "") .. "rex-session-outline/" .. name
     local f = io.open(path)
     if f then f:close(); return path end
   end
@@ -101,7 +103,7 @@ local function refresh(self)
   if not sid then return end
   local size = size_of(c.path)
   if (c.path and size == c.size) or now < (c.again or 0) then return end
-  local r, err = rex.exec({ PYTHON, "-I", script() or "collect.py", who, sid }, { timeout = 15 })
+  local r, err = rex.exec({ PYTHON, "-I", script("collect.py") or "collect.py", who, sid }, { timeout = 15 })
   local took = rex.time.monotonic() - now
   c.again = rex.time.monotonic() + math.max(2, took * 20)     -- 越长的对话读得越稀，不占电脑
   if not (r and r.ok) then c.note = "读取会话记录失败：" .. tostring(err or r and r.stderr); return end
@@ -268,7 +270,7 @@ local function step(self, delta)
   else jump(self, neighbor(self, delta), true) end
 end
 
-List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil } end }
+List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil, click = self.cache.click } end }
 List.methods.prev = { run = function(self) step(self, -1); return {} end }
 List.methods.next = { run = function(self) step(self, 1); return {} end }
 
@@ -305,7 +307,19 @@ List.on.block_closed = function(self, e)
   if e.block_id == self.options.from then self:close() end
 end
 
--- 窄栏用完就把焦点还给对话。App 会吞掉用来切换焦点的那一下点击，所以拿到焦点后要留几秒等第二下；
+-- App 会吞掉用来切换焦点的那一下点击，也不说点在哪里。所以一拿到焦点就在指针原地补一下，单击便能跳转
+local function click_again(self)
+  local hit = self.cache.hit
+  if hit and rex.time.monotonic() - hit < 0.08 then return end      -- 从别的程序点进来时 App 会放行，不用补
+  local path = (rex.settings or {}).single_click ~= false and script("click.py")
+  local size = path and self.cache.frame and agent(self, "size")
+  if not (size and size.cell_width_px) then return end
+  local got = rex.exec({ PYTHON, "-I", path, tostring(self.cache.frame.w), tostring(self.cache.frame.h),
+    tostring(size.cell_width_px), tostring(size.cell_height_px) }, { timeout = 2 })
+  self.cache.click = got and (got.stdout or ""):match("%a+")
+end
+
+-- 窄栏用完就把焦点还给对话。没能补上点击时，留几秒等用户点第二下；
 -- 开着“焦点跟随鼠标”时，指针移过来就有焦点，移走自会离开，不替它还
 local function follows_mouse()
   local got = rex.exec({ "/usr/bin/defaults", "read", "com.superlogical.rex", "Workspace.focusFollowsMouse" }, { timeout = 2 })
@@ -317,8 +331,10 @@ List.on.focus = function(self, e)
   c.turn = (c.turn or 0) + 1
   if not (e.focused and self.options.side) then return end
   local turn = c.turn
+  c.used = nil
   c.hover = follows_mouse()
   if c.hover then return end
+  self:after(0, click_again)
   self:after(LINGER, function(me)
     if me.cache.turn == turn then back(me) end
   end)
@@ -326,25 +342,47 @@ end
 
 List.on.paste = function(self, e) forward(self, { paste = e.text }) end
 
+-- 用户自己滚动列表。滚动条只在这时显示，停下就隐去
+local function scroll_to(self, top)
+  local c = self.cache
+  c.top, c.free = math.max(0, math.min(c.most, top)), true
+  c.sliding = (c.sliding or 0) + 1
+  local turn = c.sliding
+  self:after(SHOW, function(me)
+    if me.cache.sliding == turn and not me.cache.grab then me.cache.sliding = nil end
+  end)
+end
+
 -- 点按或拖动滚动条：滑块中间对准指针
 local function slide(self, y)
   local c, bar = self.cache, self.cache.bar
   local part = (y - HEAD - 1 - (bar.thumb - 1) / 2) / math.max(1, bar.room - bar.thumb)
-  c.top, c.free = math.max(0, math.min(c.most, math.floor(part * c.most + 0.5))), true
+  scroll_to(self, math.floor(part * c.most + 0.5))
+end
+
+-- 同一次点击收到了两下：补的一下和用户自己的第二下。▲ ▼ 连点则各算各的
+local function repeated(self, y)
+  local c, now = self.cache, rex.time.monotonic()
+  local same = c.hit and now - c.hit < AGAIN and math.abs(y - c.hit_y) <= 1 and (c.used or y ~= 1)
+  c.used = true
+  if not same then c.hit, c.hit_y = now, y end
+  return same and not c.hover
 end
 
 List.on.mouse = function(self, e)
   local c = self.cache
   if e.kind == "wheel" then
-    if c.top then c.top, c.free = math.max(0, math.min(c.most, c.top + e.dy)), true end      -- 滚得快时几格并成一次，dy 是格数
+    if c.top and c.most > 0 then scroll_to(self, c.top + e.dy) end      -- 滚得快时几格并成一次，dy 是格数
   elseif e.kind == "move" then
     if c.grab and c.bar then slide(self, e.y) end
   elseif (e.kind == "press" or e.kind == "release") and e.button == "left" then
     local click = e.kind == "press" or not c.pressed      -- 只等到松开的（按下那一下被 App 拿去切换焦点了）也算点击
     c.pressed = e.kind == "press"
+    local held = c.grab
     c.grab = c.pressed and c.bar ~= nil and e.x >= c.bar.x and e.y > HEAD
     if c.grab then slide(self, e.y)
-    elseif not click or c.bar and e.x >= c.bar.x and e.y > HEAD then
+    elseif held then scroll_to(self, c.top)      -- 松开滑块，重新计时隐去
+    elseif not click or repeated(self, e.y) then
     elseif e.y == 1 and e.x <= 3 then step(self, -1)
     elseif e.y == 1 and e.x <= 6 then step(self, 1)
     else jump(self, c.rows and c.rows[e.y]) end
@@ -357,7 +395,7 @@ function List:draw(frame)
   local c, w, h = self.cache, frame.width, frame.height
   local text = rex.text
   local n, at = #c.prompts, c.at
-  c.rows, c.bar = {}, nil
+  c.rows, c.bar, c.frame = {}, nil, { w = w, h = h }
   -- 窗格刚开时先按默认的 80×24 画，App 随后才给真实大小。先空着，免得排好又重排
   if not c.sized and w == 80 and h == 24 then return end
   if n == 0 then
@@ -370,7 +408,7 @@ function List:draw(frame)
   local count = current(self) .. "/" .. n
   if w > 14 then frame:print(w - text.width(count), 1, dim(count)) end
 
-  -- 每条至多两行，条间空一行；放不下就滚动，右缘画出滑块
+  -- 每条至多两行，条间空一行；放不下就滚动
   local wide = math.max(4, w - 5)
   if c.laid ~= c.prompts or c.wide ~= wide then
     c.laid, c.wide, c.items = c.prompts, wide, {}
@@ -398,10 +436,10 @@ function List:draw(frame)
       end
     end
   end
-  if most > 0 then
+  if most > 0 and c.sliding then
     local thumb = math.max(2, math.floor(room * room / c.total + 0.5))
     local from = math.floor(top / most * (room - thumb) + 0.5)
-    for y = from, from + thumb - 1 do frame:print(w, HEAD + 1 + y, dim("▐")) end
+    for y = from, from + thumb - 1 do frame:print(w, HEAD + 1 + y, dim("▕")) end
     c.bar = { x = w, thumb = thumb, room = room }
   end
   if c.note then frame:print(2, h, warn(fold.fold(c.note, w - 2, 1, text.width)[1])) end
