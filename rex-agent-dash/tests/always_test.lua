@@ -101,7 +101,7 @@ local function world(seed)
     local _, pane = W.panes(w)
     if auto and pane and pane.agent and pane.pid == pane.told and w.cols == pane.sized then      -- 问完以后没有再变过
       docked = docked + 1
-      local want = seed % 5 == 0 and WIDE[KIND[pane.app]] or 0.25
+      local want = seed % 5 == 0 and WIDE[KIND[pane.app]] or 0.2
       check("宽度不是这家的", math.abs(share - math.max(math.min(want, 0.2), math.min(want, 1 - 80 / w.cols))) < 0.02, seed .. " " .. pane.app .. " " .. share)
     end
     w.newest = o
@@ -254,7 +254,7 @@ for seed = first, first + runs - 1 do
     elseif act == 7 and n == 1 then      -- 按键：开着就收起，没开就打开
       local o = W.outline(w)
       if o then pane.hidden = pane.agent and "收起" or "不论"; W.close(o.id)      -- agent 已退出时收起的，不论再开与否
-      elseif w.cols >= 100 then pane.hidden, pane.manual, pane.keyed = nil, not pane.agent or nil, W.now; w.zoom = w.focus; W.dock(w, pane.id, 0.25); w.zoom = nil; W.changed() end
+      elseif w.cols >= 100 then pane.hidden, pane.manual, pane.keyed = nil, not pane.agent or nil, W.now; w.zoom = w.focus; W.dock(w, pane.id, 0.2); w.zoom = nil; W.changed() end
     elseif act == 8 then w.cols = ({ 80, 95, 159, 220 })[R(4)]; for _, b in ipairs(w.blocks) do if not b.outline then sized(b) end end
     elseif act == 9 and pane and pane.agent then      -- 干活时频繁报状态，或跑别的程序
       pane.child = R(2) == 1

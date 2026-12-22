@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
-VERSION = 4
+VERSION = 5
 SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
 MISS_MIN = 2000      # 能从缓存拿到的不到这么多 token，重读了也不计较
 WEEK = 7 * 86400
@@ -65,6 +65,15 @@ def stamp(text):
 
 # ---- 单价 ----
 
+def lineage(name):
+    """把型号拆成系列和版本号：claude-opus-5-7 是 ("claude-opus-#", (5, 7))。看不出版本号的给 None；120b 这类是大小，不是版本。"""
+    name = re.sub(r"\[.*?\]", "", name.lower()).split("/")[-1].replace(" ", "-")
+    name = re.sub(r"-(20\d\d-\d\d-\d\d|20\d{6}|\d{6}|\d{4}|preview|exp|experimental|beta|latest|thinking|tiered[^:]*)(?=$|[-:])", "", name)
+    name = re.sub(r"(?<=\d)-(?=\d{1,2}(?:$|[-.:]))", ".", name)
+    m = re.search(r"\d+(?:\.\d+)*(?![\d.]*b\b)", name)
+    return m and (name[:m.start()] + "#" + name[m.end():], tuple(int(n) for n in m.group().split(".")))
+
+
 class Prices:
     """用户自定的在先，其次 Claude Code 自己缓存的官方价，最后是随插件附带的表。"""
 
@@ -76,10 +85,12 @@ class Prices:
         mine = [([k.lower()], [{names.get(n, n): x for n, x in v.items()}]) for k, v in (own or {}).items()]
         self.models = [m for m in mine if "input" in m[1][0]]      # 可以只写缓存能留多久，不改单价
         self.own = [rules for _, rules in self.models]
-        self.models += [([k], [r]) for k, r in self.official().items()]
-        self.models += [(m["ids"], m["rules"]) for m in book.get("models", [])]
+        official = self.official()
+        self.models += [([k], [r]) for k, r in official.items()]
+        self.models += [(m["ids"] + [m["name"]], m["rules"]) for m in book.get("models", [])]      # 名称只给 borrow 认版本用
         self.lives = mine + self.models
-        self.found = {}
+        self.found, self.near = {}, {}
+        self.mark = zlib.crc32(json.dumps([own or {}, official, book], sort_keys=True).encode())      # 单价变了，以前算的要重来
 
     @staticmethod
     def official():
@@ -110,6 +121,17 @@ class Prices:
                                       if any(fnmatch.fnmatchcase(want, i) for i in ids)), None)
         return self.found[model]
 
+    def borrow(self, model):
+        """表里没有这个型号，借同系列上一代的单价：新型号常常只改版本号，不改价。没有更早的，就借最接近的下一代。"""
+        if model not in self.near:
+            want, older, newer = lineage(model), {}, {}
+            for ids, rules in self.models if want else ():
+                for kin in filter(None, map(lineage, ids)):
+                    if kin[0] == want[0]:
+                        (older if kin[1] <= want[1] else newer).setdefault(kin[1], rules)
+            self.near[model] = older[max(older)] if older else newer[min(newer)] if newer else None
+        return self.near[model]
+
     def life(self, model):
         """这个模型的缓存官方说能留多久：(秒数, 到点是不是一定没了)。没有写明时长的给 None。"""
         name = re.sub(r"\[.*\]$", "", model.lower()).split("/")[-1]
@@ -118,7 +140,8 @@ class Prices:
                 for r in rules:
                     if number(r.get("cacheMinutes")):
                         return r["cacheMinutes"] * 60, not r.get("cacheMayStay")
-        return None
+        near = (not self.rules(model) and self.borrow(model) or [{}])[0]
+        return (near["cacheMinutes"] * 60, False) if near.get("cacheMayStay") else None      # 官方说以后的型号也一样的，才能照搬
 
     def custom(self, model):
         """这个模型的单价是不是用户自定的。"""
@@ -137,9 +160,10 @@ class Prices:
             return False
         return not when.get("intervals") or any(i["start"] <= clock < i["end"] for i in when["intervals"])
 
-    def cost(self, model, at, fresh, write, write_1h, read, out, fast=False):
-        """一次请求多少钱：(币种, 金额)；没有单价给 None。"""
-        rules = fast and self.rules(model + ":fast") or self.rules(model)
+    def cost(self, model, at, fresh, write, write_1h, read, out, fast=False, find=None):
+        """一次请求多少钱：(币种, 金额)；没有单价给 None。find 是怎么找单价，默认要型号对得上。"""
+        find = find or self.rules
+        rules = fast and find(model + ":fast") or find(model)
         rule = next((r for r in rules or [] if self.applies(r.get("when"), at)), None)
         if not rule:
             return None
@@ -161,8 +185,8 @@ class Tally:
 
     def __init__(self, sid, state, prices):
         self.prices = prices
-        if not state or state.get("v") != VERSION or state.get("sid") != sid:
-            state = {"v": VERSION, "sid": sid, "files": {}, "sum": [0, 0, 0], "speed": {}, "cost": {}, "missing": False, "models": [],
+        if not state or state.get("v") != VERSION or state.get("sid") != sid or state.get("mark") != prices.mark:
+            state = {"v": VERSION, "sid": sid, "mark": prices.mark, "files": {}, "sum": [0, 0, 0], "speed": {}, "cost": {}, "missing": False, "borrowed": False, "models": [],
                      "before": None, "hot": [], "misses": 0, "folded": 0, "until": None, "sure": True}
         self.s = state
 
@@ -197,7 +221,11 @@ class Tally:
             return
         if model not in self.s["models"]:
             self.s["models"].append(model)
-        got = self.prices.cost(model or "", at or time.time(), fresh, write, write_1h, read, out, fast) or spent      # spent 是记录里现成的金额
+        spend = (model or "", at or time.time(), fresh, write, write_1h, read, out, fast)
+        got = self.prices.cost(*spend) or spent      # spent 是记录里现成的金额
+        if not got:
+            got = self.prices.cost(*spend, find=self.prices.borrow)
+            self.s["borrowed"] = self.s["borrowed"] or bool(got)
         if got:
             self.s["cost"][got[0]] = self.s["cost"].get(got[0], 0) + got[1]
         else:
@@ -474,8 +502,8 @@ def claude(sid, tally, now):
     # 刚回复完它会慢一拍，那时记录算出的可能更大。别家的模型它不知道单价，用户自定了单价的也不能用它
     total = number((load(cost_file(sid)) or {}).get("usd")) if sid else 0
     if total and all("claude" in (m or "").lower() and not tally.prices.custom(m) for m in result.s["models"]):
-        result.s["cost"]["USD"] = max(total, result.s["cost"].get("USD", 0))
-        result.s["missing"] = False
+        result.s["cost"]["USD"] = total if result.s["borrowed"] else max(total, result.s["cost"].get("USD", 0))
+        result.s["missing"] = result.s["borrowed"] = False
     catalog, newest = {}, []
     files = glob.glob(os.path.join(base, "cache", "model-catalog", "*.json"))
     for f in sorted((f for f in files if not f.endswith(".badges.json")), key=os.path.getmtime):
@@ -941,7 +969,7 @@ def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, e
         quotas, balance, path = custom_quotas(command, every, who, now)
         watch = watch + [path]
     speed, effort = s["speed"].get(tally.key or s.get("model") or ""), s.get("effort") if efforts else None
-    rule = (prices.rules(s.get("model") or "") or [])[:1]      # 还没花钱时，按这个模型的币种写 0
+    rule = (prices.rules(s.get("model") or "") or prices.borrow(s.get("model") or "") or [])[:1]      # 还没花钱时，按这个模型的币种写 0
     status = {
         "workspace": place(s.get("cwd") or ""),
         "model": name or None, "provider": tally.provider or None, "effort": effort,
@@ -950,6 +978,7 @@ def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, e
         "cache_until": s["until"], "cache_gone": s["sure"], "misses": s["misses"], "folded": s["folded"],
         "speed": round(speed[0] / speed[1], 1) if speed else None,
         "cost": None if s["missing"] else [[k, round(v, 4)] for k, v in sorted(s["cost"].items(), reverse=True)] or [[r.get("currency", "USD"), 0] for r in rule],
+        "cost_guess": s["borrowed"],      # 有的型号还没有单价，借了上一代的
         "used": s.get("used", 0), "size": size or 0,
         "quotas": quotas, "balance": balance,
     }

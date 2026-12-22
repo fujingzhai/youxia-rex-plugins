@@ -88,6 +88,15 @@ class Claude(Case):
         self.assertGreater(both["cost"][0][1], alone["cost"][0][1])
 
     def test_prices(self):
+        self.write(self.PATH, [self.user(0), self.reply(1, 2, 200)])
+        known = self.ask("claude")
+        self.write(self.PATH, [self.user(0), self.reply(1, 2, 200, model="claude-opus-9")])
+        new = self.ask("claude")
+        self.assertEqual((new["cost"], new["cost_guess"], known["cost_guess"]), (known["cost"], True, False))      # 新型号先按上一代的算，标出来
+        late = self.ask("claude", state=self.state, prices={"claude-opus-9": {"input": 0, "cache_read": 0, "cache_write_1h": 1000, "output": 0}})
+        self.assertEqual((late["cost"], late["cost_guess"]), ([["USD", 1.0]], False))      # 单价补上以后，算过的也重算
+        self.write(".local/state/rex-agent-dash/cost/%s.json" % SID, json.dumps({"usd": 0.001}))
+        self.assertEqual([self.ask("claude")[k] for k in ("cost", "cost_guess")], [[["USD", 0.001]], False])      # 有 Claude Code 自己的总额就用它的
         self.write(self.PATH, [self.user(0), self.reply(1, 2, 200, model="some-new-model")])
         self.assertIsNone(self.ask("claude")["cost"])      # 查不到单价就不给数
         own = {"some-*": {"currency": "CNY", "input": 1, "cache_read": 0, "cache_write": 0, "output": 1000}}
@@ -426,6 +435,10 @@ class Pi(Case):
         self.assertEqual(self.ask("pi")["cost"], [["USD", round((1000 * 2 + 9000 * .1 + 200 * 10) / 1e6, 4)]])
         self.raw(self.PATH, self.start() + [self.reply(1, 1, 200, "x", "unheard-of")])
         self.assertIsNone(self.ask("pi")["cost"])
+        for spent, want in ((0.5, ([["USD", 0.5]], False)), (0, ([["USD", round((1000 * 8 + 9000 * .4 + 200 * 40) / 1e6, 4)]], True))):      # 有 Pi 算好的就不借
+            self.raw(self.PATH, self.start() + [self.reply(1, 1, 200, "x", "gpt-6.9-astra", cost=spent)])
+            s = self.ask("pi")
+            self.assertEqual((s["cost"], s["cost_guess"]), want)
 
     def test_incremental(self):      # 分几次读和一次读完一样；换模型、压缩之后立刻反映出来
         self.models()
@@ -543,6 +556,21 @@ class Rules(unittest.TestCase):
                 self.assertIn(r["currency"], ("USD", "CNY"))
                 self.assertTrue({"input", "cacheRead", "output"} <= r.keys(), m["name"])
             self.assertNotIn("when", m["rules"][-1], m["name"] + " 要有一条不分时段的兜底")
+
+    def test_borrow(self):
+        """没有单价的新型号借同系列上一代的；系列、大小、快慢不同的不借。"""
+        p = U.Prices({"mine-2": {"input": 1, "output": 1}, "mine-3": {"input": 2, "output": 2}, "mine-5": {"input": 3, "output": 3}})
+        p.models += [([k], [k]) for k in ("claude-opus-5-5", "claude-opus-5-5:fast", "zz-4-flash", "zz-3.9", "zz-4-35b")]
+        for name, want in {"mine-4": "mine-3", "mine-2.5-preview": "mine-2", "x/mine-9-20270101[1m]": "mine-5", "mine-1": "mine-2", "mine-4-pro": None, "mine": None,
+                           "zz-4.1-flash": "zz-4-flash", "zz-4": "zz-3.9", "zz-3.10": "zz-3.9", "zz-5-35b": "zz-4-35b", "zz-5-70b": None}.items():
+            got = p.borrow(name)
+            self.assertIs(got, want and next(rules for ids, rules in p.models if want in ids), name)
+        for name, kin in (("claude-opus-5-9", "claude-opus-5-6"), ("claude-opus-9-20280101", "claude-opus-5-6"), ("gpt-6.9-astra", "gpt-6.3-astra"),
+                          ("doubao-seed-2-9-turbo-271212", "doubao-seed-2-2-turbo"), ("kimi-k9-flash", "kimi-k3.2-flash"), ("qwen9-35b-a3b", "qwen4-35b-a3b")):
+            self.assertIsNone(p.rules(name))
+            self.assertEqual(p.borrow(name), p.rules(kin), name)
+        self.assertIsNone(p.borrow("gpt-oss-20b"))
+        self.assertEqual((p.life("gpt-6.9-astra"), p.life("kimi-k9")), ((1800, False), None))      # 官方说以后都一样的才照搬
 
     def test_when(self):
         p = U.Prices({"m": {"input": 1, "output": 1, "cacheRead": 1}})

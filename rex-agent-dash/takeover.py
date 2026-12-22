@@ -103,7 +103,7 @@ class Settings(Agent):
         """用户自己的命令；接在 quota.py、footer.py 后面的也算。"""
         line = d.get("statusLine")
         text = (line.get("command") or "") if isinstance(line, dict) else ""
-        m = re.search(r"rex-(?:agent-dash|session-outline)/(?:quota|footer)\.py'?\s+%s\b\s*(.*)$" % self.key, text, re.S)
+        m = re.search(r"rex-(?:agent-dash|session-outline)/(?:quota|footer)\.py'?\s+%s\b(?:\s+--quiet)?\s*(.*)$" % self.key, text, re.S)
         return m.group(1).strip() if m else text.strip()
 
     def now(self):
@@ -154,12 +154,13 @@ class Antigravity(Settings):
         return os.path.join(HOME, ".gemini", "antigravity-cli", "settings.json")
 
     def apply(self, choice):
+        """原来的命令一直照常运行，它可能还管着标签标题之类的事；换成我们的，只是不显示它的输出。"""
         d = self.load()
-        old, mine = d.get("statusLine"), self.theirs(d) if choice == KEEP else ""
+        old, mine = d.get("statusLine"), self.theirs(d)
         if re.search(r"[|&;<>()`]", mine) and not mine.startswith("/bin/sh -c "):
             mine = "/bin/sh -c " + quote(mine)
         d["statusLine"] = dict(old if isinstance(old, dict) else {}, type="command", enabled=True,
-                               command=command("footer.py", "antigravity", *([mine] if mine else [])))
+                               command=command("footer.py", "antigravity", *(["--quiet"] if choice == OURS else []) + [mine] if mine else []))
         self.dump(d)
         return {"statusLine": old}
 

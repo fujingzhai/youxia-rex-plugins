@@ -115,7 +115,7 @@ prices = { ["some-model*"] = { cache_minutes = 60 } },
 
 ### 单价
 
-单价依次取自：设置里的 `prices`、Claude Code 缓存在本机的官方价、随插件附带的 [prices.json](prices.json)。附带的表收录美国和中国主流模型的刊例价，随插件更新；DeepSeek 等分时段计价的，按每次请求的时间算。Pi 用的模型不在表里时，取 Pi 自己算出的美元金额。有一次请求查不到单价，金额就显示 `--`。自己补充或改价，单位是每 100 万 token，名称可以用 `*` 通配：
+单价依次取自：设置里的 `prices`、Claude Code 缓存在本机的官方价、随插件附带的 [prices.json](prices.json)。附带的表收录美国和中国主流模型的刊例价，随插件更新；DeepSeek 等分时段计价的，按每次请求的时间算。Pi 用的模型不在表里时，取 Pi 自己算出的美元金额。新出的型号还没有单价时，先按同系列上一代的算，如 Opus 5.7 按 Opus 5.6，金额后面加一个 `*`；补上单价以后，整场对话会重算。系列、快慢或大小不同的不互相借，仍然查不到的显示 `--`。自己补充或改价，单位是每 100 万 token，名称可以用 `*` 通配：
 
 ```lua
 prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, cache_write = 2, output = 8 } },
@@ -186,7 +186,7 @@ agents = {
 },
 ```
 
-原来的底栏脚本除了显示还做别的事，比如改标签标题、记录日志，就要用 `"keep"`，否则脚本不再运行。
+有的底栏脚本除了显示还做别的事，比如改标签标题、记录日志。Antigravity 的脚本接管后照常运行，只是不显示它的输出；Claude Code 的不再运行，需要它就用 `"keep"`。
 
 每家只接管一次。之后你自己又改了 agent 的底栏配置，插件不会改回去；想重新接管，运行一次 `python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py`。
 
@@ -293,7 +293,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
   -- 大纲
   always_open = true,      -- 启动 agent 时自动打开，见“常驻显示”
   footer = true,           -- 接管 agent 的底栏；"keep" 保留自己的，false 不接管，见“底栏”
-  width = 0.25,            -- 占标签宽度的比例，0.05 到 0.6。拖动过分界后以拖动的为准
+  width = 0.2,             -- 占标签宽度的比例，0.05 到 0.6。拖动过分界后以拖动的为准
   float = 38,              -- 浮出时的宽度，20 到 200 列
   lines = 2,               -- 每条提问最多几行，1 到 9
   time = true,             -- 每条提问的发送时间
@@ -532,7 +532,7 @@ prices = { ["some-model*"] = { cache_minutes = 60 } },
 
 #### Prices
 
-Prices come from, in order: `prices` in the settings, the official prices Claude Code caches on your machine, and the [prices.json](prices.json) that ships with the plugin. That file lists the public prices of mainstream US and Chinese models and is updated with the plugin; where prices depend on the time of day, as with DeepSeek, each request is priced by when it was made. When a model used in Pi is not in it, the amount in US dollars that Pi calculated is used. If any request has no known price, the cost shows `--`. To add or change prices, per million tokens, with `*` as a wildcard in names:
+Prices come from, in order: `prices` in the settings, the official prices Claude Code caches on your machine, and the [prices.json](prices.json) that ships with the plugin. That file lists the public prices of mainstream US and Chinese models and is updated with the plugin; where prices depend on the time of day, as with DeepSeek, each request is priced by when it was made. When a model used in Pi is not in it, the amount in US dollars that Pi calculated is used. A new model without a known price is priced like the previous version in the same series, such as Opus 5.7 like Opus 5.6, and the cost gets a `*`; once its price is known, the whole conversation is calculated again. Models of another series, speed or size are not used for this; if there is still no price, the cost shows `--`. To add or change prices, per million tokens, with `*` as a wildcard in names:
 
 ```lua
 prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, cache_write = 2, output = 8 } },
@@ -603,7 +603,7 @@ agents = {
 },
 ```
 
-If your status line script does more than display, such as setting the tab title or keeping a log, use `"keep"`; otherwise the script no longer runs.
+Some status line scripts do more than display, such as setting the tab title or keeping a log. In Antigravity your script keeps running and only its output is hidden; in Claude Code it no longer runs, so use `"keep"` if you need it.
 
 Each agent is taken over only once. If you later change its status line settings yourself, the plugin does not change them back. To take over again, run `python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py`.
 
@@ -710,7 +710,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
   -- Outline
   always_open = true,      -- open when an agent starts, see "Always open"
   footer = true,           -- take over the agent's status line; "keep" keeps your own, false opts out, see "Status line"
-  width = 0.25,            -- share of the tab's width, 0.05 to 0.6; once you drag the divider, that width wins
+  width = 0.2,             -- share of the tab's width, 0.05 to 0.6; once you drag the divider, that width wins
   float = 38,              -- width when floating, 20 to 200 columns
   lines = 2,               -- most lines per prompt, 1 to 9
   time = true,             -- when each prompt was sent

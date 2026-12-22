@@ -1,6 +1,6 @@
 -- 用量的排版：给定宽高，返回一行行的 { {x, 文字, 颜色名}, … }，x 从 0 数。measure(s) 给显示宽度，便于脱离 Rex 测试。
 -- d = { model = {名称, 渐变色名, 供应商}, effort = { at = 第几档, of = 共几档, text, color }, nums = {数据…},
---       cost = {一种货币一段…}, cost_label, balance = {label, value}, gauges = {余量…} }
+--       cost = {一种货币一段…}, cost_label, cost_more = 金额后面的记号, balance = {label, value}, gauges = {余量…} }
 --   数据 = { label, value = {文字, 颜色名}, more = 紧跟在后面的几段文字, room = 它们至少按几列算, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
 --   余量 = { name, value = 百分比（不知道就空着）, color, note = 名称后面的小字, room = 小字最多几列, more = 小字后面的括注或次数 }
 -- 从上到下：分隔线，模型与档位，一行数据，几个圆环，余额，金额
@@ -181,11 +181,12 @@ local function money(d, W)
       all[#all + 1] = { " + ", "dim" }
       all[#all + 1] = d.cost[i]
     end
-    if span(all) > W then
+    if span(all) + (d.cost_more and 1 or 0) > W then
       lines = {}
       for i, c in ipairs(d.cost) do lines[i] = i == 1 and span{ all[1], c } <= W and { all[1], c } or { c } end
     end
   end
+  if d.cost_more and lines[1] and span(lines[#lines]) < W then table.insert(lines[#lines], d.cost_more) end
   if d.balance then table.insert(lines, 1, word(d.balance)) end
   return centre(lines, W)
 end
@@ -202,6 +203,20 @@ local RING = 6      -- 圆环多宽
 local function number(g) return g.value and tostring(g.value) or "--", g.value and g.color or "dim" end
 local function small(g) return (g.note or "") .. (g.more or "") end
 local function room(g) return g.room + width(g.more or "") end      -- 小字按最长时算
+
+local function tight(g) return g and g.name .. (g.name ~= "" and small(g) ~= "" and " " or "") .. small(g) or "" end
+-- 写在圆环下面的字。字数的单双要和圆心里的数字一样才对得准，差一格就收掉或让出一个空格：400k⊟8、3d 17h。最多写 most 列
+local function under(g, most)
+  local more, digits = g.more or "", width(number(g))
+  local loose = (g.note or ""):gsub("^(%d+%a)(%d+%a)$", "%1 %2"):gsub("^([%d.]+)(%a)$", "%1 %2")
+  local first
+  for _, note in ipairs{ small(g), (g.note or "") .. more:gsub("^ ", ""), loose .. more } do
+    local s = g.name .. (g.name ~= "" and note ~= "" and " " or "") .. note
+    if (width(s) - digits) % 2 == 0 and (width(s) <= most or not first) then return s end
+    first = first or s
+  end
+  return first
+end
 
 -- 圆环：盲文点拼成，6 列 3 行即 12×12 点。只用下面 11 排，点距竖着略大，这样才圆，也和上一行的字隔开一点。
 -- 从十二点起顺时针画，数字写在圆心。数字是一位或三位时，整个圆环右移一个点（半列），圆心才对得准
@@ -237,19 +252,20 @@ local function rings(d, W)
   if n < 2 then return nil end
   local pitch = floor(W / n)      -- 每个圆环占多宽
   local left, free, rows = floor((W - pitch * (n - 1) - RING) / 2), 0, { {}, {}, {}, {} }
-  local function under(i, w) return left + pitch * (i - 1) + RING / 2 - floor(w / 2) end
   if left < 0 or pitch <= RING then return nil end
   for i, g in ipairs(d.gauges) do
-    local w = width(g.name) + 1 + room(g)
-    if under(i, w) < free then return nil end
-    free = under(i, w) + w + 1
+    local heart = left + pitch * (i - 1) + RING / 2
+    local w = (g.name ~= "" and width(g.name) + 1 or 0) + room(g)
+    if heart - floor(w / 2) < free then return nil end
+    free = heart + math.ceil(w / 2) + 1
   end
   if free - 1 > W then return nil end
   for i, g in ipairs(d.gauges) do
     for k, row in ipairs(ring(g)) do for _, s in ipairs(row) do table.insert(rows[k], { left + pitch * (i - 1) + s[1], s[2], s[3] }) end end
-    local note = small(g)
-    local text = { { g.name .. (note ~= "" and g.name ~= "" and " " or "") .. note, "dim" } }
-    put(rows[4], under(i, span(text)), text)
+    -- 加空格也要和旁边的字至少隔两列，才看得出哪个空格是分界
+    local heart, beside = left + pitch * (i - 1) + RING / 2, max(width(tight(d.gauges[i - 1])), width(tight(d.gauges[i + 1])))
+    local text = under(g, min(2 * (pitch - 2) - beside, 2 * min(heart, W - heart) - 1))
+    put(rows[4], heart - floor(width(text) / 2), { { text, "dim" } })
   end
   return rows
 end

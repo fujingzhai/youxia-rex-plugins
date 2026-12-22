@@ -41,7 +41,7 @@ def usage(r):
     return {"model": r.choice(MODELS + [None]), "provider": r.choice([None, "qoder-cn"]), "effort": r.choice(["low", "medium", "high", "xhigh", "max", "ultra", "off"]),
             "level": r.choice([None, [r.randint(0, level), level]]), "input": r.choice([0, r.randint(1, 10 ** r.randint(1, 9))]),
             "output": r.randint(0, 10 ** r.randint(1, 9)), "cache_read": r.choice([0, r.randint(1, 10 ** r.randint(1, 9))]),
-            "cache_until": r.choice([None, NOW - 5, NOW, NOW + 30, NOW + r.randint(60, 3600)]), "cache_gone": r.random() < 0.7, "misses": r.choice([0, 1, 12]), "folded": r.choice([0, 3]),
+            "cache_until": r.choice([None, NOW - 5, NOW, NOW + 30, NOW + r.randint(60, 3600)]), "cache_gone": r.random() < 0.7, "misses": r.choice([0, 1, 12]), "folded": r.choice([0, 3]), "cost_guess": r.random() < 0.3,
             "speed": r.choice([None, round(r.random() * 200, 1)]), "used": r.choice([None, r.randint(0, 500000)]), "size": r.choice([0, 400000, 1048576]),
             "cost": r.choice([None, [["USD", 0]], [["USD", round(r.random() * 10 ** r.randint(0, 4), 4)]], [["USD", 3.5], ["CNY", round(r.random() * 200, 4)]]]),
             "balance": r.choice([None, "$5.20", 2523, 12.5, 123456]),
@@ -112,7 +112,7 @@ class Numbers(unittest.TestCase):
                     for w in whole:
                         self.assertTrue(any(w in f for f in flat), (rows, w))
         u = dict(self.cases[0][0], model="Opus 5.6", provider=None, effort="xhigh", level=[4, 5], input=1900000, output=641000, cache_read=63000000, speed=89, used=164000,
-                 size=400000, cost=[["USD", 44.32]], balance=None, quotas=[{"minutes": 300, "left": 82, "resets_at": NOW + 15400}, {"minutes": 10080, "left": 62, "resets_at": NOW + 324500}])
+                 size=400000, cost=[["USD", 44.32]], cost_guess=False, cache_until=None, misses=0, folded=0, balance=None, quotas=[{"minutes": 300, "left": 82, "resets_at": NOW + 15400}, {"minutes": 10080, "left": 62, "resets_at": NOW + 324500}])
         sizes = F.sizes(*F.groups(u, self.cases[0][1], self.cases[0][2], True, NOW))
         self.assertEqual(len(F.pick(sizes, 148)), 1)
         half = text(F.pick(sizes, 73))
@@ -220,6 +220,9 @@ class Entries(Home):
         self.assertEqual(json.loads(self.read(".local/state/rex-agent-dash/quota-antigravity.json"))["gemini"]["five_hour"]["left"], 50)
         self.assertEqual(self.agy("/bin/echo", "自己的").strip(), "自己的")
         self.assertIn("Gemini Helium", self.agy("/usr/bin/true"))      # 原来的命令没有输出，就写我们的
+        ran = os.path.join(self.home, "ran")
+        self.assertRegex(self.agy("--quiet", "/bin/sh", "-c", "echo 自己的; touch " + ran), "^Gemini Helium")      # 照常运行，只是不显示
+        self.assertTrue(os.path.exists(ran))
         self.beside(b="")
         self.assertEqual(self.agy(REX_BLOCK="b").strip(), "")
         self.assertEqual(self.agy("/bin/echo", "自己的", REX_BLOCK="b").strip(), "")
@@ -296,7 +299,7 @@ class Takeover(Home):
         self.assertEqual(self.auto(), {"taken": ["Claude Code", "Codex", "Antigravity", "Pi"], "restored": [], "failed": []})
         got = self.files()
         self.assertEqual(got[".claude/settings.json"], {"model": "opus", "env": {"A": "1", "CLAUDE_CODE_PLUGIN_DIRS": os.path.join(ROOT, "claude")}})
-        self.assertTrue(got[".gemini/antigravity-cli/settings.json"]["statusLine"]["command"].endswith("footer.py antigravity"))
+        self.assertTrue(got[".gemini/antigravity-cli/settings.json"]["statusLine"]["command"].endswith("footer.py antigravity --quiet /bin/sh -c '~/bin/line.sh | cut -c1-80'"))
         new = got[".codex/config.toml"]
         self.assertEqual((new.count("status_line_provider"), new.count("[mcp_servers.rex-agent-dash]"), new.count("[tui]")), (1, 1, 1))
         self.assertEqual(got["pi"], os.path.realpath(os.path.join(ROOT, "pi")))

@@ -68,8 +68,8 @@ has("整段重读的次数", usage{ misses = 2 }, "%✗2 ↓13k")
 has("没重读过就不写", usage{ misses = 0 }, "% ↓13k")
 has("不要重读次数", usage{ misses = 2 }, "% ↓13k", { show = { cache_miss = false } })
 has("只要重读次数", usage{ misses = 2 }, "✗2", { show = { "cache_miss" } })
-has("压缩过几次", usage{ folded = 3 }, "400k ⊟3")
-has("不要压缩次数", usage{ folded = 3 }, "400k 2h42m", { show = { compact = false } })
+has("压缩过几次", usage{ folded = 3 }, "400k⊟3")
+has("不要压缩次数", usage{ folded = 3 }, "400k 2h 42m", { show = { compact = false } })
 has("上下文写成一行也有", usage{ folded = 3 }, "85 400k ⊟3", { gauge = "text" })
 has("进位", usage{ input = 999600 }, "↑1.0M")
 has("上下文写剩余和上限", usage(), "85 400k", { gauge = "text" })
@@ -81,23 +81,25 @@ has("速度", usage(), "↯42")
 has("没有速度", usage{ speed = false }, "↯--")
 has("缺单价", usage{ cost = false }, "≈$--")
 has("还没花钱", usage{ cost = {} }, "≈$0.00")
+has("有的型号借了上一代的单价", usage{ cost_guess = true }, "≈$1.53*")
+has("两种货币，记号写在最后", usage{ cost_guess = true, cost = { { "USD", 1 }, { "CNY", 2 } } }, "$1.00 + ¥2.00*")
 has("还没花钱，按人民币写", usage{ cost = { { "CNY", 0 } } }, "≈¥0.00")
-has("重置倒计时", usage(), "H 2h42m", { labels = WORDS })
+has("重置倒计时", usage(), "H 2h 42m", { labels = WORDS })
 has("余额单独一行，在金额上面", usage{ balance = 2000 }, "¤2000\n ≈$1.53")
 has("余额写短", usage{ balance = 12345.6 }, "¤12k")
 has("余额照抄文字", usage{ balance = "¥3.50" }, "¤¥3.50")
 has("只有余额", usage{ balance = 7.25 }, "¤7.25", { show = { "balance" } })
 has("不要余额", usage{ balance = 7.25 }, "≈$1.53", { show = { balance = false } })
 local function pool(more) local q = { left = 28, resets_at = NOW + 770400, minutes = 43200, balance = 2523 } for k, v in pairs(more or {}) do q[k] = v end return usage{ quotas = { q } } end
-has("额度还剩多少，括注在时间后面", pool(), "8d22h(2523)")
+has("额度还剩多少，括注在时间后面", pool(), "8d 22h(2523)")
 has("改成一行数字也写", pool(), "28 8d22h(2523)", { gauge = "text" })
-has("标了名称也写", pool{ label = "M" }, "M 8d22h(2523)")
+has("标了名称也写", pool{ label = "M" }, "M 8d 22h(2523)")
 has("没有重置时间", pool{ resets_at = false }, " (2523)")
 has("过了重置时刻，剩余数量作废", pool{ resets_at = NOW - 5 }, "■ 100\n", { gauge = "cells", show = { context = false } })
-has("不要余额，额度里的也不写", pool(), "8d22h\n", { show = { balance = false } })
+has("不要余额，额度里的也不写", pool(), "8d 22h\n", { show = { balance = false } })
 has("少于一天只写小时", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 10080 } } }, "W 23h", { labels = WORDS })
 has("别的周期照实写", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200 } } }, "30d 23h", { labels = WORDS })
-has("命令给的标签", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200, label = "Plus" } } }, "Plus 23h")
+has("命令给的标签", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200, label = "Plus" } } }, "Plus 23 h")
 has("自己起的标签", usage(), "ctx 400k", { labels = { context = "ctx" } })
 do
   local t = page(usage{ quotas = { { left = 3, resets_at = NOW - 5, minutes = 300 } } }, { show = { "five_hour" }, labels = WORDS }, 27, 9)
@@ -141,7 +143,7 @@ do
   same("最上面是分隔线", t[1], ("─"):rep(27))
   same("模型与档位条", t[2], "GPT-6.3-Astra ●━●━●━◉─○─○─○")
   same("数据一行，先输入后输出", t[3], "↑64k(1.2M)  ◎95%  ↓13k  ↯42")
-  same("圆环下面写总量和重置时间", t[7], "  400k     2h42m    4d21h")
+  same("圆环下面写总量和重置时间", t[7], "  400k    2h 42m   4d 21h")
   same("金额居中", t[8], "          ≈$1.53")
   same("开场也是一行", nums(ZERO), "↑0      ◎--     ↓0      ↯--")
   same("最长也是一行", nums(big), "↑999k(99M) ◎99% ↓888k ↯321")
@@ -153,7 +155,7 @@ do
   t = text(lay(usage{ cost = { { "USD", 128.4 }, { "CNY", 36.2 } }, balance = 20000 }, set(), 25, 18))
   check("余额和金额各自居中", t[#t - 1] == "          ¤20k" and t[#t] == "    ≈$128.40 + ¥36.20", t[#t - 1] .. "\n" .. t[#t])
   t = text(lay(pool(), set(), 27, 18))
-  check("括注不多占行", #t == 8 and t[7] == "     1.0M      8d22h(2523)" or t[7] == "     400k      8d22h(2523)", table.concat(t, "\n"))
+  check("括注不多占行", #t == 8 and t[7] == "     400k     8d 22h(2523)", table.concat(t, "\n"))
   t = text(lay(pool(), set(), 16, 18))
   check("太窄就省去括注，留着时间", t[7] == "■■       28 8d22h" or t[#t - 1]:find("28 8d22h$"), table.concat(t, "\n"))
   t = text(lay(big, set(), 22, 18))
@@ -185,7 +187,7 @@ do
       local spots, notes = hearts(rows, #rows - 4), {}
       for _, s in ipairs(rows[#rows - 1]) do notes[#notes + 1] = s[1] + wide(s[2]) / 2 end
       check(name .. "时圆环等距 " .. W, #spots == 3 and math.abs(spots[2] - spots[1] - spots[3] + spots[2]) <= 1, table.concat(spots, " "))
-      for k, x in ipairs(notes) do check(name .. "时字在圆环正下方 " .. W, #notes < 3 or math.abs(x - spots[k]) <= 0.5, k .. " " .. x) end
+      for k, x in ipairs(notes) do check(name .. "时字在圆环正下方 " .. W, #notes < 3 or math.abs(x - spots[k]) <= (W < 24 and 0.5 or 0), k .. " " .. x) end
     end
   end
   for left = 0, 100 do
@@ -396,6 +398,7 @@ for i = 1, runs do
   local function big() return math.floor(10 ^ (R() * 10)) end
   local u = usage{ workspace = WS[R(#WS)], model = MODELS[R(#MODELS)], provider = PROVIDERS[R(#PROVIDERS)], effort = EFFORTS[R(#EFFORTS)], level = R(5) > 1 and ({ { 2, 3 }, { 4, 4 }, { 1, 5 }, { 6, 7 }, { 1, 1 } })[R(5)], input = big(), output = big(), cache_read = R(4) == 1 and 0 or big(),
     speed = R(5) > 1 and R() * 400, cost = R(9) > 1 and ({ {}, { { "USD", 10 ^ (R() * 5) } }, { { "USD", 10 ^ (R() * 4) }, { "CNY", 10 ^ (R() * 4) } } })[R(3)], used = R(9) > 1 and 10 ^ (R() * 6), balance = ({ false, false, R() * 1e6, R(9999), "$12.50" })[R(5)], size = ({ 200000, 400000, 1048576, 0 })[R(4)] }
+  u.cache_until, u.cache_gone, u.misses, u.folded, u.cost_guess = R(3) > 1 and NOW + R(-60, 3700) or nil, R(2) == 1, ({ 0, 3, 120 })[R(3)], ({ 0, 2, 34 })[R(3)], R(3) == 1
   u.quotas = {}
   if R(4) > 1 then u.quotas[1] = { left = R(0, 100), resets_at = R(3) > 1 and NOW + R(18000) or nil, minutes = 300 } end
   if R(4) > 1 then u.quotas[#u.quotas + 1] = { left = R(0, 100), resets_at = NOW + R(604800), minutes = R(9) == 1 and 43200 or 10080 } end

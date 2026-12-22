@@ -3,7 +3,7 @@
 
 各家怎么接进来由 takeover.py 安排，这里是共用的部分：
     footer.py watch claude|pi 会话ID [工作目录]    一直开着，有变化就写一行 JSON：{"show": 显不显示, "sizes": [由宽到窄的排法]}
-    footer.py antigravity [原来的状态栏命令]      当作 statusLine 的命令，画一次。原来的命令有输出就用它的
+    footer.py antigravity [--quiet] [原来的状态栏命令]      当作 statusLine 的命令，画一次。原来的命令照常运行，有输出就用它的；加了 --quiet 就不用
     footer.py codex                              当作 MCP 服务，Codex 每秒来取一次
 一种排法：{"width": 占几列, "rows": [[[文字, 颜色或 null, 是否加粗], …], …]}
 大纲在不在旁边看 open.json，显示什么看 settings.json，都由大纲那边写好；数据由 usage.py 计算。
@@ -161,6 +161,7 @@ def groups(u, own, rules, dark, now):
             money += [(" + ", dim)] if i else []
             dollars = v / rules["yuan"] if kind == "CNY" else v
             money.append((("¥" if kind == "CNY" else "$") + ("%.2f" if v < 1000 else "%.0f") % v, tier("cost", dollars) if v else dim))
+        money += [("*", dim)] if u.get("cost_guess") and u.get("cost") else []      # 有的型号还没有单价，按上一代的算
     return model, nums, [(g, dim, track) for g in gauges], money
 
 
@@ -407,7 +408,8 @@ def columns_of(name):
 
 
 def antigravity(command):
-    raw = sys.stdin.buffer.read()
+    raw, quiet = sys.stdin.buffer.read(), command[:1] == ["--quiet"]
+    command = command[quiet:]
     got = usage.parse(raw) or {}
     quota.keep("antigravity", got)
 
@@ -430,7 +432,7 @@ def antigravity(command):
     with os.fdopen(r, "rb") as f:
         theirs = f.read().decode(errors="replace")
     feed = Feed("antigravity", "")
-    print("" if feed.covered() else theirs.rstrip("\n") if theirs.strip() else draw(), flush=True)
+    print("" if feed.covered() else theirs.rstrip("\n") if theirs.strip() and not quiet else draw(), flush=True)
     os._exit(0)
 
 

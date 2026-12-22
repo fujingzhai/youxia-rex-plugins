@@ -113,7 +113,7 @@ end
 -- 每一项：默认值、怎么读
 local OPTIONS = {
   always_open = { true, flag }, footer = { true, one_of(true, false, "keep") },
-  width = { 0.25, function(v, _, where)
+  width = { 0.2, function(v, _, where)
     if type(v) ~= "number" or v < 0.05 or v > 0.6 then fail(where, "要写占标签宽度的比例，0.05 到 0.6") end
     return v
   end },
