@@ -74,13 +74,15 @@ def claude(sid):
     path = newest(glob.glob(os.path.join(base, "projects", "*", sid + ".jsonl")))
     if not path:
         return None
-    parents, found, leaf = {}, [], None
+    parents, ends, found, leaf = {}, [], [], None
     for d in records(path):
         uid = d.get("uuid")
-        if d.get("isSidechain"):
+        if d.get("isSidechain") or uid in parents:      # 压缩时会把保留的几条重写一遍，链不完整，以先写的为准
             continue
         if uid:
-            parents[uid] = d.get("parentUuid") or d.get("logicalParentUuid")
+            parents[uid] = d.get("parentUuid")
+        if d.get("subtype") == "compact_boundary":      # 压缩后写的上级靠不住，压缩前的单算一段
+            ends.append(leaf)
         kind = d.get("type")
         if kind in ("user", "assistant") and uid:
             leaf = uid
@@ -101,7 +103,7 @@ def claude(sid):
             continue
         if text and not text.startswith(CLAUDE_SKIP):
             found.append((uid, text))
-    live = branch(parents, leaf)
+    live = set().union(*(branch(parents, end) for end in ends + [leaf]))
     return path, [t for u, t in found if u in live] or [t for _, t in found]
 
 

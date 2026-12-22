@@ -1,6 +1,8 @@
 -- rex-session-outline：当前这场 agent 对话的大纲。平时是右侧一条窄栏，标签已分栏或太窄时改为浮出。
 -- 用法（~/.config/rex/init.lua）：require("rex-session-outline").setup{ key = "alt+cmd+o" }
 
+local names = require("rex-session-outline.names")
+
 local M = {}
 local FLAVOR = "com.youxia.outline.list"
 local MAIN = 80            -- 分出窄栏后，对话至少要留这么多列，不够就浮出
@@ -37,26 +39,40 @@ local function target(outline)
   return about and about.from
 end
 
--- 上一条、下一条。只在大纲开着时接管，否则把键原样留给窗格里的程序
-local function step(name)
-  return function(ctx)
-    local at = look(ctx.session_id, ctx.block_id)
-    if not at or not at.open then return false end
-    local from = target(at.open)
-    if at.open ~= ctx.block_id and from ~= ctx.block_id then return false end
-    if name == "prev" then      -- Codex 和 Pi 用同一个键取回排队的消息，有排队时让给它们
-      local got = rex.block.call("com.superlogical.terminal", "format", {
-        block_id = from, format = "text", area = { from = { tag = "active", x = 0, y = 0 } } })
-      if got and (got.content or ""):sub(-2500):find("queued message", 1, true) then return false end
-    end
-    rex.block.call("com.youxia.outline", name, { block_id = at.open })
-    return true
+-- 上一条、下一条。返回 false 表示这个键不归大纲管：没开大纲，或有排队的消息
+local function step(ctx, name)
+  local at = look(ctx.session_id, ctx.block_id)
+  if not at or not at.open then return false end
+  local from = target(at.open)
+  if at.open ~= ctx.block_id and from ~= ctx.block_id then return false end
+  if name == "prev" then      -- Codex 和 Pi 用同一个键取回排队的消息，有排队时让给它们
+    local got = rex.block.call("com.superlogical.terminal", "format", {
+      block_id = from, format = "text", area = { from = { tag = "active", x = 0, y = 0 } } })
+    if got and (got.content or ""):sub(-2500):find("queued message", 1, true) then return false end
   end
+  rex.block.call("com.youxia.outline", name, { block_id = at.open })
+  return true
+end
+
+-- App 的“自动均分窗格”会把新分栏改成对半，还弹一条提示。开窄栏的这一下先停掉它，开好马上恢复。
+-- 只在按键或命令面板触发时这样做：命令行让 App 代为执行时，App 腾不出手改设置，会互相等到超时
+local BALANCE = "client.setting.interface.splits_focus.autobalance"
+local function balanced(ctx)
+  if not ctx.client_id or ctx.origin == "api" then return false end
+  local got = rex.exec({ "/usr/bin/defaults", "read", "com.superlogical.rex", "Workspace.balancesSplitsOnCreation" }, { timeout = 2 })
+  return got ~= nil and not (got.stdout or ""):find("^0")      -- 没写过这一项就是默认的开
 end
 
 function M.setup(options)
   options = options or {}
   local share = options.width or 0.2
+  local function layout(from, side)
+    local title = rex.block.call("com.superlogical.terminal", "title", { block_id = from })
+    return rex.layout.block{
+      flavor = FLAVOR, label = names.label(title and title.title),
+      options = { from = from, side = side, share = side and share or nil },
+    }
+  end
   rex.plugin{
     name = "session-outline",
     module = "rex-session-outline.block",
@@ -83,31 +99,43 @@ function M.setup(options)
 
       local size = rex.block.call("com.superlogical.terminal", "size", { block_id = ctx.block_id })
       local cols = size and size.columns or 80
-      local side = at.panes == 1 and cols * (1 - share) >= MAIN
-      local layout = rex.layout.block{
-        flavor = FLAVOR,
-        options = { from = ctx.block_id, side = side, share = side and share or nil },
-      }
-      local _, err
-      if side then
-        _, err = rex.session.new_split{
-          session_id = ctx.session_id, anchor_id = ctx.block_id,
-          direction = "horizontal", side = "after", ratio = 1 - share, focus = false, layout = layout,
+      if at.panes == 1 and cols * (1 - share) >= MAIN then
+        local pause = balanced(ctx)
+        if pause then rex.client.perform{ action = BALANCE, args = { value = false } } end
+        local _, err = rex.session.new_split{
+          session_id = ctx.session_id, anchor_id = ctx.block_id, layout = layout(ctx.block_id, true),
+          direction = "horizontal", side = "after", ratio = 1 - share, focus = false,
         }
-      else
-        local r = at.rect or { 0, 0, 1, 1 }
-        local w = math.min(r[3] * 0.9, r[3] * FLOAT / cols)
-        _, err = rex.session.new_layer{
-          session_id = ctx.session_id, window_id = at.window_id, focus = true, layout = layout,
-          bounds = { r[1] + r[3] - w - r[3] / cols, r[2] + r[4] * 0.04, w, r[4] * 0.7 },
-        }
+        if pause then
+          rex.exec({ "/bin/sleep", "0.15" }, { timeout = 2 })      -- 等 App 画完再恢复
+          rex.client.perform{ action = BALANCE, args = { value = true } }
+        end
+        if err then error(err, 0) end
+        return
       end
+      local r = at.rect or { 0, 0, 1, 1 }
+      local w = math.min(r[3] * 0.9, r[3] * FLOAT / cols)
+      local _, err = rex.session.new_layer{
+        session_id = ctx.session_id, window_id = at.window_id, focus = true, layout = layout(ctx.block_id),
+        bounds = { r[1] + r[3] - w - r[3] / cols, r[2] + r[4] * 0.04, w, r[4] * 0.7 },
+      }
       if err then error(err, 0) end
     end,
   }
   if options.key ~= false then rex.bind(options.key or "alt+cmd+o", "session_outline") end
-  if options.prev ~= false then rex.bind(options.prev or "alt+up", step("prev")) end
-  if options.next ~= false then rex.bind(options.next or "alt+down", step("next")) end
+  for name, title in pairs{ prev = "上一条提问", next = "下一条提问" } do
+    local key = options[name]
+    if key == nil then key = name == "prev" and "alt+up" or "alt+down" end
+    rex.action{
+      name = "session_outline_" .. name, title = "对话大纲：" .. title, category = "Agents", repeats = true,
+      run = function(ctx)
+        if not step(ctx, name) and key then      -- 不归大纲管，就把键原样交给窗格里的程序
+          rex.block.call("com.superlogical.terminal", "input", { block_id = ctx.block_id, parts = { { key = key } } })
+        end
+      end,
+    }
+    if key then rex.bind(key, "session_outline_" .. name) end
+  end
 end
 
 return M

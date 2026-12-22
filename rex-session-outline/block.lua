@@ -2,6 +2,7 @@
 
 local fold = require("rex-session-outline.fold").fold
 local seek = require("rex-session-outline.seek")
+local names = require("rex-session-outline.names")
 
 local PYTHON = (rex.settings or {}).python or "python3"
 local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
@@ -12,11 +13,6 @@ local style = rex.tui.style
 local dim, warn = style{ dim = true }, style{ fg = "red" }
 local accent, mark = style{ fg = "yellow" }, style{ fg = "yellow", bold = true }
 local chosen = style{ reverse = true }
-
--- 对话还没起名时，标题只是程序名或模型名，等于没有标题
-local UNNAMED = {}
-for name in ("Claude Code,Codex,Antigravity,Pi,π,GPT,Claude,Gemini,DeepSeek,Kimi,Grok,Qwen,GLM,MiniMax,MiMo,Step,"
-  .. "Hunyuan,Doubao,Muse,Mistral"):gmatch("[^,]+") do UNNAMED[name] = true end
 
 -- 续接命令里的程序名 → 哪家
 local PROGRAMS = {
@@ -79,14 +75,14 @@ local function identify(self)
   if sid and who then return who, sid end
 end
 
--- 窗格标题跟着对话的标题走；对话还没有标题就留空
+-- 顶栏跟着对话的标题走
 local function entitle(self)
   local got = agent(self, "title")
-  local title = got and got.title or ""
-  if UNNAMED[title] or title == "" then title = " " end
-  if title ~= self.cache.title then
-    self.cache.title = title
-    self:set_title(title)
+  if not got then return end
+  local label = names.label(got.title)
+  if label ~= self.cache.label then
+    self.cache.label = label
+    rex.session.set_block_label{ block_id = self.id, label = label }
   end
 end
 
@@ -132,31 +128,47 @@ local function follow(self)
   if not (was and c.at and was.from == c.at.from and was.to == c.at.to) then c.top = nil end
 end
 
--- Rex 开着“自动均分窗格”时，新分栏会被改成对半。所以打开后量实际列数，不对就调边界，
--- 对上了就不再管，之后用户可以自己拖。
-local function fit(self, tries)
-  local c, share = self.cache, self.options.share
-  local size = agent(self, "size")
-  local mine, total = c.width, size and c.width and size.columns + c.width
-  c.fits = c.fits or {}
-  c.fits[#c.fits + 1] = ("%s/%s"):format(tostring(mine), tostring(total))
-  if mine and size.owner and math.abs(mine / total - share) <= 0.03 then return end
-  if tries <= 0 then return end
-  if mine and math.abs(mine / total - share) > 0.03 then
-    -- 比例每次略有出入，免得 App 当成没变而不重画
+-- 自己在标签里的处境：对话还在不在旁边、平铺着几个别的窗格、分界在哪
+local function around(self)
+  local view = rex.session.view{}
+  local function border(node)      -- 直接把自己分出来的那条分界
+    local cut = node and node.split
+    if not cut then return nil end
+    if cut.after and cut.after.block_id == self.id then return cut.ratio end
+    return border(cut.before) or border(cut.after)
+  end
+  for _, w in ipairs(view and view.windows or {}) do
+    local mine, at = false, { panes = 0 }
+    for _, layer in ipairs(w.layers or {}) do
+      for _, b in ipairs(layer.blocks or {}) do
+        if b.block_id == self.id then mine = true
+        else
+          if b.block_id == self.options.from then at.from = true end
+          if layer.kind == "tiled" then at.panes = at.panes + 1 end
+        end
+      end
+      if layer.kind == "tiled" then at.ratio = border(layer.layout) end
+    end
+    if mine then return at end
+  end
+end
+
+-- 布局一变就看看自己还该不该在：对话关了或挪走了、标签又分了栏，都立刻收起
+local function settle(self)
+  local at, share = around(self), self.options.share
+  if not at then return end
+  if not at.from or self.options.side and at.panes > 1 then return self:close() end
+  -- 刚打开时比例若被 Rex 的“自动均分窗格”改掉，就调回来；之后听凭用户自己拖
+  if share and at.ratio and not self.state.settled and math.abs(at.ratio - (1 - share)) > 0.02 then
     rex.session.resize_pane{
-      direction = "horizontal", before_block_id = self.options.from, after_block_id = self.id,
-      ratio = 1 - share + (tries % 2) * 0.002,
+      direction = "horizontal", before_block_id = self.options.from, after_block_id = self.id, ratio = 1 - share,
     }
   end
-  self:after(tries > 12 and 0.08 or 0.3, function(me) fit(me, tries - 1) end)
 end
 
 function List:create()
   self.cache.prompts, self.cache.keys = {}, {}
-  -- 窗格顶栏优先显示标签，清掉才轮到标题
-  self:after(0.01, function(me) rex.session.set_block_label{ block_id = me.id, label = "" } end)
-  if self.options.share then self:after(0.03, function(me) fit(me, 20) end) end
+  self:after(1.5, function(me) me.state.settled = true end)
   self:after(0.01, function(me)
     refresh(me)
     follow(me)
@@ -239,7 +251,7 @@ local function step(self, delta)
   else jump(self, neighbor(self, delta), true) end
 end
 
-List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil, fits = self.cache.fits } end }
+List.methods.about = { run = function(self) return { from = self.options.from, busy = self.cache.busy ~= nil } end }
 List.methods.prev = { run = function(self) step(self, -1); return {} end }
 List.methods.next = { run = function(self) step(self, 1); return {} end }
 
@@ -268,6 +280,16 @@ function List:key(ev)
   elseif k == "end" then pick(self, #c.prompts)
   elseif k == "enter" then jump(self, now)
   elseif k == "esc" then back(self); self:close() end
+end
+
+List.on.session_view_changed = settle
+List.on.block_closed = function(self, e)
+  if e.block_id == self.options.from then self:close() end
+end
+
+-- 窄栏不留焦点：点它、切到它，焦点都马上还给对话
+List.on.focus = function(self, e)
+  if e.focused and self.options.side then back(self) end
 end
 
 List.on.paste = function(self, e) forward(self, { paste = e.text }) end
@@ -305,7 +327,7 @@ function List:draw(frame)
   c.rows = {}
   if n == 0 then
     if c.ready then
-      for i, l in ipairs(text.wrap(c.note or "发出第一条提问后，这里会列出大纲。", math.max(4, w - 4))) do
+      for i, l in ipairs(text.wrap(c.note or "还没有提问。", math.max(4, w - 4))) do
         frame:print(3, HEAD + i, dim(l))
       end
     end

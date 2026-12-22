@@ -47,6 +47,25 @@ class Collect(unittest.TestCase):
         self.assertEqual(self.run_one("claude", ".claude/projects/-x/%s.jsonl" % SID, rows),
                          ["第一问", "/rex 开个标签", "排队的一问", "[图片]"])
 
+    def test_claude_compacted(self):
+        def row(kind, uid, parent, text, **more):
+            return dict({"type": kind, "uuid": uid, "parentUuid": parent, "timestamp": TS,
+                         "message": {"role": kind, "content": text}}, **more)
+        def boundary(uid, logical):
+            return {"type": "system", "subtype": "compact_boundary", "uuid": uid, "parentUuid": None,
+                    "logicalParentUuid": logical, "timestamp": TS}
+        rows = [
+            row("user", "a", None, "第一问"), row("assistant", "b", "a", "答"), row("user", "c", "b", "第二问"),
+            row("assistant", "d", "c", "答"),
+            boundary("x", "没写进文件的"), row("user", "s", "x", "摘要", isCompactSummary=True),
+            row("user", "e", "s", "第三问"), row("assistant", "f", "e", "答"), row("user", "g", "f", "第四问"),
+            row("assistant", "h", "g", "答"),
+            row("assistant", "f", "a", "重写的一份"),
+            boundary("y", "f"), row("user", "t", "y", "摘要", isCompactSummary=True), row("user", "i", "t", "第五问"),
+        ]
+        self.assertEqual(self.run_one("claude", ".claude/projects/-x/%s.jsonl" % SID, rows),
+                         ["第一问", "第二问", "第三问", "第四问", "第五问"])
+
     def test_codex(self):
         def user(*texts):
             return {"type": "response_item", "timestamp": TS, "payload": {
