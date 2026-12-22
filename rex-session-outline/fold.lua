@@ -77,11 +77,19 @@ function M.full(text, width, measure)
   return lines
 end
 
--- 各条从上到下摆开，条间空一行。返回每条从第几行起（从 0 数）和总行数
-function M.stack(items)
+-- 发送时间写成什么样：当天的只写时刻，往日的带日期，往年的再带年份；放不下就少写些
+function M.clock(time, today, room)
+  if not time then return nil end
+  local short = time:sub(12)
+  local full = time:sub(1, 10) == today and short or time:sub(1, 4) == today:sub(1, 4) and time:sub(6) or time
+  return #full <= room and full or #short <= room and short or nil
+end
+
+-- 各条从上到下摆开，条后各空一行。返回每条从第几行起（从 0 数）和总行数；tail 表示末条后面的空行也算
+function M.stack(items, tail)
   local spots, y = {}, 0
   for i, lines in ipairs(items) do spots[i], y = y, y + #lines + 1 end
-  return spots, math.max(0, y - 1)
+  return spots, math.max(0, tail and y or y - 1)
 end
 
 -- 该从第几行显示起，好让 first 到 last 这几行看得见。top 是现在的位置：没有就摆在中间，

@@ -42,6 +42,7 @@ rex config check && rex config reload
 大纲会跟着对话走：
 
 - 屏幕上看得到的提问都高亮；一条都看不到时，高亮正在读的那一条。右上角是当前条次和总条数。
+- 每条提问右下方是发送时间：当天的只写时刻，更早的带上日期。时间取自会话记录，恢复以前的对话也看得到。
 - 有新提问就加进来，换了对话就换成新对话的。
 - 关掉对话，或在这个标签里再分栏，大纲自动收起。
 
@@ -68,12 +69,13 @@ require("youxia-rex-plugins.rex-session-outline").setup{ key = "alt+cmd+o", widt
 | `key` | `"alt+cmd+o"` | 打开与收起。设为 `false` 则不绑定，可自行绑定动作 `session_outline` |
 | `prev`、`next` | `"alt+up"`、`"alt+down"` | 上一条、下一条，设为 `false` 则不绑定。大纲没开时，按键照常交给窗格里的程序；Codex 和 Pi 有排队的消息时，⌥↑ 也留给它们 |
 | `width` | `0.2` | 大纲占标签宽度的比例。拖动过分界后以拖动的为准，删除 `~/.local/state/rex-session-outline/width` 可恢复 |
+| `time` | `true` | 显示每条提问的发送时间 |
 | `single_click` | `true` | 单击跳转，见上一节 |
 | `python` | `"python3"` | 读取会话记录所用的 Python |
 
 ## 读什么、写什么
 
-- **会话记录**：提问取自各家 agent 存在本机的会话文件，只读不写。
+- **会话记录**：提问和发送时间取自各家 agent 存在本机的会话文件，只读不写。
 - **agent 窗格**：读取屏幕文字和窗格标题，查询 Rex 保存的续接命令以确定是哪场对话；跳转时发送滚轮事件，边滚边读屏幕，直到看见那条提问。焦点在大纲上时，你输入的文字和按键会转给对话。
 - **Rex 设置**：Rex 的 Autobalance Splits 会把新分栏改成对半。用快捷键打开大纲时先停用它，约 0.2 秒后恢复；原本关着就不动。
 - **磁盘**：只写一个记录宽度的文件。
@@ -145,6 +147,7 @@ See the [collection README](../README.md#update) for updating and uninstalling. 
 The outline follows the conversation:
 
 - Every prompt visible on screen is highlighted; when none is, the one you are reading is. The top right corner shows the current position and the total.
+- The time each prompt was sent appears at its lower right: just the time for today, with the date for earlier days. It comes from the conversation file, so resumed conversations show it too.
 - New prompts are added as you send them, and switching conversations switches the outline.
 - It closes by itself when you close the conversation or split the tab again.
 
@@ -171,12 +174,13 @@ require("youxia-rex-plugins.rex-session-outline").setup{ key = "alt+cmd+o", widt
 | `key` | `"alt+cmd+o"` | Opens and closes the outline. `false` binds nothing; bind the action `session_outline` yourself |
 | `prev`, `next` | `"alt+up"`, `"alt+down"` | Previous and next prompt; `false` binds nothing. While no outline is open, the keys go to the program in the pane as usual; ⌥↑ is also left to Codex and Pi when they have queued messages |
 | `width` | `0.2` | Share of the tab's width. Once you drag the divider, that width wins; delete `~/.local/state/rex-session-outline/width` to reset it |
+| `time` | `true` | Show when each prompt was sent |
 | `single_click` | `true` | One click to jump, see above |
 | `python` | `"python3"` | Python used to read conversation files |
 
 ### What it reads and writes
 
-- **Conversation files**: prompts come from the files each agent keeps on your machine. They are only read.
+- **Conversation files**: prompts and their times come from the files each agent keeps on your machine. They are only read.
 - **The agent pane**: it reads the screen text and the pane title, and looks up the resume command Rex has stored to tell which conversation it is. To jump, it sends scroll wheel events and reads the screen until the prompt appears. Anything you type while the outline has focus is passed on to the conversation.
 - **Rex settings**: Rex's Autobalance Splits would resize the new split to half. When you open the outline with the shortcut, the setting is turned off and restored about 0.2 seconds later; if it was already off, it is left alone.
 - **Disk**: it writes a single file that stores the width.

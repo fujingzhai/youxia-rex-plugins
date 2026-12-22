@@ -36,6 +36,13 @@ check("带变体符的表情", table.concat(fold.fold("⬆️⬆️⬆️⬆️"
 local spots, total = fold.stack{ { "a", "b" }, { "c" }, { "d", "e" } }
 check("摆开", table.concat(spots, " ") .. "/" .. total, "0 3 5/7")
 check("没有条目", select(2, fold.stack{}), 0)
+check("末条后面也留一行", select(2, fold.stack({ { "a" }, { "b" } }, true)), 4)
+check("当天只写时刻", fold.clock("2026-12-22 17:24", "2026-12-22", 24), "17:24")
+check("往日带日期", fold.clock("2026-12-21 17:24", "2026-12-22", 24), "12-21 17:24")
+check("往年带年份", fold.clock("2025-12-21 17:24", "2026-12-22", 24), "2025-12-21 17:24")
+check("窄了只写时刻", fold.clock("2025-12-21 17:24", "2026-12-22", 10), "17:24")
+check("太窄就不写", fold.clock("2026-12-22 17:24", "2026-12-22", 4), nil)
+check("没有时间", fold.clock(nil, "2026-12-22", 24), nil)
 local function sc(...) return table.concat({ fold.scroll(...) }, "/") end
 check("放得下不滚", sc(nil, 5, 6, 20, 7), "0/0")
 check("初次摆在中间", sc(nil, 50, 51, 10, 100), "46/90")

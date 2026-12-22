@@ -444,7 +444,7 @@ function List:draw(frame)
     for i, q in ipairs(c.prompts) do
       c.items[i] = i == c.open and fold.full(q.text, wide, text.width) or fold.fold(q.text, wide, 2, text.width)
     end
-    c.spots, c.total = fold.stack(c.items)
+    c.spots, c.total = fold.stack(c.items, SET.time)
   end
   local room = math.max(1, h - HEAD - (note and 2 or 0))
   local focus = c.pick or math.min(c.busy or at and at.to or n, n)
@@ -455,15 +455,16 @@ function List:draw(frame)
     c.top, c.free, c.anchor = math.max(spot - math.max(0, y), spot + tall - room), true, nil
   end
   local first = c.spots[focus]
-  local tall = math.max(1, math.min(#c.items[focus], room))
+  local tall = math.max(1, math.min(#c.items[focus] + (SET.time and 1 or 0), room))
   local top, most = fold.scroll(c.top, first, first + tall - 1, room, c.total)
   if c.free then top = math.max(0, math.min(most, c.top)) end      -- 用户自己滚过，就停在那里
   c.top, c.most = top, most
 
+  local today = os.date("%Y-%m-%d")
   for i, lines in ipairs(c.items) do
     local on = at and i >= at.from and i <= at.to
     if c.busy then on = i == c.busy end
-    for k = 0, #lines do      -- 末了多的一行是条间的空行，点它也算点这条
+    for k = 0, #lines do      -- 末了多的一行是条间的空行，写发送时间，点它也算点这条
       local y = c.spots[i] + k - top
       if y >= 0 and y < room then
         y = y + HEAD + 1
@@ -473,6 +474,9 @@ function List:draw(frame)
         end
         local l = lines[k + 1]
         if l then frame:print(left, y, i == c.pick and chosen(l) or on and accent(l) or l) end
+        -- 正文已滚出顶上的不写，免得看成下一条的
+        local time = k == #lines and y > HEAD + 1 and SET.time and fold.clock(c.prompts[i].time, today, wide)
+        if time then frame:print(w - #time, y, dim(time)) end
         c.rows[y] = i
       end
     end

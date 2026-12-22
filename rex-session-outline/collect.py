@@ -2,13 +2,14 @@
 """从会话记录里取出用户的提问。
 
 用法：collect.py claude|codex|antigravity|pi 会话ID
-输出：{"path": 记录文件, "size": 字节数, "prompts": [{"text": 全文, "line": 首行}]}，找不到给 {"error": 原因}
+输出：{"path": 记录文件, "size": 字节数, "prompts": [{"text": 全文, "line": 首行, "time": 发送时间}]}，找不到给 {"error": 原因}
 """
 import glob
 import json
 import os
 import re
 import sys
+from datetime import datetime
 
 HOME = os.path.expanduser("~")
 TEXT_MAX = 1200
@@ -61,6 +62,15 @@ def blocks_text(content, texts=("text",), images=("image",)):
     return text or ("[图片]" if pictured else "")
 
 
+def local(stamp):
+    """记录里的时间（UTC）换成本地的“年-月-日 时:分”；没有或认不出给 None。"""
+    try:
+        when = datetime.fromisoformat(re.sub(r"\.\d+", "", stamp).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return when.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
 def branch(entries, leaf):
     """从末条沿父链走回开头，返回这条分支上的 id 集合。"""
     seen = set()
@@ -103,7 +113,7 @@ def claude(sid):
         else:
             continue
         if text and not text.startswith(CLAUDE_SKIP):
-            found.append((uid, text))
+            found.append((uid, (text, d.get("timestamp"))))
     live = set().union(*(branch(parents, end) for end in ends + [leaf]))
     return path, [t for u, t in found if u in live] or [t for _, t in found]
 
@@ -125,7 +135,7 @@ def codex(sid):
             continue
         text = blocks_text(p.get("content"), ("input_text", "text"), ("input_image", "image")).strip()
         if text and not CODEX_SKIP.match(text):
-            out.append(text)
+            out.append((text, d.get("timestamp")))
     return path, out
 
 
@@ -143,7 +153,7 @@ def antigravity(sid):
         m = AGY_REQUEST.search(raw)
         text = AGY_META.sub("", m.group(1) if m else raw).strip()
         if text:
-            out.append(text)
+            out.append((text, d.get("created_at")))
     return path, out
 
 
@@ -162,7 +172,7 @@ def pi(sid):
         if d.get("type") == "message" and m.get("role") == "user":
             text = blocks_text(m.get("content")).strip()
             if text:
-                found.append((uid, text))
+                found.append((uid, (text, d.get("timestamp"))))
     live = branch(parents, leaf)
     return path, [t for u, t in found if u in live]
 
@@ -176,11 +186,12 @@ def main():
     if got is None:
         out = {"error": "找不到这场对话的记录"}
     else:
-        path, texts = got
+        path, prompts = got
         out = {"path": path, "size": records.size, "prompts": [
             {"text": t[:TEXT_MAX] + ("…" if len(t) > TEXT_MAX else ""),
-             "line": next(l for l in t.splitlines() if l.strip()).strip()[:LINE_MAX]}
-            for t in texts]}
+             "line": next(l for l in t.splitlines() if l.strip()).strip()[:LINE_MAX],
+             "time": local(when)}
+            for t, when in prompts]}
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")      # 记录里可能有残缺的表情符号
     json.dump(out, sys.stdout, ensure_ascii=False)
 

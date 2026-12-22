@@ -67,7 +67,7 @@ local function world(seed)
     return { seek = function() return W.size end, close = function() end }
   end
   rex = {
-    settings = { python = "python3" }, tui = { style = function() return style end },
+    settings = { python = "python3", time = seed % 4 ~= 0 }, tui = { style = function() return style end },
     text = { width = wide, wrap = function(s, w) return dofile(root .. "/fold.lua").fold(s, w, 9, wide) end },
     time = { monotonic = function() return W.now end }, sleep = nap,
     json = { decode = function(x) return x end },
@@ -81,7 +81,7 @@ local function world(seed)
       nap(R() * 2)
       if R(20) == 1 then return { ok = false, stderr = "坏了" } end
       local out = {}
-      for i, p in ipairs(list) do out[i] = { text = p, line = p:match("[^\n]*") } end
+      for i, p in ipairs(list) do out[i] = { text = p, line = p:match("[^\n]*"), time = i % 5 > 0 and ("20%02d-12-22 17:%02d"):format(24 + i % 3, i) or nil } end
       return { ok = true, stdout = { path = "假记录", size = size, prompts = out } }
     end,
     block = { call = function(_, name, args)

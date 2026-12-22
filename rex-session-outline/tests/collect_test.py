@@ -21,10 +21,12 @@ class Collect(unittest.TestCase):
                     f.write("坏行\n" + "".join(json.dumps(r) + "\n" for r in rows))
             env = {k: v for k, v in os.environ.items()
                    if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")}
-            env["HOME"] = home
+            env.update(HOME=home, TZ="Asia/Shanghai")
             r = subprocess.run([sys.executable, "-I", SCRIPT, agent, sid], env=env,
                                capture_output=True, text=True, check=True)
         got = json.loads(r.stdout)
+        if "error" not in got:
+            self.times = [p["time"] for p in got["prompts"]]
         return got if "error" in got else [p["line"] for p in got["prompts"]]
 
     def test_claude(self):
@@ -99,6 +101,16 @@ class Collect(unittest.TestCase):
     def test_broken_emoji(self):
         rows = [{"type": "user", "uuid": "a", "parentUuid": None, "message": {"content": "残缺 \ud83d 表情"}}]
         self.assertEqual(self.run_one("claude", ".claude/projects/-x/%s.jsonl" % SID, rows), ["残缺 ? 表情"])
+
+    def test_time(self):
+        def user(uid, stamp):
+            return {"type": "user", "uuid": uid, "parentUuid": None, "timestamp": stamp, "message": {"content": uid}}
+        rows = [user(k, t) for k, t in (("a", "2026-01-02T17:24:00.992Z"), ("b", "2026-01-02T17:24:00Z"),
+                                        ("c", "2026-01-02T17:24:00+08:00"), ("d", None), ("e", "乱写的"))]
+        for a, b in zip(rows, rows[1:]):
+            b["parentUuid"] = a["uuid"]
+        self.run_one("claude", ".claude/projects/-x/%s.jsonl" % SID, rows)
+        self.assertEqual(self.times, ["2026-01-03 01:24", "2026-01-03 01:24", "2026-01-02 17:24", None, None])
 
     def test_missing(self):
         self.assertIn("找不到", self.run_one("pi", None, [])["error"])
