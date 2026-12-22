@@ -263,10 +263,10 @@ local function small(g) return (g.note or "") .. (g.more or "") end
 local function room(g) return g.room + width(g.more or "") end      -- 小字按最长时算
 
 local function tight(g) return g and g.name .. (g.name ~= "" and small(g) ~= "" and " " or "") .. small(g) or "" end
--- 写在圆环下面的字。字数的单双要和圆心里的数字一样才对得准，差一格就收掉或让出一个空格：400k⊟8、3d 17h。最多写 most 列
+-- 写在圆环下面的字。字数的单双要和圆心里的数字一样才对得准，差一格就收掉一个空格，或者添一个点、一个空格：400k⊟8、3d·17h、400 k。最多写 most 列
 local function under(g, most)
   local more, digits = g.more or "", width(number(g))
-  local loose = (g.note or ""):gsub("^(%d+%a)(%d+%a)$", "%1 %2"):gsub("^([%d.]+)(%a)$", "%1 %2")
+  local loose = (g.note or ""):gsub("^(%d+%a)(%d+%a)$", "%1·%2"):gsub("^([%d.]+)(%a)$", "%1 %2")
   local first
   for _, note in ipairs{ small(g), (g.note or "") .. more:gsub("^ ", ""), loose .. more } do
     local s = g.name .. (g.name ~= "" and note ~= "" and " " or "") .. note
@@ -320,7 +320,7 @@ local function rings(d, W)
   if free - 1 > W then return nil end
   for i, g in ipairs(d.gauges) do
     for k, row in ipairs(ring(g)) do for _, s in ipairs(row) do table.insert(rows[k], { left + pitch * (i - 1) + s[1], s[2], s[3] }) end end
-    -- 加空格也要和旁边的字至少隔两列，才看得出哪个空格是分界
+    -- 添一格也要和旁边的字至少隔两列，才看得出哪个空格是分界
     local heart, beside = left + pitch * (i - 1) + RING / 2, max(width(tight(d.gauges[i - 1])), width(tight(d.gauges[i + 1])))
     local text = under(g, min(2 * (pitch - 2) - beside, 2 * min(heart, W - heart) - 1))
     put(rows[4], heart - floor(width(text) / 2), { { text, "dim" } })
