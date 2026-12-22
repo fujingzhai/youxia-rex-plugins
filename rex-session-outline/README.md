@@ -115,7 +115,9 @@ Antigravity 改 `~/.gemini/antigravity-cli/settings.json`：
 "statusLine": { "type": "command", "enabled": true, "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-session-outline/quota.py antigravity" }
 ```
 
-`quota.py` 只存下额度，不在 agent 里显示任何内容。已经有状态栏脚本的，把原来的命令接在后面，状态栏照常显示：`… quota.py claude ~/.claude/statusline.sh`。
+填好之后，Claude Code 的金额也直接用它自己累计的总额，与它的状态栏一致；没填就按会话记录逐条计算，会漏掉不写进记录的请求，比如压缩对话。
+
+`quota.py` 只存下额度和总额，不在 agent 里显示任何内容。已经有状态栏脚本的，把原来的命令接在后面，状态栏照常显示：`… quota.py claude ~/.claude/statusline.sh`。
 
 ### 自己接额度来源
 
@@ -320,7 +322,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - **窗格布局**：Rex 的 Autobalance Splits 会把新分栏改成对半，但不动正在放大的标签。所以打开大纲时先把标签放大，约 0.2 秒后还原，Rex 的设置不受影响。
 - **Rex 事件**：监听 agent 的状态、标题和续接命令的变化，好及时更新大纲；常驻时还监听窗格的开关和大小变化，用来判断何时打开和收起。
 - **不显示的窗格**：大纲没开着时按 ⌥↑、⌥↓，会在后台建一个不放进窗口的大纲来跳转，5 分钟没再按就关掉。
-- **磁盘**：只写 `~/.local/state/rex-session-outline/`，里面是记住的宽度和最近一次的额度。
+- **磁盘**：只写 `~/.local/state/rex-session-outline/`，里面是记住的宽度、最近一次的额度，以及 Claude Code 每场对话的总额（半年没变过的会清掉）。
 - **你设的命令**：设了 `quota_command` 才会运行，除此之外插件不执行别的外部脚本。
 
 ## 限制
@@ -328,7 +330,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - 对话压缩后，被 agent 从界面上清掉的提问仍列在大纲里，但跳不过去，大纲底部会有说明。
 - agent 正开着对话框时滚不动，大纲底部会有说明。
 - Codex 恢复的长对话是分段载入的，跳到很早的提问要等几秒。
-- 金额是按公开单价估算的，与账单会有出入。Claude Code 压缩对话的那次请求不写进会话记录，算不进去。
+- 金额是按公开单价估算的，与账单会有出入。Claude Code 没有填 `quota.py` 时，压缩对话、网页搜索等不写进会话记录的请求算不进去；自定了 Claude 模型的单价，或混用了别家的模型时也一样。
 - 在别的设备或工具里用掉的 Codex 额度，最长约 6 分钟后才反映出来。
 - Pi 压缩对话之后，上下文剩余要等下一次回复才显示。
 - 第一次回复之前，模型、思考档位和上下文总量按设置文件显示。启动时用命令行参数指定的，要等第一次回复之后才准。
@@ -460,7 +462,9 @@ For Antigravity, in `~/.gemini/antigravity-cli/settings.json`:
 "statusLine": { "type": "command", "enabled": true, "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-session-outline/quota.py antigravity" }
 ```
 
-`quota.py` only saves the limits and displays nothing in the agent. If you already have a status line script, put its command at the end and it keeps working: `… quota.py claude ~/.claude/statusline.sh`.
+Once it is there, the cost for Claude Code is also the total that Claude Code keeps itself, the same figure as in its status line. Without it the cost is added up from the conversation record, which leaves out requests that are not recorded, such as the ones that compact a conversation.
+
+`quota.py` only saves the limits and that total, and displays nothing in the agent. If you already have a status line script, put its command at the end and it keeps working: `… quota.py claude ~/.claude/statusline.sh`.
 
 #### Connecting your own source
 
@@ -665,7 +669,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - **Pane layout**: Rex's Autobalance Splits would resize the new split to half, but it leaves a zoomed tab alone. So the tab is zoomed while the outline opens and restored about 0.2 seconds later. Your Rex settings are not touched.
 - **Rex events**: it listens for changes in the agent's status, title and resume command to update the outline promptly. With `always_open` on, it also listens for panes opening, closing and resizing, to decide when to open and close.
 - **A pane you do not see**: when you press ⌥↑ or ⌥↓ with no outline open, an outline that is not placed in any window is created in the background to do the jump. It closes after 5 minutes without another press.
-- **Disk**: it writes only to `~/.local/state/rex-session-outline/`: the remembered width and the latest limits.
+- **Disk**: it writes only to `~/.local/state/rex-session-outline/`: the remembered widths, the latest limits, and the total cost of each Claude Code conversation (removed after half a year without changes).
 - **Your command**: it runs only if you set `quota_command`; the plugin runs no other outside scripts.
 
 ### Limitations
@@ -673,7 +677,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - After a conversation is compacted, prompts the agent has cleared from its screen stay in the outline but cannot be reached; a note at the bottom says so.
 - The conversation cannot be scrolled while the agent has a dialog open; a note at the bottom says so.
 - Codex loads long resumed conversations in parts, so jumping to a very early prompt takes a few seconds.
-- The cost is an estimate based on public prices and will differ from a bill. Claude Code does not record the request that compacts a conversation, so its cost is missing.
+- The cost is an estimate based on public prices and will differ from a bill. For Claude Code without `quota.py`, requests that are not in the conversation record, such as compacting and web search, are missing; the same goes when you set your own prices for Claude models or mix in models from other companies.
 - Codex usage on other devices or in other tools can take up to about 6 minutes to show up.
 - After Pi compacts a conversation, the context left is shown again only after the next reply.
 - Until the first reply, the model, reasoning effort and context size are taken from the settings files. If you set them on the command line, they are right only after the first reply.

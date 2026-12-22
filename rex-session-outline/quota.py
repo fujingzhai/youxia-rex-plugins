@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把 agent 交给状态栏脚本的订阅额度转存一份，供大纲显示。
+"""把 agent 交给状态栏脚本的订阅额度和总金额转存一份，供大纲显示。
 
 Claude Code 和 Antigravity 只把额度交给状态栏脚本，不写进会话记录。在它们的 statusLine 命令前面加上本程序：
 
@@ -9,6 +9,7 @@ Claude Code 和 Antigravity 只把额度交给状态栏脚本，不写进会话�
 存到 ~/.local/state/rex-session-outline/quota-<agent>.json，格式：
     {"five_hour": {"left": 剩余百分比, "resets_at": 重置时刻的秒数}, "week": {…}}
 Antigravity 的 Gemini 与其他模型分开计额度，上面这层外再分 "gemini" 和 "3p"。
+Claude Code 自己累计的总金额按对话存到 cost/<会话 ID>.json：{"usd": 金额}。压缩对话、网页搜索等请求不写进会话记录，只有它算得全。
 """
 import json
 import os
@@ -18,6 +19,7 @@ import zlib
 
 WINDOWS = {"claude": (("five_hour", "five_hour"), ("seven_day", "week")), "antigravity": (("5h", "five_hour"), ("weekly", "week"))}
 SAME = 120      # 秒。重置时刻差这么点，算同一个窗口
+KEEP = 180      # 天。对话的总金额这么久没变过就清掉
 
 
 def seconds(text):
@@ -67,9 +69,38 @@ def merge(old, new, sid, now):
     return kept
 
 
-def save(agent, d, now=None):
+def folder():
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-    path = os.path.join(base, "rex-session-outline", "quota-%s.json" % agent)
+    return os.path.join(base, "rex-session-outline")
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    draft = "%s.%d" % (path, os.getpid())
+    with open(draft, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(draft, path)
+
+
+def save_cost(d):
+    """总金额只增不减，变小了就是没接上原来的数，不记。"""
+    sid, total = str(d.get("session_id") or ""), (d.get("cost") or {}).get("total_cost_usd")
+    if not sid.replace("-", "").isalnum() or not isinstance(total, (int, float)) or total <= 0:
+        return
+    path = os.path.join(folder(), "cost", sid + ".json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            if json.load(f)["usd"] >= total:
+                return
+    except (OSError, ValueError, KeyError, TypeError):      # 这场对话头一次记，顺便清掉很旧的
+        for f in os.scandir(os.path.dirname(path)) if os.path.isdir(os.path.dirname(path)) else ():
+            if time.time() - f.stat().st_mtime > KEEP * 86400:
+                os.unlink(f.path)
+    write(path, {"usd": total})
+
+
+def save(agent, d, now=None):
+    path = os.path.join(folder(), "quota-%s.json" % agent)
     new = read(agent, d)
     if not new:
         return
@@ -89,13 +120,8 @@ def save(agent, d, now=None):
             out = merge(old, windows, sid, now)
     if account:
         out["account"] = account
-    if out == old:
-        return
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    draft = "%s.%d" % (path, os.getpid())
-    with open(draft, "w", encoding="utf-8") as f:
-        json.dump(out, f)
-    os.replace(draft, path)
+    if out != old:
+        write(path, out)
 
 
 def hand_over(raw, command):
@@ -119,10 +145,11 @@ def hand_over(raw, command):
 
 def main():
     raw = sys.stdin.buffer.read()
-    try:
-        save(sys.argv[1], json.loads(raw))
-    except Exception:      # 转存失败也不能耽误状态栏
-        pass
+    for keep in (save, lambda agent, d: agent == "claude" and save_cost(d)):
+        try:
+            keep(sys.argv[1], json.loads(raw))
+        except Exception:      # 转存失败也不能耽误状态栏
+            pass
     if sys.argv[2:]:
         hand_over(raw, sys.argv[2:])
 

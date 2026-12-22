@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
-VERSION = 2
+VERSION = 3
 SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
 WEEK = 7 * 86400
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]      # 查不到某个模型有几档思考时按这个
@@ -65,6 +65,7 @@ class Prices:
         self.holidays = [d.split("..") for d in book.get("holidays", [])]
         names = {"cache_read": "cacheRead", "cache_write": "cacheWrite", "cache_write_1h": "cacheWrite1h"}
         self.models = [([k.lower()], [{names.get(n, n): x for n, x in v.items()}]) for k, v in (own or {}).items()]
+        self.own = [rules for _, rules in self.models]
         self.models += [([k], [r]) for k, r in self.official().items()]
         self.models += [(m["ids"], m["rules"]) for m in book.get("models", [])]
         self.found = {}
@@ -97,6 +98,10 @@ class Prices:
             self.found[model] = next((rules for want in dict.fromkeys((name, short)) for ids, rules in self.models
                                       if any(fnmatch.fnmatchcase(want, i) for i in ids)), None)
         return self.found[model]
+
+    def custom(self, model):
+        """这个模型的单价是不是用户自定的。"""
+        return any(self.rules(model) is r for r in self.own)
 
     def applies(self, when, at):
         if not when:
@@ -136,7 +141,7 @@ class Tally:
     def __init__(self, sid, state, prices):
         self.prices = prices
         if not state or state.get("v") != VERSION or state.get("sid") != sid:
-            state = {"v": VERSION, "sid": sid, "files": {}, "sum": [0, 0, 0], "speed": {}, "cost": {}, "missing": False}
+            state = {"v": VERSION, "sid": sid, "files": {}, "sum": [0, 0, 0], "speed": {}, "cost": {}, "missing": False, "models": []}
         self.s = state
 
     def lines(self, path, needles):
@@ -168,6 +173,8 @@ class Tally:
                 self.s["sum"][i] += n
         if not (fresh or write or write_1h or read or out):
             return
+        if model not in self.s["models"]:
+            self.s["models"].append(model)
         got = self.prices.cost(model or "", at or time.time(), fresh, write, write_1h, read, out, fast) or spent      # spent 是记录里现成的金额
         if got:
             self.s["cost"][got[0]] = self.s["cost"].get(got[0], 0) + got[1]
@@ -216,6 +223,10 @@ def save(path, data):
         os.replace(part, path)
     except OSError:
         pass
+
+
+def cost_file(sid):
+    return os.path.join(os.path.dirname(quota_file("")), "cost", sid + ".json")
 
 
 def saved_quotas(agent, group, now):
@@ -402,6 +413,12 @@ def claude(sid, tally, now):
     result = Tally(sid, json.loads(json.dumps(s)), tally.prices)
     for mine in result.s["files"].values():
         close(result, mine)
+    # 压缩对话、网页搜索等请求不在记录里，以 Claude Code 自己累计的总额为准（quota.py 存的）。
+    # 刚回复完它会慢一拍，那时记录算出的可能更大。别家的模型它不知道单价，用户自定了单价的也不能用它
+    total = number((load(cost_file(sid)) or {}).get("usd")) if sid else 0
+    if total and all("claude" in (m or "").lower() and not tally.prices.custom(m) for m in result.s["models"]):
+        result.s["cost"]["USD"] = max(total, result.s["cost"].get("USD", 0))
+        result.s["missing"] = False
     catalog, newest = {}, []
     files = glob.glob(os.path.join(base, "cache", "model-catalog", "*.json"))
     for f in sorted((f for f in files if not f.endswith(".badges.json")), key=os.path.getmtime):
@@ -418,7 +435,7 @@ def claude(sid, tally, now):
     version = tuple(int(n) for n in re.findall(r"\d+", s.get("version") or "")[:3]) or AUTO_SINCE
     size = claude_window(scopes, model, size, s.get("used", 0), version) if model else 0
     efforts = ((catalog.get(model) or {}).get("runtime") or {}).get("effort_levels") or EFFORTS
-    return result, watch + files + [quota_file("claude")], claude_name(model, catalog), size, saved_quotas("claude", None, now), efforts
+    return result, watch + files + [quota_file("claude"), cost_file(sid)], claude_name(model, catalog), size, saved_quotas("claude", None, now), efforts
 
 
 def close(tally, mine):
@@ -703,10 +720,11 @@ def antigravity(sid, tally, now):
             c = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=0.2)
             try:
                 rows = c.execute("SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx", (s.get("row", -1),)).fetchall()
+                folds = c.execute("SELECT metadata FROM steps WHERE step_type = 23").fetchall()      # 压缩对话的请求只记在步骤里
             finally:
                 c.close()
         except sqlite3.Error:
-            rows = []
+            rows, folds = [], []
         when = os.path.getmtime(db)
         for idx, data in rows:
             s["row"] = idx
@@ -721,8 +739,19 @@ def antigravity(sid, tally, now):
             tally.add(model, when, fresh, 0, 0, read, out)
             tally.pace(model, out, took)
             s["model"], s["label"] = model, label or s.get("label")
+            s.setdefault("codes", {})[str(m.get(3))] = model
             if fresh or read:
                 s["used"] = fresh + read
+        for data, in folds:
+            try:
+                u = fields(fields(data).get(9, b""))
+                code = zlib.crc32(u.get(11) or u.get(7) or b"")
+            except (IndexError, KeyError, TypeError, AttributeError):
+                continue
+            if not (u.get(2) or u.get(5)) or code in s.setdefault("folds", []):      # 还没压缩完，或算过了
+                continue
+            s["folds"].append(code)
+            tally.add(s.get("codes", {}).get(str(u.get(1))) or s.get("model"), when, number(u.get(2)), 0, 0, number(u.get(5)), number(u.get(3)))
     label = s.get("label") or (load(os.path.join(base, "settings.json")) or {}).get("model") or ""
     m = re.match(r"(.*?)\s*\((low|medium|high|xhigh|max|thinking)\)$", label, re.I)
     if m:

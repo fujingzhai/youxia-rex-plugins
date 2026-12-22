@@ -308,19 +308,28 @@ class Antigravity(Case):
     def test_counts(self):
         path = self.write(".gemini/antigravity-cli/conversations/%s.db" % SID, "")
         p = self.pack
-        row = p((1, p((4, p((2, 2000), (3, 500), (5, 8000))), (11, p((1, 1))), (12, p((1, 4))), (19, b"gemini-4-helium"), (21, b"Gemini Helium (XHigh)"))))
+        row = p((1, p((3, 1535), (4, p((2, 2000), (3, 500), (5, 8000))), (11, p((1, 1))), (12, p((1, 4))), (19, b"gemini-4-helium"), (21, b"Gemini Helium (XHigh)"))))
         c = sqlite3.connect(path)
         c.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB, size INTEGER)")
+        c.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB)")
         c.executemany("INSERT INTO gen_metadata VALUES (?, ?, 0)", [(0, row), (1, b"\xff\xff"), (2, row)])
         c.commit()
         s = self.ask("antigravity")
         self.assertEqual((s["input"], s["output"], s["cache_read"], s["speed"]), (4000, 1000, 16000, 100.0))
         self.assertEqual((s["model"], s["effort"], s["level"]), ("Gemini Helium", "xhigh", [4, 4]))
         self.assertEqual(s["cost"], [["USD", round((4000 * 1.5 + 16000 * .075 + 1000 * 7.5) / 1e6, 4)]])
+        # 压缩对话的请求只记在步骤里；没压缩完的先不算，算过的不重复算
+        fold = p((9, p((1, 1535), (2, 10000), (3, 4000), (5, 100000), (11, b"fold"))))
+        c.executemany("INSERT INTO steps VALUES (?, ?, ?)", [(7, 15, fold), (8, 23, p((3, 5))), (9, 23, b"\xff\xff"), (10, 23, fold)])
+        c.commit()
+        for _ in range(2):
+            s = self.ask("antigravity", state=self.state)
+            self.assertEqual((s["input"], s["output"], s["cache_read"], s["used"]), (14000, 5000, 116000, 10000))
+            self.assertEqual(s["cost"], [["USD", round((14000 * 1.5 + 116000 * .075 + 5000 * 7.5) / 1e6, 4)]])
         c.execute("INSERT INTO gen_metadata VALUES (3, ?, 0)", (row,))
         c.commit()
         c.close()
-        self.assertEqual(self.ask("antigravity", state=self.state)["output"], 1500)
+        self.assertEqual(self.ask("antigravity", state=self.state)["output"], 5500)
 
 
 class Pi(Case):
@@ -512,6 +521,40 @@ class Quota(Case):
         ):
             self.feed("claude", self.claude(sid, used, resets))
             self.assertEqual(self.left(), want, (sid, used))
+
+    def test_total(self):      # Claude Code 自己累计的总额，含不写进会话记录的请求
+        path = os.path.join(self.home, ".local/state/rex-session-outline/cost", SID + ".json")
+
+        def feed(usd, sid=SID):
+            self.feed("claude", {"session_id": sid, "cost": {"total_cost_usd": usd}})
+        reply = Claude.reply(self, 1, 2, 200)
+        self.write(Claude.PATH, [reply])
+        alone = self.ask("claude")["cost"]
+        self.assertIn(path, self.watch)      # 总额一变就重算
+        feed(0)
+        self.assertFalse(os.path.exists(path))
+        feed(1.5)
+        self.assertEqual(self.ask("claude")["cost"], [["USD", 1.5]])
+        feed(9, "../x")      # 不像会话 ID 的不存
+        feed(7, "another")
+        feed(0.2)      # 没接上原来的数
+        self.assertEqual(self.ask("claude")["cost"], [["USD", 1.5]])
+        self.assertEqual(sorted(os.listdir(os.path.dirname(path))), sorted([SID + ".json", "another.json"]))
+        own = {"claude-opus-5-6": {"input": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "output": 1000}}
+        self.assertEqual(self.ask("claude", prices=own)["cost"], [["USD", 0.2]])      # 自定了单价，照自定的算
+        self.write(Claude.PATH, [dict(reply, message=dict(reply["message"], model="claude-new-9"))])
+        self.assertEqual(self.ask("claude")["cost"], [["USD", 1.5]])      # 单价表里还没有的新模型
+        self.write(Claude.PATH, [reply, Claude.reply(self, 2, 3, 200, model="glm-5.4")])
+        self.assertEqual([c[0] for c in self.ask("claude")["cost"]], ["USD", "CNY"])      # 混用别家的模型，照单价表算
+        self.write(Claude.PATH, [reply])
+        os.utime(path, (1, 1))
+        feed(2, "third")      # 半年没动过的清掉
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.ask("claude")["cost"], alone)
+        self.write(".local/state/rex-session-outline/cost/%s.json" % SID, "坏的")
+        self.assertEqual(self.ask("claude")["cost"], alone)
+        feed(3)
+        self.assertEqual(self.ask("claude")["cost"], [["USD", 3]])
 
     def test_bad_input(self):
         r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "quota.py"), "claude", "/bin/cat"], env=self.env,
