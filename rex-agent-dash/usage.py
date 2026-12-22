@@ -841,6 +841,15 @@ def seconds(b):
     return d.get(1, 0) + d.get(2, 0) / 1e9
 
 
+def antigravity_window(sid, label):
+    """到多少 token 自动压缩：这场对话报过的，同一模型别的对话最近报的，都没有就按服务端的默认值。"""
+    seen = (load(quota_file("antigravity")) or {}).get("windows") or {}
+    for name, size in [seen.get(sid) or ["", 0]] + list(seen.values())[::-1]:
+        if name == label and size:
+            return size
+    return 840000 if re.search("claude", label, re.I) else 200000 if re.search("gpt", label, re.I) else 512000
+
+
 def antigravity(sid, tally, now):
     base = os.path.join(HOME, ".gemini", "antigravity-cli")
     db, s = os.path.join(base, "conversations", "%s.db" % sid), tally.s
@@ -890,11 +899,12 @@ def antigravity(sid, tally, now):
             s["folded"] += 1      # 重读与否靠提示变没变短来判断，不用管先后
             tally.add(s.get("codes", {}).get(str(u.get(1))) or s.get("model"), when, number(u.get(2)), 0, 0, number(u.get(5)), number(u.get(3)), where=when)
     label = s.get("label") or (load(os.path.join(base, "settings.json")) or {}).get("model") or ""
+    size = antigravity_window(sid, label or s.get("model") or "")
     m = re.match(r"(.*?)\s*\((low|medium|high|xhigh|max|thinking)\)$", label, re.I)
     if m:
         label, s["effort"] = m.group(1), m.group(2).lower()
     group = "3p" if re.search(r"claude|gpt", label or s.get("model") or "", re.I) else "gemini"
-    return tally, watch + [quota_file("antigravity")], label or s.get("model") or "", 200000 if group == "3p" else 1048576, saved_quotas("antigravity", group, now), EFFORTS[:3 if re.search("claude|carbon", label, re.I) else 4]
+    return tally, watch + [quota_file("antigravity")], label or s.get("model") or "", size, saved_quotas("antigravity", group, now), EFFORTS[:3 if re.search("claude|carbon", label, re.I) else 4]
 
 
 PI_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]

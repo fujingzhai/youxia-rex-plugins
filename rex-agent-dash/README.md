@@ -93,7 +93,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 
 思考档位有几档、上下文总共多少，取自 Claude Code、Codex 和 Pi 存在本机的模型表和设置，查不到档位的按五档；Antigravity 不提供这张表，由插件内置。
 
-上下文的总量是实际生效的窗口，不是模型的上限。Claude Code 会在到达自动压缩窗口时压缩对话，默认约 40 万 token，可以用 `/autocompact` 逐个模型修改；插件按 Claude Code 的次序读取这些设置。
+上下文的总量是实际生效的窗口，不是模型的上限。Claude Code 会在到达自动压缩窗口时压缩对话，默认约 40 万 token，可以用 `/autocompact` 逐个模型修改；插件按 Claude Code 的次序读取这些设置。Antigravity 同样按自动压缩的线算，与 `/context` 里写的一致：Gemini 是 512K，Claude 是 840K，用 `AGY_CLI_AUTO_COMPACT_OVERRIDE` 改过的，对话开始后按改过的显示。
 
 ### 缓存
 
@@ -533,7 +533,7 @@ Anything still at zero is dimmed. Every line fills the width of the pane: when t
 
 The levels of reasoning effort and the size of the context window come from the model lists and settings that Claude Code, Codex and Pi keep on your machine; models whose levels are not listed are taken to have five. Antigravity has no such list, so its levels are built into the plugin.
 
-The size of the context window is the one in effect, not the maximum of the model. Claude Code compacts a conversation when it reaches the auto-compact window, about 400K tokens by default, which you can change for each model with `/autocompact`. The plugin reads these settings in the same order as Claude Code.
+The size of the context window is the one in effect, not the maximum of the model. Claude Code compacts a conversation when it reaches the auto-compact window, about 400K tokens by default, which you can change for each model with `/autocompact`. The plugin reads these settings in the same order as Claude Code. For Antigravity the size is also the point where it compacts, the same number as in `/context`: 512K for Gemini and 840K for Claude. If you changed it with `AGY_CLI_AUTO_COMPACT_OVERRIDE`, your value shows once the conversation has started.
 
 #### Cache
 

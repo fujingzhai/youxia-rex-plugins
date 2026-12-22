@@ -745,6 +745,26 @@ class Quota(Case):
             self.write(".gemini/antigravity-cli/settings.json", json.dumps({"model": label}))
             self.assertEqual(self.ask("antigravity", "-")["quotas"][0]["left"], want)
 
+    def test_antigravity_window(self):
+        """总量是自动压缩的线，不是状态栏里写的模型上限；由百分比反推。"""
+        def size(label, sid="-"):
+            self.write(".gemini/antigravity-cli/settings.json", json.dumps({"model": label}))
+            return self.ask("antigravity", sid)["size"]
+
+        def feed(sid, label, used, percent):
+            self.feed("antigravity", {"session_id": sid, "model": {"display_name": label}, "context_window": {
+                "total_input_tokens": used, "context_window_size": 1048576, "used_percentage": percent}})
+        helium, opus = "Gemini Helium (XHigh)", "Claude Opus 5.5 (High)"
+        self.assertEqual((size(helium), size(opus)), (512000, 840000))
+        for used, percent in ((0, 0), (900000, 100), (187361, 37)):      # 还没开始、封顶、取过整的都推不出
+            feed("a", helium, used, percent)
+            self.assertEqual(size(helium), 512000)
+        feed(SID, helium, 187361, 187361 / 4000)
+        feed("b", helium, 187361, 187361 / 3000)
+        self.assertEqual((size(helium, SID), size(helium), size(opus)), (400000, 300000, 840000))      # 自己报过的优先，再看同一模型最近的
+        feed(SID, opus, 1000, 1000 / 7000)
+        self.assertEqual((size(helium, SID), size(opus, SID)), (300000, 700000))      # 换了模型
+
 
 if __name__ == "__main__":
     unittest.main()

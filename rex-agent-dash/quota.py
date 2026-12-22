@@ -8,7 +8,7 @@ Claude Code 和 Antigravity 只把额度交给状态栏脚本，不写进会话�
 有原来的命令，就把同样的输入交给它，照常显示；没有就什么也不显示。
 存到 ~/.local/state/rex-agent-dash/quota-<agent>.json，格式：
     {"five_hour": {"left": 剩余百分比, "resets_at": 重置时刻的秒数}, "week": {…}}
-Antigravity 的 Gemini 与其他模型分开计额度，上面这层外再分 "gemini" 和 "3p"。
+Antigravity 的 Gemini 与其他模型分开计额度，上面这层外再分 "gemini" 和 "3p"；另有 "windows"：{会话 ID: [模型, 到多少 token 自动压缩]}。
 Claude Code 自己累计的总金额按对话存到 cost/<会话 ID>.json：{"usd": 金额}。压缩对话、网页搜索等请求不写进会话记录，只有它算得全。
 """
 import json
@@ -46,6 +46,15 @@ def read(agent, d):
             if group and new and isinstance(w, dict) and w.get("remaining_fraction") is not None:
                 out.setdefault(group, {})[new] = {"left": 100 * w["remaining_fraction"], "resets_at": seconds(w.get("reset_time"))}
     return out
+
+
+def window(d):
+    """Antigravity 到多少 token 自动压缩。它只写明模型的上限，但百分比是照压缩线算的，由此反推；推不出就是 None。"""
+    c = d.get("context_window") or {}
+    used, percent = c.get("total_input_tokens"), c.get("used_percentage")
+    if not all(isinstance(n, (int, float)) for n in (used, percent)) or not 0 < percent < 100 or percent == int(percent):
+        return None      # 还没开始、已经封顶，或是取过整的
+    return round(used * 100 / percent)
 
 
 def merge(old, new, sid, now):
@@ -101,8 +110,8 @@ def save_cost(d):
 
 def save(agent, d, now=None):
     path = os.path.join(folder(), "quota-%s.json" % agent)
-    new = read(agent, d)
-    if not new:
+    new, size = read(agent, d), window(d) if agent == "antigravity" else None
+    if not new and not size:
         return
     try:
         with open(path, encoding="utf-8") as f:
@@ -120,6 +129,12 @@ def save(agent, d, now=None):
             out = merge(old, windows, sid, now)
     if account:
         out["account"] = account
+    if size and sid:
+        windows, mine = dict(old.get("windows") or {}), [(d.get("model") or {}).get("display_name") or "", size]
+        if windows.get(sid) != mine:      # 新报的排在最后
+            windows.pop(sid, None)
+            windows[sid] = mine
+            out["windows"] = dict(list(windows.items())[-64:])
     if out != old:
         write(path, out)
 
