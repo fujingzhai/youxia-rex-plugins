@@ -121,7 +121,7 @@ local function world(seed)
       end
       return {}
     end },
-    session = { view = function() return W.view end, focus_block = function() end, set_block_label = function() end, resize_pane = function() end },
+    session = { view = function(at) assert(type(at) == "table", "view 要一张表"); return W.view end, focus_block = function() end, set_block_label = function() end, resize_pane = function() end },
   }
   dofile(root .. "/block.lua")
   local self = setmetatable({ id = "me", cache = {}, state = {},

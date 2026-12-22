@@ -374,7 +374,7 @@ local function heard(self)
   if not news or self.cache.told ~= news then return end
   local now = rex.time.monotonic()
   if not news.since then
-    local view = rex.session.view()
+    local view = rex.session.view{}
     local got = view and rex.call("session.list_clients", { session_id = view.session_id })
     local someone
     for _, one in ipairs(got and got.clients or {}) do      -- 插件自己也在名单里，不算
