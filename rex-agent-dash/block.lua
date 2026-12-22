@@ -11,6 +11,7 @@ local kinds = require(NAME .. ".agents")
 local status = require(NAME .. ".status")
 local panel = require(NAME .. ".panel")
 local store = require(NAME .. ".store")
+local titles = require(NAME .. ".titles")
 local always = SET.always_open and require(NAME .. ".always") or nil
 
 local PYTHON = SET.python or "python3"
@@ -110,8 +111,14 @@ local function screen(self)
   return lines, got.content
 end
 
--- 是哪家的哪场对话：看窗格上报给 Rex 的续接命令
+-- 是哪家的哪场对话。Codex 的写在窗格标题里，只有前面一段，也够用了；别家看窗格上报给 Rex 的续接命令，没报的看底栏写来的
 local function identify(self)
+  local c, title = self.cache, agent(self, "title")
+  local id = names.split(title and title.title)
+  if id and (c.marked == id or kinds.present(self.options.from) == "codex") then
+    c.marked = id
+    return "codex", id
+  end
   local got = agent(self, "program_resume_records")
   local best
   for _, r in ipairs(got and got.records or {}) do
@@ -126,6 +133,12 @@ local function identify(self)
     end
   end
   if sid and who then return who, sid end
+  local text = store.read("seats/" .. self.options.from:gsub("^block:", "") .. ".json")
+  local seat = text and rex.json.decode(text)
+  if seat then
+    local here, _, pid = kinds.present(self.options.from)
+    if here == seat.agent and pid == seat.pid then return seat.agent, seat.sid end
+  end
 end
 
 -- 对这家 agent 生效的设置。还没认出是哪家时，只显示工作目录
@@ -841,3 +854,4 @@ rex.after(2, function()
 end)
 rex.after(3, function() tell(true) end)      -- 重新载入后，上次没收尾的不算数
 if always then always.start() end
+titles.start(function(id) return outlines[id] and outlines[id].options.from end)

@@ -30,11 +30,12 @@ TICK = 0.2          # 秒。多久看一眼大纲开没开、记录变没变
 IDLE = 60           # 记录没变时，隔这么久也重算一次：别的对话会用掉同一份额度
 BORN = 1            # 新对话还没有记录时，隔这么久看一次有没有了
 STALE = 60          # open.json 这么久没人更新，就当大纲那边已经不在了
-KEEP = 30           # 天。算好的用量这么久没动过就清掉
+KEEP = 30           # 天。算好的用量、写给大纲的对话编号这么久没动过就清掉
 TONE = 300          # 多久看一次主题换没换深浅
 GAP = 3             # 两组之间隔几列
 LONGEST = 12        # 余量的线条最长几格
 NARROW = 72         # 不知道窗格多宽时按这个算
+AGENT = os.getppid()      # 起本程序的那个 agent
 
 
 # ---- 写法。与 status.lua 一致，由 tests/footer_test.py 核对 ----
@@ -124,7 +125,7 @@ def groups(u, own, rules, dark, now):
         item("cache_hit", "%d%%" % hit if seen else "--", tier("cache_hit", hit) if seen else dim)
     if show["cache_miss"] and u.get("misses"):
         nums += [(" ", None)] if nums and not show["cache_hit"] else []
-        nums.append((labels["cache_miss"] + str(u["misses"]), colors["yellow"]))
+        nums.append((labels["cache_miss"] + str(u["misses"]), dim))
     if show["output"]:
         item("output", count(u["output"]), None if u["output"] else dim)
     if show["speed"]:
@@ -220,6 +221,13 @@ def sizes(model, nums, gauges, money, bar=True):
     return out
 
 
+def loose(model, nums, gauges, money, bar=True):
+    """不知道窗格多宽时，分成几组交给 agent 自己折行：[模型, 数据]、一项项余量、金额。线条取多长，看折成两行时哪种最齐。"""
+    lengths = list(range(LONGEST, 2, -1)) if bar and gauges else [0]
+    long = min(lengths, key=lambda n: abs(span(line([bars(gauges, n), money])) - span(line([model, nums]))))
+    return [merge(part) for part in (model, nums) if part], [merge(bars([g], long)) for g in gauges], merge(money)
+
+
 def merge(row):
     """相邻的同色文字并成一段。空格不论颜色。"""
     out = []
@@ -292,13 +300,21 @@ class Feed:
 
     def __init__(self, agent, sid, cwd="", block=None):
         self.agent, self.sid, self.cwd = agent, sid, cwd
-        self.block = block or os.environ.get("REX_BLOCK") or ""
+        self.block = os.environ.get("REX_BLOCK") or "" if block is None else block      # 空的是不知道在哪个窗格
         self.file = path("usage", "%s-%s.json" % (agent, sid or "new"))
         self.got = usage.load(self.file) or {}
         self.trace, self.due, self.at, self.dark, self.toned = None, 0, 0, True, 0
         self.born, self.seek = False, 0
         self.stamp, self.panes, self.since = None, {}, 0
         self.settings, self.set_at = None, None
+        if self.block and sid:
+            self.tell()
+
+    def tell(self):
+        """告诉大纲这个窗格里是哪场对话：不是每家都会报给 Rex。带上 agent 的进程号，换了一次运行就不算数。"""
+        name, mine = path("seats", self.block.split(":")[-1] + ".json"), {"agent": self.agent, "sid": self.sid, "pid": AGENT}
+        if usage.load(name) != mine:
+            usage.save(name, mine)
 
     def config(self):
         """大纲那边写好的设置；没有就什么都不显示。"""
@@ -319,7 +335,8 @@ class Feed:
         if at != self.stamp:
             self.since = time.monotonic() - (max(0, time.time() - at / 1e9) if self.stamp is None else 0)
             self.stamp, self.panes = at, (usage.load(path("open.json")) or {}).get("panes") or {}
-        here = self.block in self.panes or not self.block and self.sid and self.sid in self.panes.values()
+        # 不知道在哪个窗格时凭会话编号认；大纲从标题里得来的编号只有前面一段
+        here = self.block in self.panes if self.block else self.sid and any(sid and self.sid.startswith(sid) for sid in self.panes.values())
         return bool(here) and time.monotonic() - self.since < STALE
 
     def refresh(self, hasty=False):
@@ -358,7 +375,7 @@ class Feed:
         except OSError:
             return None
 
-    def view(self):
+    def view(self, arrange=sizes):
         config = self.config()
         own = config and config["agents"].get(self.agent)
         if not own or not own.get("footer") or self.covered():
@@ -368,16 +385,17 @@ class Feed:
             self.dark, self.toned = dark_theme(self.block), now
         if not self.got.get("status"):
             return {"show": True, "sizes": []}
-        return {"show": True, "sizes": sizes(*groups(self.got["status"], own, config["rules"], self.dark, now), bar=own["gauge"] != "text")}
+        return {"show": True, "sizes": arrange(*groups(self.got["status"], own, config["rules"], self.dark, now), bar=own["gauge"] != "text")}
 
 
 def clean():
-    try:
-        for f in os.scandir(path("usage")):
-            if time.time() - f.stat().st_mtime > KEEP * 86400:
-                os.unlink(f.path)
-    except OSError:
-        pass
+    for name in ("usage", "seats"):
+        try:
+            for f in os.scandir(path(name)):
+                if time.time() - f.stat().st_mtime > KEEP * 86400:
+                    os.unlink(f.path)
+        except OSError:
+            pass
 
 
 # ---- 各家的入口 ----
@@ -413,8 +431,9 @@ def antigravity(command):
     got = usage.parse(raw) or {}
     quota.keep("antigravity", got)
 
+    feed = Feed("antigravity", got.get("conversation_id") or got.get("session_id") or "", got.get("cwd") or "")
+
     def draw():
-        feed = Feed("antigravity", got.get("conversation_id") or got.get("session_id") or "", got.get("cwd") or "")
         if feed.covered():
             return ""
         feed.refresh(hasty=got.get("agent_state") == "working")
@@ -431,7 +450,6 @@ def antigravity(command):
     os.close(w)
     with os.fdopen(r, "rb") as f:
         theirs = f.read().decode(errors="replace")
-    feed = Feed("antigravity", "")
     print("" if feed.covered() else theirs.rstrip("\n") if theirs.strip() and not quiet else draw(), flush=True)
     os._exit(0)
 
@@ -443,10 +461,11 @@ TOOL = {"name": "statusline", "title": "rex-agent-dash", "description": "Termina
 
 def codex():
     feeds, name = {}, None
-    try:      # 窗格多宽要问 Codex 所在的终端
+    try:      # 窗格多宽要问 Codex 所在的终端。各窗格共用的后台服务不在终端里，环境变量也是它启动时那个窗格的，都不能用
         name = subprocess.run(["/bin/ps", "-o", "tty=", "-p", str(os.getppid())], capture_output=True, text=True, timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
+    shared = name in ("?", "??")
 
     def work():      # 计算放在后台，来取的时候立刻就给
         while True:
@@ -461,14 +480,23 @@ def codex():
         sid = thread.get("id") or ""
         if sid not in feeds:
             feeds.clear()
-            feeds[sid] = Feed("codex", sid, state.get("cwd") or thread.get("cwd") or "")
-        columns = name and name != "??" and columns_of("/dev/" + name) or NARROW
-        rows = pick(feeds[sid].view().get("sizes") or [], columns - 4)
+            feeds[sid] = Feed("codex", sid, state.get("cwd") or thread.get("cwd") or "", block="" if shared else None)
+        columns = name and not shared and columns_of("/dev/" + name)
 
         def node(kind, children, **props):
             return {"type": kind, "props": {k: v for k, v in props.items() if v is not None}, "children": children}
-        body = node("col", [node("row", [node("text", [t], color=c, weight="bold" if b else None, preserveWhitespace=True) for t, c, b in row],
-                                 gap=0, wrap="nowrap") for row in rows], gap=0)
+
+        def row(part):
+            return node("row", [node("text", [t], color=c, weight="bold" if b else None, preserveWhitespace=True) for t, c, b in part], gap=0, wrap="nowrap")
+
+        def flow(items, gap=GAP):      # 一行放不下就折行
+            return node("row", items, gap=gap, rowGap=0, wrap="wrap")
+        if columns:
+            body = node("col", [row(r) for r in pick(feeds[sid].view().get("sizes") or [], columns - 4)], gap=0)
+        else:
+            upper, gauges, money = feeds[sid].view(loose).get("sizes") or ([], [], [])
+            lower = ([flow([row(g) for g in gauges], 2)] if gauges else []) + ([row(money)] if money else [])
+            body = flow([row(part) for part in upper] + ([flow(lower)] if lower else []))
         return {"contents": [{"uri": URI, "mimeType": "application/json", "text": json.dumps(body, ensure_ascii=False)}]}
 
     clean()

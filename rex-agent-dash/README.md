@@ -196,11 +196,29 @@ agents = {
 | | 接管时改什么 | 要求 |
 |---|---|---|
 | Claude Code | 在 `settings.json` 的 `env` 里用 `CLAUDE_CODE_PLUGIN_DIRS` 载入插件自带的一个 mod；`footer = true` 时去掉 `statusLine` | 2.1.333 或更新的版本 |
-| Codex | 在 `config.toml` 里加一个 MCP 服务，并把 `status_line_provider` 指向它 | 0.179 或更新的版本 |
+| Codex | 在 `config.toml` 里加一个 MCP 服务，并把 `status_line_provider` 指向它；在 `terminal_title` 末尾加上 `thread-id`，见[下文](#怎么认出是哪场对话) | 0.179 或更新的版本 |
 | Antigravity | 改 `settings.json` 的 `statusLine` | |
 | Pi | 在 `extensions` 文件夹里放一个指向插件的软链 | |
 
 版本不够的不接管，升级 agent 之后重新载入 Rex 配置即可。
+
+### 怎么认出是哪场对话
+
+大纲要知道窗格里是哪场对话，才能列出提问。先看 Rex 的续接登记，没有登记的由底栏程序告诉大纲。
+
+Codex 两样都靠不住：它不向 Rex 登记，底栏程序又由各窗格共用的后台服务启动，不知道自己在哪个窗格。所以接管时让它把会话编号写进窗格标题，大纲从标题里读。编号不会显示出来：插件给这样的标签和窗格起一个去掉编号的名字，跟着 Codex 的标题变，退出 Codex 就还原；你自己起过名字的不动。在 Rex 以外的终端里用 Codex，标题末尾会看到这串编号。
+
+没有让插件接管底栏的，大纲可能列不出提问：
+
+- Codex，或 `terminal_title` 设成了空的：自己在 `config.toml` 里加上下面这项。
+- Claude Code：装上 Rex 的钩子（Rex 设置 → Integrations）。
+- Pi：用 1.6.1 之后的版本。
+- Antigravity：没有别的办法，只能接管，可以用 `"keep"` 保留自己的底栏。
+
+```toml
+[tui]
+terminal_title = ["activity", "thread-name", "project-name", "thread-id"]
+```
 
 ### 还原与卸载
 
@@ -212,6 +230,8 @@ agents = {
 ```sh
 python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py --restore
 ```
+
+卸载时还开着 Codex 的标签，会留着插件起的名字，关掉标签或自己改名即可。
 
 ## 自定义
 
@@ -389,8 +409,9 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - **agent 窗格**：读取屏幕文字和窗格标题，查询 Rex 保存的续接命令以确定是哪场对话；跳转时发送滚轮事件，边滚边读屏幕，直到看见那条提问。焦点在大纲上时，你输入的文字和按键会转给对话。
 - **窗格布局**：Rex 的 Autobalance Splits 会把新分栏改成对半，但不动正在放大的标签。所以打开大纲时先把标签放大，约 0.2 秒后还原，Rex 的设置不受影响。
 - **Rex 事件**：监听 agent 的状态、标题和续接命令的变化，好及时更新大纲；常驻时还监听窗格的开关和大小变化，用来判断何时打开和收起。
+- **标签和窗格的名字**：标题里带着 Codex 会话编号的，起一个去掉编号的名字，见[怎么认出是哪场对话](#怎么认出是哪场对话)。
 - **不显示的窗格**：大纲没开着时按 ⌥↑、⌥↓，会在后台建一个不放进窗口的大纲来跳转，5 分钟没再按就关掉。
-- **磁盘**：只写 `~/.local/state/rex-agent-dash/`，里面是记住的宽度、最近一次的额度、算好的用量（一个月没变过的会清掉）、Claude Code 每场对话的总额（半年没变过的会清掉），写给底栏看的设置和状态，以及接管底栏前的配置备份。
+- **磁盘**：只写 `~/.local/state/rex-agent-dash/`，里面是记住的宽度、给标签和窗格起的名字、各窗格里是哪场对话、最近一次的额度、算好的用量（一个月没变过的会清掉）、Claude Code 每场对话的总额（半年没变过的会清掉），写给底栏看的设置和状态，以及接管底栏前的配置备份。
 - **agent 的配置**：只为接管底栏而改，改哪些见[底栏](#底栏)；`footer = false` 就不改。接管之后，每场对话里有一个 Python 进程或命令负责底栏，随 agent 退出。
 - **你设的命令**：设了 `quota_command` 才会运行，除此之外插件不执行别的外部脚本。
 
@@ -404,6 +425,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - Pi 压缩对话之后，上下文剩余要等下一次回复才显示。
 - Claude Code 里只要设了 `statusLine` 命令，全屏时没有内容也占着一行，所以用 `"keep"` 保留了自己的底栏时，大纲开着那一行是空的。
 - Codex 的底栏每秒更新一次，大纲打开或收起后，最长一秒才跟着变。
+- Codex 默认让各窗格共用一个后台服务，这时插件不知道窗格多宽，底栏由 Codex 自己折行，两行不一定一样长。
 - 第一次回复之前，模型、思考档位和上下文总量按设置文件显示。启动时用命令行参数指定的，要等第一次回复之后才准。
 - 启动 Claude Code 时用 `--autocompact` 或 shell 里的环境变量临时改了自动压缩窗口，插件看不到，仍按设置文件显示。
 - 支持的 agent 或 Rex 改版后，跳转和用量可能失准。Rex 的插件接口目前仍属实验性质。
@@ -614,11 +636,29 @@ The figures form four groups: model and reasoning effort, tokens and speed, cont
 | | What is changed | Requires |
 |---|---|---|
 | Claude Code | `CLAUDE_CODE_PLUGIN_DIRS` under `env` in `settings.json` loads a mod that ships with the plugin; `footer = true` also removes `statusLine` | 2.1.333 or later |
-| Codex | An MCP server is added to `config.toml`, and `status_line_provider` points to it | 0.179 or later |
+| Codex | An MCP server is added to `config.toml`, and `status_line_provider` points to it; `thread-id` is added at the end of `terminal_title`, see [below](#how-a-conversation-is-recognized) | 0.179 or later |
 | Antigravity | `statusLine` in `settings.json` | |
 | Pi | A link to the plugin in the `extensions` folder | |
 
 Older versions are left alone; after upgrading the agent, reload Rex's config.
+
+#### How a conversation is recognized
+
+To list the prompts, the outline has to know which conversation a pane holds. It first looks at what the agent has registered with Rex for resuming; if there is nothing, the status line program tells it.
+
+Neither works for Codex: it does not register with Rex, and its status line program is started by a background service that all panes share, so it does not know which pane it is in. The takeover therefore makes Codex write the conversation ID into the pane title, where the outline reads it. You will not see the ID: the plugin gives such tabs and panes a name without it, which follows Codex's title and is undone when Codex exits. Names you have set yourself are left alone. In terminals other than Rex, you will see the ID at the end of Codex's title.
+
+If the plugin has not taken over the status line, the outline may be unable to list the prompts:
+
+- Codex, or an empty `terminal_title`: add the setting below to `config.toml` yourself.
+- Claude Code: install Rex's hook (Rex Settings → Integrations).
+- Pi: use a version after 1.6.1.
+- Antigravity: there is no other way than the takeover; `"keep"` lets you keep your own status line.
+
+```toml
+[tui]
+terminal_title = ["activity", "thread-name", "project-name", "thread-id"]
+```
 
 #### Restoring and uninstalling
 
@@ -630,6 +670,8 @@ The settings files are backed up to `~/.local/state/rex-agent-dash/backup/` befo
 ```sh
 python3 ~/.config/rex/youxia-rex-plugins/rex-agent-dash/takeover.py --restore
 ```
+
+Tabs in which Codex is still running when you uninstall keep the name the plugin gave them; close or rename them.
 
 ### Customizing
 
@@ -807,8 +849,9 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - **The agent pane**: it reads the screen text and the pane title, and looks up the resume command Rex has stored to tell which conversation it is. To jump, it sends scroll wheel events and reads the screen until the prompt appears. Anything you type while the outline has focus is passed on to the conversation.
 - **Pane layout**: Rex's Autobalance Splits would resize the new split to half, but it leaves a zoomed tab alone. So the tab is zoomed while the outline opens and restored about 0.2 seconds later. Your Rex settings are not touched.
 - **Rex events**: it listens for changes in the agent's status, title and resume command to update the outline promptly. With `always_open` on, it also listens for panes opening, closing and resizing, to decide when to open and close.
+- **Names of tabs and panes**: those whose title carries a Codex conversation ID get a name without it, see [How a conversation is recognized](#how-a-conversation-is-recognized).
 - **A pane you do not see**: when you press ⌥↑ or ⌥↓ with no outline open, an outline that is not placed in any window is created in the background to do the jump. It closes after 5 minutes without another press.
-- **Disk**: it writes only to `~/.local/state/rex-agent-dash/`: the remembered widths, the latest limits, the calculated usage (removed after a month without changes), the total cost of each Claude Code conversation (removed after half a year without changes), the settings and state that the status line reads, and backups of the agents' settings from before the takeover.
+- **Disk**: it writes only to `~/.local/state/rex-agent-dash/`: the remembered widths, the names given to tabs and panes, which conversation each pane holds, the latest limits, the calculated usage (removed after a month without changes), the total cost of each Claude Code conversation (removed after half a year without changes), the settings and state that the status line reads, and backups of the agents' settings from before the takeover.
 - **Agent settings**: they are changed only to take over the status line, see [Status line](#status-line) for what changes, and not at all with `footer = false`. After that, a Python process or command in each conversation takes care of the status line and ends with the agent.
 - **Your command**: it runs only if you set `quota_command`; the plugin runs no other outside scripts.
 
@@ -822,6 +865,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - After Pi compacts a conversation, the context left is shown again only after the next reply.
 - In Claude Code, a `statusLine` command takes up a row in fullscreen even when it prints nothing, so if you keep your own with `"keep"`, that row is empty while the outline is open.
 - Codex updates its status line once a second, so it can take up to a second to follow when the outline opens or closes.
+- By default all Codex panes share one background service. The plugin then does not know how wide the pane is and leaves the line breaks to Codex, so the two lines may differ in length.
 - Until the first reply, the model, reasoning effort and context size are taken from the settings files. If you set them on the command line, they are right only after the first reply.
 - If you change the auto-compact window with `--autocompact` or an environment variable in your shell when starting Claude Code, the plugin cannot see it and goes by the settings files.
 - Jumping and usage figures may become inaccurate after an agent or Rex changes its interface. Rex's plugin API is still experimental.

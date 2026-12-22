@@ -200,7 +200,7 @@ function M.resolve(options)
   return out
 end
 
--- 窗格里现在是哪家、在哪个目录；没有给 false，查不到给 nil。
+-- 窗格里现在是哪家、在哪个目录、进程号；没有给 false，查不到给 nil。
 -- 有的 agent 退出时不清理自己报过的状态，所以还要看报状态的进程在不在前台
 function M.present(block_id, session_id)
   local function ask(name) return rex.block.call("com.superlogical.terminal", name, { session_id = session_id, block_id = block_id }) end
@@ -211,7 +211,7 @@ function M.present(block_id, session_id)
   for _, p in ipairs(process.ancestors or {}) do alive[p.pid or 0] = true end
   for _, r in ipairs(states.records or {}) do
     local who = APPS[r.effective_app or r.app or ""]
-    if who and r.owner and alive[r.owner.pid] then return who, process.foreground and process.foreground.cwd end
+    if who and r.owner and alive[r.owner.pid] then return who, process.foreground and process.foreground.cwd, r.owner.pid end
   end
   return false
 end

@@ -260,6 +260,7 @@ class Codex(Case):
         self.assertEqual((s["workspace"], s["model"], s["effort"], s["used"], s["size"]), ("project", "GPT-6.3-Astra", "xhigh", 1000, 10000))
         self.assertEqual([(q["left"], q["minutes"]) for q in s["quotas"]], [(70, 300), (40, 10080)])
         self.assertEqual([[round(v, 4) for v in x] for x in s["spend"]], [[s["cost"][0][1]]])
+        self.assertEqual(self.ask("codex", SID[:29])["cost"], s["cost"])      # 从窗格标题里得来的编号只有前面一段
 
     def test_spend(self):
         """回答途中插进来的话也算一条提问，开头自动带上的说明不算。"""

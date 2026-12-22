@@ -135,7 +135,7 @@ def codex_prompt(d):
 
 def codex(sid):
     base = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
-    path = newest(glob.glob(os.path.join(base, "sessions", "*", "*", "*", "rollout-*%s.jsonl" % sid)))
+    path = newest(glob.glob(os.path.join(base, "sessions", "*", "*", "*", "rollout-*-%s*.jsonl" % sid)))
     if not path:
         return None
     out = []

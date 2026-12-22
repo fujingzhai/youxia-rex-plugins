@@ -79,6 +79,8 @@ class Collect(unittest.TestCase):
         ]
         self.assertEqual(self.run_one("codex", ".codex/sessions/2026/01/02/rollout-x-%s.jsonl" % SID, rows),
                          ["第一问", "[Image #1] 看图"])
+        self.assertEqual(self.run_one("codex", ".codex/sessions/2026/01/02/rollout-x-%s.jsonl" % SID, rows, SID[:29]),
+                         ["第一问", "[Image #1] 看图"])      # 从窗格标题里得来的编号只有前面一段
 
     def test_antigravity(self):
         rows = [

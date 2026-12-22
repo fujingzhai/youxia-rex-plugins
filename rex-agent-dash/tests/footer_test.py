@@ -225,6 +225,12 @@ class Entries(Home):
         self.assertTrue(os.path.exists(ran))
         self.beside(b="")
         self.assertEqual(self.agy(REX_BLOCK="b").strip(), "")
+        self.beside(**{"block:x": ""})
+        for command in ((), ("--quiet", "/usr/bin/true")):      # 大纲开着也要告诉它是哪场对话；套着原来的命令时，进程号仍是 agent 的
+            self.assertEqual(self.agy(*command, REX_BLOCK="block:x").strip(), "")
+            self.assertEqual(json.loads(self.read(".local/state/rex-agent-dash/seats/x.json")), {"agent": "antigravity", "sid": SID, "pid": os.getpid()})
+            os.unlink(os.path.join(self.home, ".local/state/rex-agent-dash/seats/x.json"))
+        self.beside(b="")
         self.assertEqual(self.agy("/bin/echo", "自己的", REX_BLOCK="b").strip(), "")
         self.assertEqual(self.agy("/bin/echo", "自己的", REX_BLOCK="c").strip(), "自己的")
 
@@ -258,6 +264,46 @@ class Entries(Home):
             time.sleep(0.1)
         self.beside(b=SID)
         self.assertEqual(json.loads(body())["children"], [])
+
+    def test_codex_shared(self):
+        """由各窗格共用的后台服务启动：不在终端里，环境变量是别的窗格的。凭会话编号认，折行交给 Codex。"""
+        self.settings["agents"]["codex"]["show"].update(five_hour=False, week=False)
+        self.write(".local/state/rex-agent-dash/settings.json", self.settings)
+        self.write(".codex/sessions/2026/12/23/rollout-2026-12-23T00-00-00-%s.jsonl" % SID, json.dumps(
+            {"timestamp": "2026-12-23T00:00:00.000Z", "type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "high"}}) + "\n")
+        # 中间隔一个脱离终端的进程，当作后台服务
+        stand = "import os,subprocess,sys; os.setsid(); sys.exit(subprocess.call([sys.executable, '-I', %r, 'codex']))" % os.path.join(ROOT, "footer.py")
+        p = subprocess.Popen(["/bin/sh", "-c", '"$0" -c "$1"; :', sys.executable, stand], env=dict(self.env, REX_BLOCK="old"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        def stop():
+            p.stdin.close()
+            p.wait(10)
+            p.stdout.close()
+        self.addCleanup(stop)
+
+        def body():
+            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {
+                "uri": F.URI, "_meta": {"com.openai/codex-statusline-state": {"thread": {"id": SID}}}}}) + "\n")
+            p.stdin.flush()
+            return json.loads(json.loads(p.stdout.readline())["result"]["contents"][0]["text"])
+
+        def until(ok):
+            end = time.time() + 15
+            while not ok(body()):
+                self.assertLess(time.time(), end)
+                time.sleep(0.1)
+        until(lambda b: len(b["children"]) == 3)
+        got = body()
+        self.assertEqual((got["type"], got["props"]["wrap"], got["props"]["rowGap"]), ("row", "wrap", 0))
+        self.beside(old="别的对话")      # 环境变量说的那个窗格开着大纲，与这场无关
+        self.assertEqual(len(body()["children"]), 3)
+        self.beside(new="")      # 旁边的大纲还没认出是哪场
+        self.assertEqual(len(body()["children"]), 3)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".local/state/rex-agent-dash/seats")))      # 不知道在哪个窗格，就不乱说
+        self.beside(new=SID[:29])
+        self.assertEqual(body()["children"], [])
+        self.beside()
+        self.assertEqual(len(body()["children"]), 3)
 
 
 class Takeover(Home):
@@ -302,6 +348,7 @@ class Takeover(Home):
         self.assertTrue(got[".gemini/antigravity-cli/settings.json"]["statusLine"]["command"].endswith("footer.py antigravity --quiet /bin/sh -c '~/bin/line.sh | cut -c1-80'"))
         new = got[".codex/config.toml"]
         self.assertEqual((new.count("status_line_provider"), new.count("[mcp_servers.rex-agent-dash]"), new.count("[tui]")), (1, 1, 1))
+        self.assertIn('[tui]\nstatus_line_provider = { server = "rex-agent-dash", tool = "statusline" }\nterminal_title = ["activity", "thread-name", "project-name", "thread-id"]\n', new)
         self.assertEqual(got["pi"], os.path.realpath(os.path.join(ROOT, "pi")))
         self.assertEqual(self.auto(), {"taken": [], "restored": [], "failed": []})
         self.assertEqual(self.files(), got)
@@ -354,6 +401,42 @@ class Takeover(Home):
         self.assertEqual(self.auto()["taken"], [])      # 悄悄接上，不再说一遍
         self.assertEqual(self.files(), got)
         self.assertEqual({d["at"] for d in json.loads(self.read(path)).values()}, {ROOT})
+        self.run_("--restore")
+        self.assertEqual(self.files(), first)
+
+    def test_title(self):
+        """Codex 的窗格标题末尾加会话编号：自定过的接在后面，本来就有或不要标题的不动；还原时改回去，用户后来改过的不碰。"""
+        base = 'model = "x"\n\n[tui]\n%stheme = "y"\n'
+        for old, new in (("", 'terminal_title = ["activity", "thread-name", "project-name", "thread-id"]\n'),
+                         ('terminal_title = ["model"]  # 我的\n', 'terminal_title = ["model", "thread-id"]  # 我的\n'),
+                         ('terminal_title = [\n  "model",\n  "thread",\n]\n', 'terminal_title = [\n  "model",\n  "thread", "thread-id"\n]\n'),
+                         ('terminal_title = ["session-id", "model"]\n', None), ("terminal_title = []\n", None)):
+            self.write(".codex/config.toml", base % old)
+            self.assertEqual(self.auto("skip", "ours", "skip", "skip")["taken"], ["Codex"])
+            self.assertIn(old if new is None else new, self.read(".codex/config.toml"))
+            self.assertEqual(self.read(".codex/config.toml").count("terminal_title"), 1)
+            self.auto("skip", "skip", "skip", "skip")
+            self.assertEqual(self.read(".codex/config.toml"), base % old)
+        self.write(".codex/config.toml", base % "")
+        self.auto("skip", "ours", "skip", "skip")
+        self.write(".codex/config.toml", self.read(".codex/config.toml").replace('"project-name", ', ""))
+        self.auto("skip", "skip", "skip", "skip")
+        self.assertEqual(self.read(".codex/config.toml"), base % 'terminal_title = ["activity", "thread-name", "thread-id"]\n')
+
+    def test_title_added_later(self):
+        """0.12.0 接管过的，更新后悄悄补上标题；还原仍回到最初的样子。"""
+        first = self.installed()
+        self.auto()
+        path = ".local/state/rex-agent-dash/takeover.json"
+        done = json.loads(self.read(path))
+        for d in done.values():
+            d.pop("rev")
+            d["undo"].pop("title", None)
+        self.write(path, done)
+        new = self.read(".codex/config.toml")
+        self.write(".codex/config.toml", re.sub("terminal_title.*\n", "", new))
+        self.assertEqual(self.auto(), {"taken": [], "restored": [], "failed": []})
+        self.assertEqual(self.read(".codex/config.toml"), new)
         self.run_("--restore")
         self.assertEqual(self.files(), first)
 

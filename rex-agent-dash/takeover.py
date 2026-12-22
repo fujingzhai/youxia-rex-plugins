@@ -54,6 +54,7 @@ def version(program):
 class Agent:
     program = None
     least = ()      # 至少要这个版本
+    rev = 1      # 接管时要改的东西多了就加一，以前接管过的会悄悄补上
     hides = True      # 保留用户自己的底栏时，能不能在大纲开着时把它收起
 
     def __init__(self):
@@ -197,9 +198,11 @@ class Antigravity(Settings):
 
 
 class Codex(Agent):
-    key, name, program, least, hides = "codex", "Codex", "codex", (0, 179), False
+    key, name, program, least, hides, rev = "codex", "Codex", "codex", (0, 179), False, 2
     LINE = 'status_line_provider = { server = "rex-agent-dash", tool = "statusline" }\n'
     TABLE = re.compile(r"\n?^\[mcp_servers\.rex-agent-dash\]\n(?:(?!\[).*\n?)*", re.M)
+    TITLE = re.compile(r"^[ \t]*terminal_title[ \t]*=[ \t]*\[([^\]]*)\][ \t]*(?:#.*)?\n?", re.M)
+    TITLES = 'terminal_title = ["activity", "thread-name", "project-name", "thread-id"]\n'      # 前三项是 Codex 的默认标题
     PROVIDER = re.compile(r"^[ \t]*status_line_provider[ \t]*=.*\n?", re.M)
 
     def where(self):
@@ -218,6 +221,18 @@ class Codex(Agent):
         m = re.search(r"^\[tui\][ \t]*(?:#.*)?\n", text, re.M)
         return text[:m.end()] + line + text[m.end():] if m else text.rstrip("\n") + "\n" * (2 if text.strip() else 0) + "[tui]\n" + line
 
+    def title(self, text):
+        """窗格标题末尾加上会话编号，大纲靠它认出是哪场对话。返回改好的全文，和还原时要用的原样。"""
+        m = self.TITLE.search(text)
+        if not m:
+            return self.tui(text, self.TITLES), {"title": [self.TITLES, ""]}
+        items = re.sub(r"[\s,]+$", "", m.group(1))
+        if not items or re.search(r"[\"'](?:thread-id|session-id)[\"']", items):      # 用户不要标题，或者本来就有
+            return text, {}
+        old = m.group(0)
+        new = old.replace(m.group(1), items + ', "thread-id"' + m.group(1)[len(items):].replace(",", ""), 1)
+        return text.replace(old, new, 1), {"title": [new, old]}
+
     def check(self, before):
         """让 Codex 自己读一遍，读不通就改回去。"""
         found = shutil.which("codex", path=os.pathsep.join([os.environ.get("PATH", ""), os.path.join(os.path.dirname(self.path), "packages", "app-server-daemon", "current", "bin")]))
@@ -233,17 +248,20 @@ class Codex(Agent):
     def apply(self, choice):
         before, text = self.read(), self.bare()
         m = self.PROVIDER.search(text)
-        text = self.tui(self.PROVIDER.sub("", text), self.LINE)
+        text, undo = self.title(self.PROVIDER.sub("", text))
+        text = self.tui(text, self.LINE)
         text = text.rstrip("\n") + '\n\n[mcp_servers.rex-agent-dash]\ncommand = %s\nargs = ["-I", %s, "codex"]\nenv_vars = ["REX_BLOCK", "XDG_STATE_HOME", "CODEX_HOME"]\n' % tuple(
             json.dumps(w, ensure_ascii=False) for w in (python(), os.path.join(HERE, "footer.py")))
         self.write(text)
         self.check(before)
-        return {"provider": m.group(0) if m else None}
+        return dict(undo, provider=m.group(0) if m else None)
 
     def restore(self, undo):
         before, text = self.read(), self.bare()
         if undo.get("provider") and not self.PROVIDER.search(text):
             text = self.tui(text, undo["provider"])
+        if undo.get("title"):      # 用户后来自己改过的不动
+            text = text.replace(*undo["title"], 1)
         self.write(text)
         self.check(before)
 
@@ -318,14 +336,14 @@ def settle(agent, want, done, again):
     if want == SKIP:
         return "restored" if had else None
     same = bool(had) and had["choice"] == want and not again
-    if same and (had.get("at") == HERE or agent.dropped()):
+    if same and (had.get("at") == HERE and had.get("rev", 1) == agent.rev or agent.dropped()):
         return None
     if want == KEEP and not agent.hides and agent.now() or agent.least and version(agent.program) < agent.least:
         return None
     agent.backup()
     keep = same and want == OURS and agent.key == "claude" and agent.now()      # 挪位置之前，用户自己又设了一条
     undo = agent.apply(KEEP if keep else want)      # 再接一次时，最初的样子仍以头一回记的为准
-    done[agent.key] = {"choice": want, "undo": (done.get(agent.key) or {}).get("undo", undo), "at": HERE}
+    done[agent.key] = {"choice": want, "undo": dict(undo, **(done.get(agent.key) or {}).get("undo") or {}), "at": HERE, "rev": agent.rev}
     usage.save(record(), done)
     return None if same else "taken"
 

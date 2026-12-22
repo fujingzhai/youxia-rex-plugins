@@ -662,9 +662,10 @@ def codex(sid, tally, now):
     base = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
     s, paths = tally.s, []
     if sid:
-        paths = glob.glob(os.path.join(base, "sessions", "*", "*", "*", "rollout-*%s.jsonl" % sid))
+        paths = glob.glob(os.path.join(base, "sessions", "*", "*", "*", "rollout-*-%s*.jsonl" % sid))      # 从标题里得来的编号只有前面一段
     if paths:
         path = max(paths, key=os.path.getmtime)
+        sid = os.path.basename(path)[-42:-6]
         for one in [path] + codex_children(base, sid):
             side = one != path
             for d, mine in tally.lines(one, (b'"session_meta"', b'"turn_context"', b'"token_usage_record"', b'"token_count"',

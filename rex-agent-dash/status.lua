@@ -197,7 +197,7 @@ function M.items(u, set, now)
   if show.cache_miss and (u.misses or 0) > 0 then      -- 整段对话重新读了几次
     ratio = ratio or add("cache_miss", 1, 0, { "", "dim" })
     if not show.cache_hit then ratio.label = "" end
-    ratio.more = { { labels.cache_miss .. u.misses, "yellow" } }
+    ratio.more = { { labels.cache_miss .. u.misses, "dim" } }
   end
   add("output", 2, 4, tokens(u.output))
   add("speed", 2, 3, u.speed and { ("%.0f"):format(u.speed), tier("speed", u.speed) })

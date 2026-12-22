@@ -3,7 +3,7 @@
 local root = arg[0]:match("^(.*)/tests/") or "."
 told = {}      -- 写给底栏的
 package.preload["rex-agent-dash.store"] = function() return { write = function(name, text) told[name] = text end, read = function(name) return told[name] end, remove = function(name) told[name] = nil end, script = function(name) return name end } end
-for _, name in ipairs{ "fold", "seek", "names", "width", "status", "agents", "panel" } do
+for _, name in ipairs{ "fold", "seek", "names", "titles", "width", "status", "agents", "panel" } do
   package.preload["rex-agent-dash." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-agent-dash." .. name) end
 end
 local agents, status = require("rex-agent-dash.agents"), require("rex-agent-dash.status")
@@ -89,7 +89,7 @@ local function world(seed)
       if tostring(argv[3]):find("click.py", 1, true) then nap(0.05); return { ok = true, stdout = "stale\n" } end
       local list, size, sid = W.prompts, W.size, W.told or W.sid
       if tostring(argv[3]):find("usage.py", 1, true) then
-        check("用量问的是哪家", argv[4] == "claude", argv[4])
+        check("用量问的是哪家", argv[4] == (W.codex and "codex" or "claude"), argv[4])
         check("拿别的对话的进度接着算", not opts.stdin.state or opts.stdin.state == argv[5], tostring(opts.stdin.state) .. " " .. argv[5])
         nap(R() * 2)
         if R(20) == 1 then return { ok = false, stderr = "坏了" } end
@@ -108,10 +108,11 @@ local function world(seed)
     block = { call = function(_, name, args)
       if W.gone then return nil, "没了" end
       if name == "program_resume_records" then
+        if W.codex or W.silent then return { records = {} } end
         return { records = { { chosen = true, command = { "claude", "--resume", ("%08x-0000-0000-0000-000000000000"):format(W.told or W.sid) } } } }
-      elseif name == "program_status" then return { records = { { app = "claude-code", state = W.state, owner = { pid = 7 } } } }
+      elseif name == "program_status" then return { records = { { app = W.codex and "codex" or "claude-code", state = W.state, owner = { pid = 7 } } } }
       elseif name == "process" then return { foreground = { pid = 7, cwd = "/x/AI-Space" } }
-      elseif name == "title" then return { title = "标题" }
+      elseif name == "title" then return { title = W.title or "标题" }
       elseif name == "size" then return { columns = 100, rows = 40, cell_width_px = 16, cell_height_px = 34 }
       elseif name == "format" then return { content = args.format == "vt" and "" or screen() }
       elseif name == "write" then
@@ -268,6 +269,47 @@ for seed = 1, 30 do
   pass(150)
   check("撤回到开头重说 " .. seed, listed(1), #self.cache.prompts)
 end
+-- Codex 不向 Rex 报会话编号，从标题里认；标题里的编号不属于 Codex 时不认
+for seed = 1, 20 do
+  local W, self, _, run, pass = world(seed * 3 + 1)
+  local one, two = "01a29f69-cc77-77a0-bbd8-46a60", "01a29f6b-18bd-7ee2-9f3d-182ff"
+  W.W, W.H, W.codex, W.title = 30, 40, true, "app | " .. one .. "..."
+  W.prompts, W.size = { "先看第一件事", "再看第二件事" }, 2
+  run("create", function() self:create() end)
+  pass(150)
+  check("从标题认出对话 " .. seed, self.cache.who == "codex" and self.cache.sid == one and #self.cache.prompts == 2, self.cache.sid)
+  check("告诉底栏的编号 " .. seed, told["open.json"]:find(one, 1, true), told["open.json"])
+  check("大纲的标题不带编号 " .. seed, self.cache.title == "app", self.cache.title)
+  W.title, W.prompts, W.size = "app | " .. two .. "...", {}, 1
+  W.fire("terminal.title_changed", { title = W.title })
+  pass(1)
+  check("换对话就跟着换 " .. seed, self.cache.sid == two and #self.cache.prompts == 0, self.cache.sid)
+  W.title = "zsh"
+  pass(3)
+  check("退出后不再认 " .. seed, self.cache.sid == nil, self.cache.sid)
+  W.codex, W.title = false, "x | " .. one .. "..."
+  pass(3)
+  check("别家的标题不认 " .. seed, self.cache.who ~= "codex", self.cache.who)
+end
+-- 没人报给 Rex 的，看底栏写来的编号；进程号对不上的是上一次运行留下的，不认
+for seed = 1, 20 do
+  local W, self, _, run, pass = world(seed * 3 + 1)
+  W.W, W.H, W.silent, W.prompts, W.size = 30, 40, true, { "先看第一件事", "再看第二件事" }, 2
+  told["seats/agent.json"] = { agent = "claude", sid = "甲", pid = 6 }
+  run("create", function() self:create() end)
+  pass(5)
+  check("不认上一次运行的 " .. seed, self.cache.sid == nil, self.cache.sid)
+  told["seats/agent.json"] = { agent = "claude", sid = "甲", pid = 7 }
+  pass(150)
+  check("照底栏写来的认 " .. seed, self.cache.sid == "甲" and #self.cache.prompts == 2, self.cache.sid)
+  told["seats/agent.json"] = { agent = "claude", sid = "乙", pid = 7 }
+  pass(3)
+  check("换对话跟着换 " .. seed, self.cache.sid == "乙", self.cache.sid)
+  W.silent = false
+  pass(3)
+  check("Rex 有登记的以登记为准 " .. seed, self.cache.sid and #self.cache.sid == 36, self.cache.sid)
+  told["seats/agent.json"] = nil
+end
 -- 不显示、只管跳转的那种：提问还没读进来就按，也要跳到；没人按就自己关掉
 for seed = 1, 20 do
   local W, self, List, run, pass = world(seed * 3 + 1)
@@ -332,7 +374,7 @@ do
     if name == "session.list" then return { sessions = { { session_id = "s" } } } end
     if name == "block.close" then shut[#shut + 1] = args.block_id end
   end
-  rex.session.view = function() return { windows = { { layers = { { kind = "tiled", blocks = blocks } } } } } end
+  rex.session.view = function() return { windows = { { window_id = "w", label = "w", layers = { { kind = "tiled", blocks = blocks } } } } } end
   rex.block.call = function(_, name, args)
     if name ~= "about" then return {} end
     local id = args.block_id
