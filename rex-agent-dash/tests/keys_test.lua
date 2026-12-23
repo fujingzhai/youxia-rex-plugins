@@ -48,13 +48,14 @@ local function world(options)
         local blocks = {}
         for id in pairs(W.panes) do blocks[#blocks + 1] = { block_id = id } end
         for id, o in pairs(W.outlines) do if not o.hidden then blocks[#blocks + 1] = { block_id = id, flavor = "com.youxia.outline.list" } end end
-        return { windows = { { window_id = "w", layers = { { kind = "tiled", blocks = blocks } } } } }
+        return { windows = { { window_id = "w", layers = { { kind = "tiled", blocks = blocks, layout = W.layout } } } } }
       end,
       new_block = function(a)
         W.made = W.made + 1
         if W.during then local f = W.during; W.during = nil; f() end
         return { block_id = made(a.options) }
       end,
+      new_split = function(a) W.split = a; made(a.layout.options); return {} end,
       new_layer = function(a) W.bounds = a.bounds; made(a.layout.options); return {} end,
     },
   }
@@ -117,6 +118,27 @@ W = world{}
 W.press("", "a"); check("浮出的宽度", math.abs(W.bounds[3] - 38 / 200) < 1e-9, W.bounds[3])
 W = world{ float = 50 }
 W.press("", "a"); check("浮出的宽度可以改", math.abs(W.bounds[3] - 50 / 200) < 1e-9, W.bounds[3])
+-- 一格时按键打开，分栏比例是左边所占的部分。各家可覆盖通用设置。
+local function split(options, id, side, ratio)
+  local w = world(options)
+  w.panes, w.layout = { [id] = w.panes[id] }, { block_id = id, rect = { 0, 0, 1, 1 } }
+  w.press("", id)
+  local a = w.split
+  check("手动打开 " .. id .. " " .. side, a and a.side == side and math.abs(a.ratio - ratio) < 1e-9)
+  check("分栏保留焦点和来源", a and a.focus == false and a.anchor_id == id and a.layout.options.from == id)
+  w.press("", id)
+  check("再按一次能收起", next(w.outlines) == nil)
+end
+split({}, "a", "after", 0.8)
+split({ side = "left", width = 0.27, always_open = false }, "b", "before", 0.27)
+split({ side = "left", agents = { codex = { side = "right", width = 0.31 } } }, "b", "after", 0.69)
+split({ agents = { claude = { side = "left" } } }, "a", "before", 0.2)
+split({ side = "left" }, "sh", "before", 0.2)
+W = world{ side = "left" }
+W.press("", "b")
+check("左侧设置不改变浮出位置", not W.split and W.bounds[1] == (1 - 38 / 200) / 2)
+check("拒绝错误方向", not pcall(world, { side = "top" }))
+check("拒绝单独配置的错误方向", not pcall(world, { agents = { codex = { side = false } } }))
 check("全都不常驻就不载入常驻", world{ always_open = false }.settings.always_open == false)
 check("有一家常驻就载入", world{ always_open = false, agents = { pi = { always_open = true } } }.settings.always_open == true)
 

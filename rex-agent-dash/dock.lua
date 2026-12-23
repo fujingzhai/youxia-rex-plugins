@@ -1,4 +1,4 @@
--- 把大纲开成右侧窄栏。按快捷键打开和自动常驻都走这里
+-- 把大纲开成窄栏。按快捷键打开和自动常驻都走这里
 local ROOT = (... or "rex-agent-dash.dock"):match("^(.*)%.")
 local names = require(ROOT .. ".names")
 local width = require(ROOT .. ".width")
@@ -29,13 +29,14 @@ end
 -- App 的“自动均分窗格”会把新分栏改成对半，还弹一条提示，但不动放大着的标签。
 -- 所以先放大对话，在它背后分栏，等 App 画完再还原。按标签放大，不会动焦点和当前标签。
 -- 手机上（ios）不放大：一放一缩会让页面跳一下。比例万一被电脑上的 App 均分了，大纲自己会调回来
-function M.open(session_id, window_id, from, share, nap, yield, ios)
+function M.open(session_id, window_id, from, share, side, nap, yield, ios)
+  local left = side == "left"      -- Rex 的 ratio 始终是左边窗格所占的比例
   local function zoom(on) rex.session.zoom_block{ session_id = session_id, window_id = window_id, zoomed = on } end
   local layout = M.layout(session_id, from, share, yield)
   if not ios then zoom(true) end
   local got, err = rex.session.new_split{
     session_id = session_id, anchor_id = from, layout = layout,
-    direction = "horizontal", side = "after", ratio = 1 - share, focus = false,
+    direction = "horizontal", side = left and "before" or "after", ratio = left and share or 1 - share, focus = false,
   }
   -- 窗格的大小由创建它的一方定。自动打开时那是插件进程，不交出来，App 就一直按 80×24 显示，还提示被别人占着
   if got and yield then rex.session.disown_block{ session_id = session_id, block_ids = got.block_ids } end

@@ -379,6 +379,32 @@ for seed = 1, 20 do
   check("闲置后关掉 " .. seed, W.closed)
 end
 
+-- 已开的窄栏以实际位置为准，左右两边都能恢复宽度、记住拖动后的宽度。
+for _, left in ipairs{ true, false } do
+  local W, self, _, run, pass = world(1)
+  W.codex = true
+  run("create", function() self:create() end)
+  local a, b = { block_id = "agent" }, { block_id = "me" }
+  local cut = { before = left and b or a, after = left and a or b, ratio = 0.5, direction = "horizontal" }
+  W.view = { windows = { { layers = { { kind = "tiled", blocks = { a, b }, layout = { split = cut } } } } } }
+  local resized
+  rex.session.resize_pane = function(args) resized = args end
+  self.on.session_view_changed(self)
+  check("均分后恢复宽度", resized and math.abs(resized.ratio - (left and 0.2 or 0.8)) < 1e-9)
+  check("恢复时分界两侧顺序", resized and resized.before_block_id == cut.before.block_id and resized.after_block_id == cut.after.block_id)
+  pass(2)
+  check("大纲已就绪", self.state.settled and self.cache.kind == "codex", self.cache.kind)
+  resized = nil
+  told["width-codex"] = nil
+  self.on.session_view_changed(self)
+  pass(0.6)
+  check("自动均分不记", not told["width-codex"])
+  cut.ratio = left and 0.27 or 0.73
+  self.on.session_view_changed(self)
+  pass(0.6)
+  check("只记大纲自身宽度", not resized and tonumber(told["width-codex"]) == 0.27, told["width-codex"])
+end
+
 -- 告诉底栏大纲开没开：对话放大着、窗格太矮、大纲关了，都不算开着
 for seed = 1, 20 do
   local W, self, _, run, pass = world(seed * 3 + 1)

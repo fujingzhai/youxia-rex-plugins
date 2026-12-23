@@ -1,4 +1,4 @@
--- 常驻：标签里只有一个 agent 窗格时，自动在右侧开着大纲。always_open = false 时不载入。
+-- 常驻：标签里只有一个 agent 窗格时，自动在旁边开着大纲。always_open = false 时不载入。
 -- 随插件进程一直运行，靠 Rex 的事件得知变化，不定时查询
 local ROOT = (... or "rex-agent-dash.always"):match("^(.*)%.")
 local dock = require(ROOT .. ".dock")
@@ -124,7 +124,7 @@ local function look_at(session_id, w)
   local share = dock.share(size.columns, here, own.width, phone)
   if not share then return end
   away[pane] = phone or nil
-  if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, rex.sleep, true, ios) then hidden[pane] = true end
+  if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, own.side, rex.sleep, true, ios) then hidden[pane] = true end
   return true
 end
 

@@ -2,7 +2,7 @@
 
 中文 | [English](#english)
 
-给 [Rex](https://www.superlogical.com/rex) 里的 agent 对话加一个仪表盘。启动 Claude Code、Codex、Antigravity 或 Pi，右侧就出现一条窄栏：上面依次列出这场对话里的每条提问，点一条，对话就滚回那里；下面是这场对话的模型、用量、金额和订阅额度。窄栏没开着时，这些数据写在 agent 自己的[底栏](#底栏)里。显示哪些、什么样式都可以改，也可以按 agent 分别设置。
+给 [Rex](https://www.superlogical.com/rex) 里的 agent 对话加一个仪表盘。启动 Claude Code、Codex、Antigravity 或 Pi，默认在右侧出现一条窄栏：上面依次列出这场对话里的每条提问，点一条，对话就滚回那里；下面是这场对话的模型、用量、金额和订阅额度。窄栏没开着时，这些数据写在 agent 自己的[底栏](#底栏)里。显示哪些、什么样式都可以改，也可以按 agent 分别设置。
 
 **安装后会接管这几家 agent 的底栏，已有自定义底栏的也会换掉。** 改动前先备份，设置里写一行就能[保留自己的，或完全不接管](#底栏)。除此之外，插件都在 agent 外面工作：不往对话里添加任何内容，自己也不联网。
 
@@ -48,6 +48,16 @@ rex config check && rex config reload
 - 每条提问右下方是发送时间：第一条写全年月日，之后只写时刻，换了一天再带上日期。时间取自会话记录，恢复以前的对话也看得到。
 - 有新提问就加进来；开了新对话，大纲随即清空，等着列新的。
 - 关掉对话，或在这个标签里再分栏，大纲自动收起。
+
+### 大纲在左还是在右
+
+默认在右侧。要改到左侧，在现有的 `setup` 中加上 `side = "left"`。只改某个 agent 时，可在它的设置里单独写，例如 `agents = { codex = { side = "left" } }`。
+
+```lua
+require("youxia-rex-plugins.rex-agent-dash").setup{ side = "left" }
+```
+
+运行 `rex config reload` 后，新开的大纲按设置显示。已打开的大纲收起再打开即可。两侧沿用同一份宽度记录，浮出时仍居中。
 
 ### 浮出显示
 
@@ -175,7 +185,7 @@ agents = {
 
 ## 底栏
 
-右侧的大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。标签分了栏、窗口太窄、大纲被你收起，或 `always_open` 设成了 `false`，都算没开着；正在 iPhone 或 iPad 上看这场对话时，底栏也照常写。
+大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。标签分了栏、窗口太窄、大纲被你收起，或 `always_open` 设成了 `false`，都算没开着；正在 iPhone 或 iPad 上看这场对话时，底栏也照常写。
 
 如果安装了 [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 或更新的版本，Codex 底栏还会显示本会话待确认的路由告警。即使大纲开着，告警也保留在底栏。输入 `$codex-canary status` 查看详情，输入 `$codex-canary ack` 确认。插件只读本地文件，无需开启 Canary 的独立底栏。
 
@@ -324,6 +334,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
   -- 大纲
   always_open = true,      -- 启动 agent 时自动打开，见“常驻显示”
   footer = true,           -- 接管 agent 的底栏；"keep" 保留自己的，false 不接管，见“底栏”
+  side = "right",          -- 大纲位置，"left" 或 "right"
   width = 0.2,             -- 占标签宽度的比例，0.05 到 0.6。拖动过分界后以拖动的为准
   float = 38,              -- 浮出时的宽度，20 到 200 列
   lines = 2,               -- 每条提问最多几行，1 到 9
@@ -454,7 +465,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 
 ## English
 
-A dashboard for agent conversations in [Rex](https://www.superlogical.com/rex). Start Claude Code, Codex, Antigravity or Pi and a narrow pane opens on the right. Its upper part lists every prompt in the conversation: click one and the conversation scrolls back to it. Its lower part shows the model, usage, cost and subscription limits of the conversation. While the pane is not open, the same figures go into the agent's own [status line](#status-line). You choose what is shown and how it looks, for all agents or for each one.
+A dashboard for agent conversations in [Rex](https://www.superlogical.com/rex). Start Claude Code, Codex, Antigravity or Pi and a narrow pane opens on the right by default. Its upper part lists every prompt in the conversation: click one and the conversation scrolls back to it. Its lower part shows the model, usage, cost and subscription limits of the conversation. While the pane is not open, the same figures go into the agent's own [status line](#status-line). You choose what is shown and how it looks, for all agents or for each one.
 
 **Installing the plugin takes over the status line of these agents, replacing your own if you have one.** Settings are backed up first, and one line in the config lets you [keep your own or opt out](#status-line). Apart from that, the plugin works from outside the agent: nothing added to the conversation, no network access of its own.
 
@@ -500,6 +511,16 @@ The outline follows the conversation:
 - The time each prompt was sent appears at its lower right: the first one shows the full date, later ones just the time, and the date again whenever the day changes. It comes from the conversation file, so resumed conversations show it too.
 - New prompts are added as you send them. When you start a new conversation, the outline clears right away and waits for new prompts.
 - It closes by itself when you close the conversation or split the tab again.
+
+#### Choosing a side
+
+The outline opens on the right by default. Add `side = "left"` to your existing `setup` to move it to the left. To change only one agent, use its own settings, for example `agents = { codex = { side = "left" } }`.
+
+```lua
+require("youxia-rex-plugins.rex-agent-dash").setup{ side = "left" }
+```
+
+Run `rex config reload`, then close and reopen any existing outline. Both sides use the same saved width. Floating outlines stay centered.
 
 #### Floating mode
 
@@ -627,7 +648,7 @@ The command runs only while an outline is open or the status line shows the figu
 
 ### Status line
 
-While the outline on the right is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The outline counts as not open when the tab is split, the window is too narrow, you closed it, or `always_open` is `false`. The figures also stay in the status line while you are viewing the conversation on an iPhone or iPad.
+While the outline is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The outline counts as not open when the tab is split, the window is too narrow, you closed it, or `always_open` is `false`. The figures also stay in the status line while you are viewing the conversation on an iPhone or iPad.
 
 With [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 or later installed, the Codex status line also shows pending routing alerts for this conversation, even when the outline is open. Use `$codex-canary status` for details and `$codex-canary ack` to acknowledge. The integration reads a local file. Leave Canary’s standalone status line off.
 
@@ -776,6 +797,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
   -- Outline
   always_open = true,      -- open when an agent starts, see "Always open"
   footer = true,           -- take over the agent's status line; "keep" keeps your own, false opts out, see "Status line"
+  side = "right",          -- outline position, "left" or "right"
   width = 0.2,             -- share of the tab's width, 0.05 to 0.6; once you drag the divider, that width wins
   float = 38,              -- width when floating, 20 to 200 columns
   lines = 2,               -- most lines per prompt, 1 to 9

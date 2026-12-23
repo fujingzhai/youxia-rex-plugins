@@ -334,7 +334,7 @@ local function around(self)
   local function border(node)      -- 直接把自己分出来的那条分界
     local cut = node and node.split
     if not cut then return nil end
-    if cut.after and cut.after.block_id == self.id then return cut.ratio end
+    if cut.before and cut.after and (cut.before.block_id == self.id or cut.after.block_id == self.id) then return cut end
     return border(cut.before) or border(cut.after)
   end
   for _, w in ipairs(view and view.windows or {}) do
@@ -347,7 +347,7 @@ local function around(self)
           if layer.kind == "tiled" then at.panes = at.panes + 1 end
         end
       end
-      if layer.kind == "tiled" then at.ratio = border(layer.layout) end
+      if layer.kind == "tiled" then at.cut = border(layer.layout) end
     end
     if mine then
       at.hidden = w.zoomed_block_id == self.options.from or w.tiled_zoomed_block_id == self.options.from      -- 对话正放大着
@@ -375,12 +375,16 @@ local function settle(self)
   if not at then return end
   if not at.from or self.options.side and at.panes > 1 then return leave(self) end
   if self.state.settled then self.cache.hidden = at.hidden; tell() end      -- 刚打开时的放大是自己做的，不算
-  if not share or not at.ratio then return end
-  if self.state.settled then return remember(self, 1 - at.ratio) end
+  local cut = at.cut
+  if not share or not cut or not cut.ratio then return end
+  -- 按实际布局换算，重新载入配置后，已开的大纲可能还在原来那侧
+  local left = cut.before.block_id == self.id
+  if self.state.settled then return remember(self, left and cut.ratio or 1 - cut.ratio) end
   -- 刚打开时比例若被 Rex 的“自动均分窗格”改掉，就调回来；之后听凭用户自己拖
-  if math.abs(at.ratio - (1 - share)) > 0.02 then
+  local ratio = left and share or 1 - share
+  if math.abs(cut.ratio - ratio) > 0.02 then
     rex.session.resize_pane{
-      direction = "horizontal", before_block_id = self.options.from, after_block_id = self.id, ratio = 1 - share,
+      direction = "horizontal", before_block_id = cut.before.block_id, after_block_id = cut.after.block_id, ratio = ratio,
     }
   end
 end

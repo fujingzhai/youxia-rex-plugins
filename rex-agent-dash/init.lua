@@ -1,4 +1,4 @@
--- rex-agent-dash：当前这场 agent 对话的提问目录和用量。平时是右侧一条窄栏，标签已分栏或太窄时改为浮出。
+-- rex-agent-dash：当前这场 agent 对话的提问目录和用量。默认在右侧开一条窄栏，标签已分栏或太窄时改为浮出。
 -- 用法（~/.config/rex/init.lua）：require("youxia-rex-plugins.rex-agent-dash").setup()
 
 local NAME = ... or "rex-agent-dash"      -- 自己的模块名，随安装位置而变
@@ -98,7 +98,7 @@ function M.setup(options)
   rex.action{
     name = "agent_dash",
     title = "对话大纲",
-    description = "在右侧列出当前这场对话的提问，点一条就跳到原处；再按一次收起。",
+    description = "列出当前这场对话的提问，点一条就跳到原处；再按一次收起。",
     category = "Agents",
     run = function(ctx)
       local at = look(ctx.session_id, ctx.block_id)
@@ -121,7 +121,7 @@ function M.setup(options)
       local cols = size and size.columns or 80
       local share = dock.share(cols, who, own.width)
       if at.panes == 1 and at.rect and share then
-        local _, err = dock.open(ctx.session_id, at.window_id, ctx.block_id, share, nap)
+        local _, err = dock.open(ctx.session_id, at.window_id, ctx.block_id, share, own.side, nap)
         if err then error(err, 0) end
         return
       end

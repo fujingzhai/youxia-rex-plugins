@@ -193,7 +193,9 @@ local function world(seed)
         if W.panes(w) ~= 1 and W.now - (w.parted or 0) > 0.29 then W.misplaced = (W.misplaced or 0) + 1 end
         local _, held = W.find(a.anchor_id)
         if not w.zoom and not held.ios and W.now - (held.handed or -9) > 0.5 and (w.touched or 0) <= (w.zoomed or W.now) - 0.3 then W.auto_evened = (W.auto_evened or 0) + 1 end      -- 用户恰好同时在动的不算
-        W.dock(w, a.anchor_id, 1 - a.ratio, a.layout.options.auto)
+        local left = seed % 2 == 0
+        check("自动打开的方向", a.side == (left and "before" or "after"), seed)
+        W.dock(w, a.anchor_id, left and a.ratio or 1 - a.ratio, a.layout.options.auto)
         w.newest.held = true      -- 归创建它的插件进程管
         W.held = w.newest
         return { block_ids = { w.newest.id } }
@@ -211,7 +213,7 @@ local function world(seed)
   package.loaded["rex-agent-dash.width"] = { load = function(who) return seed % 5 == 0 and WIDE[who] or nil end }
   -- 每三场里有一场：Pi 不常驻，Antigravity 整个关掉
   W.off = seed % 3 == 0 and { pi = true, antigravity = true } or {}
-  rex.settings.agents = require("rex-agent-dash.agents").resolve{ agents = seed % 3 == 0 and { pi = { always_open = false }, antigravity = false } or nil }
+  rex.settings.agents = require("rex-agent-dash.agents").resolve{ side = seed % 2 == 0 and "left" or nil, agents = seed % 3 == 0 and { pi = { always_open = false }, antigravity = false } or nil }
   W.always = require("rex-agent-dash.always")
   return W, R, sized
 end
