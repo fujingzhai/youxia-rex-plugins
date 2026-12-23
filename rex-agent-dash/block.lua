@@ -72,7 +72,7 @@ local function tell(anyway)
   local panes = {}
   for _, me in pairs(outlines) do
     local c = me.cache
-    if me.options.side and not c.hidden and not (c.frame and c.frame.h < LOW) then panes[me.options.from] = c.sid or "" end
+    if me.options.side and not c.hidden and not c.ios and not (c.frame and c.frame.h < LOW) then panes[me.options.from] = c.sid or "" end
   end
   local list = {}
   for from, sid in pairs(panes) do list[#list + 1] = ("%q:%q"):format(from, sid) end
@@ -89,6 +89,15 @@ local List = rex.block_type({
   title = "对话大纲",
   description = "当前这场对话的提问，点一条就滚到原处。",
 })
+
+-- 对话在 iPhone 或 iPad 上看时，大纲不算开着：Rex 的 iOS 版画不出插件的窗格，底栏再空着就哪里都看不到了
+local function device(self)
+  if not self.options.side then return end
+  local c, ios = self.cache, kinds.on_ios(self.options.from)
+  if ios == nil or ios == (c.ios or false) then return end
+  c.ios = ios
+  tell()
+end
 
 -- 自己收起；用户关的不走这里
 local function leave(self)
@@ -393,6 +402,12 @@ rex.on("block_closed", function(ctx, e)
   local id = e.block_id or ctx.block_id
   if outlines[id] then outlines[id] = nil; tell() end
 end)
+rex.on("block_owner_changed", function(ctx, e)
+  local id = e.block_id or ctx.block_id
+  for _, me in pairs(outlines) do
+    if me.options.from == id then me:after(0, device) end
+  end
+end)
 hear("terminal.program_resume_changed", function() end)
 -- 本来就空闲时换对话，状态不会再报一次，标题却会变；干活时的标题常带动画，不理
 hear("terminal.title_changed", function(me) return me.cache.state ~= "working" end)
@@ -438,6 +453,7 @@ function List:create()
   if self.options.title then self:set_title(self.options.title) end
   self:after(1.5, function(me) me.state.settled, me.cache.sized = true, true end)
   self:after(0.01, function(me)
+    device(me)
     refresh(me)
     follow(me)
     ready(me)
@@ -447,7 +463,10 @@ function List:create()
     end
     me:every(LOOK, follow)
     me:every(CHECK, refresh)
-    me:every(ALIVE, function() tell(true) end)
+    me:every(ALIVE, function()
+      device(me)
+      tell(true)
+    end)
     if me.options.hidden then
       return me:every(SPARE / 5, function(m)
         if rex.time.monotonic() - (m.cache.asked or 0) > SPARE then m:close() end

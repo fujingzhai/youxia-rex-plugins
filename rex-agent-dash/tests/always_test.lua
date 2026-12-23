@@ -5,7 +5,7 @@ local first, runs = tonumber(arg[1]) or 1, tonumber(arg[2]) or 300
 local OUTLINE, SHELL = "com.youxia.outline.list", "com.superlogical.terminal.shell"
 local fails, count, shown = 0, 0, {}
 local WIDE, KIND = { claude = 0.4, codex = 0.25, pi = 0.15 }, { ["claude-code"] = "claude", codex = "codex", antigravity = "antigravity", pi = "pi" }
-local docked = 0
+local docked, waited = 0, 0
 local unpack = table.unpack or unpack
 local function check(name, ok, info)      -- 同一类失败只列三个
   count = count + 1
@@ -114,7 +114,7 @@ local function world(seed)
     title = function() return { title = "标题" } end,
     size = function(w, b)
       b.sized = w.cols
-      return { columns = W.columns(w), rows = 40 }
+      return { columns = W.columns(w), rows = 40, owner = b.ios and "手机" or "电脑" }
     end,
     program_status = function(_, b)
       b.told = b.pid
@@ -133,6 +133,7 @@ local function world(seed)
     on = function(name, f) W.on[name] = W.on[name] or {}; table.insert(W.on[name], f) end,
     layout = { block = function(t) return t end },
     call = api(function(name, args)
+      if name == "client.list" then return { clients = { { client_id = "电脑", info = { platform = "macos" } }, { client_id = "手机", info = { platform = "ios" } } } } end
       if name == "session.list" then return { sessions = { { session_id = "s" } } } end
       if name == "block.close" then W.close(args.block_id) end
       return {}
@@ -174,6 +175,8 @@ local function world(seed)
         if not w or W.broken then return nil, "开不了" end
         if a.focus ~= false then W.moved = W.moved + 1 end
         W.opens = W.opens + 1
+        local _, held = W.find(a.anchor_id)
+        if held.ios and W.now - held.ios > 0.5 then W.unseen = (W.unseen or 0) + 1 end      -- 刚换手时来不及认出的不算
         if W.panes(w) ~= 1 and W.now - (w.parted or 0) > 0.29 then W.misplaced = (W.misplaced or 0) + 1 end
         if not w.zoom and (w.touched or 0) <= (w.zoomed or W.now) - 0.3 then W.auto_evened = (W.auto_evened or 0) + 1 end      -- 用户恰好同时在动的不算
         W.dock(w, a.anchor_id, 1 - a.ratio, a.layout.options.auto)
@@ -213,6 +216,7 @@ local function verify(W, when)
     elseif not pane.agent then check("没有 agent 却开着大纲", outlines == 0 or pane.manual, at)
     elseif pane.hidden then check("用户收起后又弹开", outlines == 0 or pane.hidden == "不论", at)
     elseif W.off[pane.app] then check("设成不常驻却自己开了", outlines == 0 or pane.keyed, at)
+    elseif outlines == 0 and pane.ios then waited = waited + 1
     elseif outlines == 0 then
       check("该开没开", w.cols < 100 or w.focus ~= pane.id or w.zoom or W.broken, at .. " " .. w.cols)
     end
@@ -231,7 +235,7 @@ for seed = first, first + runs - 1 do
     local w = W.windows[R(math.max(1, #W.windows))]
     if not w then break end
     local n, pane = W.panes(w)
-    local act = R(11)
+    local act = R(12)
     w.touched = W.now
     if W.trace then print(("%.2f"):format(W.now), "用户", act, w.id, pane and pane.id, pane and pane.agent, W.outline(w) and W.outline(w).id) end
     local function launch()
@@ -265,7 +269,11 @@ for seed = first, first + runs - 1 do
       if pane and not pane.agent and R(2) == 1 then launch() end
       table.insert(w.blocks, f); w.focus = f.id; W.changed()
       W.pass(R() * 2); W.close(f.id); w.touched = W.now
-    elseif act == 11 and R(3) == 1 then W.window() end
+    elseif act == 11 and R(3) == 1 then W.window()
+    elseif act == 12 and pane then      -- 换到手机上看，或回到电脑；大小没变时只有换手这一条消息
+      pane.ios = not pane.ios and W.now or nil
+      W.emit("block_owner_changed", { block_id = pane.id })
+    end
     if R(3) == 1 then W.pass(12); verify(W, "第 " .. turn .. " 步") else W.pass(R() * 1.2) end
   end
   W.pass(12)
@@ -273,6 +281,7 @@ for seed = first, first + runs - 1 do
   check("动了焦点或当前标签", W.moved == 0, seed)
   check("自动打开时被均分", (W.auto_evened or 0) == 0, seed)
   check("分着栏还去打开", not W.misplaced, seed)
+  check("在手机上看着还去打开", not W.unseen, seed)
   local calls = W.calls
   W.pass(60)
   check("没有动静还在查询", W.calls == calls, seed .. " " .. W.calls - calls)
@@ -287,4 +296,5 @@ for seed = first, first + runs - 1 do
   check("打不开还反复重试", W.calls == calls, seed)
 end
 check("没测到宽度", docked > 0)
+check("没测到手机", waited > 0)
 print(count .. " 项，失败 " .. fails)

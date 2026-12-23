@@ -167,7 +167,7 @@ agents = {
 
 ## 底栏
 
-右侧的大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。标签分了栏、窗口太窄、大纲被你收起，或 `always_open` 设成了 `false`，都算没开着。
+右侧的大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。标签分了栏、窗口太窄、大纲被你收起，或 `always_open` 设成了 `false`，都算没开着；正在 iPhone 或 iPad 上看这场对话时也算。
 
 插件载入时自动接管，新开的会话生效；Pi 已开着的会话执行 `/reload` 即可。动了哪几家，大纲底部会提示一次：你看到以后三分钟撤掉，之后不再出现。怎么接管由 `footer` 决定：
 
@@ -419,6 +419,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 
 - 对话压缩后，被 agent 从界面上清掉的提问仍列在大纲里，但跳不过去，大纲底部会有说明。
 - agent 正开着对话框时滚不动，大纲底部会有说明。
+- Rex 的 iOS 版目前不显示插件的窗格，在 iPhone 和 iPad 上看不到大纲，那一格写着 “Preview unavailable”。在这些设备上看对话时，用量写在底栏里，大纲不会自动打开；回到电脑上看时恢复原样。
 - 从别的电脑远程连过来时，单击不能跳转，要点两下：补的那一下点击只能发生在插件所在的电脑上。
 - Codex 恢复的长对话是分段载入的，跳到很早的提问要等几秒。
 - 金额是按公开单价估算的，与账单会有出入。Claude Code 没有接管底栏、也没有填 `quota.py` 时，压缩对话、网页搜索等不写进会话记录的请求算不进去；自定了 Claude 模型的单价，或混用了别家的模型时也一样。
@@ -608,7 +609,7 @@ The command runs only while an outline is open or the status line shows the figu
 
 ### Status line
 
-While the outline on the right is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The outline counts as not open when the tab is split, the window is too narrow, you closed it, or `always_open` is `false`.
+While the outline on the right is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The outline counts as not open when the tab is split, the window is too narrow, you closed it, or `always_open` is `false`, and also while you are viewing the conversation on an iPhone or iPad.
 
 The plugin takes over when it loads, and new sessions show it; in a Pi session that is already open, run `/reload`. A note at the bottom of the outline says once which agents were changed; it goes away three minutes after you see it and does not come back. `footer` decides how:
 
@@ -860,6 +861,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 
 - After a conversation is compacted, prompts the agent has cleared from its screen stay in the outline but cannot be reached; a note at the bottom says so.
 - The conversation cannot be scrolled while the agent has a dialog open; a note at the bottom says so.
+- Rex for iOS does not show plugin panes yet, so the outline is not visible on an iPhone or iPad; its pane says “Preview unavailable”. While you view a conversation there, the usage figures go into the status line and the outline does not open automatically. Everything returns to normal when you go back to the computer.
 - When you connect from another computer, it takes two clicks to jump: the plugin can only add the extra click on the computer it runs on.
 - Codex loads long resumed conversations in parts, so jumping to a very early prompt takes a few seconds.
 - The cost is an estimate based on public prices and will differ from a bill. For Claude Code, if you have neither taken over the status line nor set up `quota.py`, requests that are not in the conversation record, such as compacting and web search, are missing; the same goes when you set your own prices for Claude models or mix in models from other companies.

@@ -216,4 +216,18 @@ function M.present(block_id, session_id)
   return false
 end
 
+-- 窗格是不是正由 iPhone 或 iPad 操作；查不到给 nil。
+-- 在哪台设备上看，窗格就归哪台：手机点开就接过去，回到电脑的窗口又收回来
+function M.on_ios(block_id, session_id)
+  local size = rex.block.call("com.superlogical.terminal", "size", { session_id = session_id, block_id = block_id })
+  if not size then return nil end
+  if not size.owner then return false end
+  local got = rex.call("client.list", {})
+  if not got then return nil end
+  for _, one in ipairs(got.clients or {}) do
+    if one.client_id == size.owner then return (one.info and one.info.platform) == "ios" end
+  end
+  return false
+end
+
 return M
