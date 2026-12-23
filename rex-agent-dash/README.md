@@ -434,7 +434,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - Claude Code 里只要设了 `statusLine` 命令，全屏时没有内容也占着一行，所以用 `"keep"` 保留了自己的底栏时，大纲开着那一行是空的。
 - Codex 的底栏每秒更新一次，大纲打开或收起后，最长一秒才跟着变。
 - Codex 默认让各窗格共用一个后台服务，这时插件不知道窗格多宽，底栏由 Codex 自己折行，两行不一定一样长。
-- 第一次回复之前，Codex、Antigravity 和 Pi 的模型、思考档位和上下文总量按设置文件显示。启动时用命令行参数指定的，要等第一次回复之后才准。Claude Code 会自己报，没有这个问题；没让插件接管它的底栏时除外。
+- 第一次回复之前，Codex 和 Antigravity 的模型、思考档位和上下文总量按设置文件显示。启动时用命令行参数指定的，要等第一次回复之后才准。Claude Code 和 Pi 会自己报，没有这个问题；没让插件接管它们的底栏时除外。
 - 启动 Claude Code 时用 `--autocompact` 或 shell 里的环境变量临时改了自动压缩窗口，插件看不到，仍按设置文件显示。
 - 支持的 agent 或 Rex 改版后，跳转和用量可能失准。Rex 的插件接口目前仍属实验性质。
 
@@ -882,7 +882,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - In Claude Code, a `statusLine` command takes up a row in fullscreen even when it prints nothing, so if you keep your own with `"keep"`, that row is empty while the outline is open.
 - Codex updates its status line once a second, so it can take up to a second to follow when the outline opens or closes.
 - By default all Codex panes share one background service. The plugin then does not know how wide the pane is and leaves the line breaks to Codex, so the two lines may differ in length.
-- Until the first reply, the model, reasoning effort and context size of Codex, Antigravity and Pi are taken from the settings files. If you set them on the command line, they are right only after the first reply. Claude Code reports its own, so this does not affect it unless you have kept the plugin from taking over its status line.
+- Until the first reply, the model, reasoning effort and context size of Codex and Antigravity are taken from the settings files. If you set them on the command line, they are right only after the first reply. Claude Code and Pi report their own, so this does not affect them unless you have kept the plugin from taking over their status lines.
 - If you change the auto-compact window with `--autocompact` or an environment variable in your shell when starting Claude Code, the plugin cannot see it and goes by the settings files.
 - Jumping and usage figures may become inaccurate after an agent or Rex changes its interface. Rex's plugin API is still experimental.
 

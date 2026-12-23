@@ -224,6 +224,31 @@ for seed = first, first + runs - 1 do
     else check("关了还在算用量 " .. seed, not W.metered) end
   end
 end
+-- 空白对话还没有记录，盯着的文件里没有它：放了很久才写出第一条，用量也要跟着出来；正在算的时候写出来的也一样
+for _, racing in ipairs{ false, true } do
+  local W, self, _, run, pass = world(4)
+  local exec, runs = rex.exec, 0
+  W.W, W.H, W.prompts, W.size = 30, 40, {}, 0
+  rex.exec = function(argv, opts)
+    local size = W.size
+    if argv[3] == "collect.py" then
+      return { ok = true, stdout = size == 0 and { error = "没有记录" } or { path = "假记录", size = size, prompts = { { text = "第一问", line = "第一问" } } } }
+    elseif argv[3] ~= "usage.py" then return exec(argv, opts) end
+    runs = runs + 1
+    if racing and runs == 1 then coroutine.yield(3) end
+    return { ok = true, stdout = { state = argv[5], watch = size > 0 and { "假记录" } or {}, status = { model = "Opus 5.6", input = size, output = size, cache_read = 0, used = size, size = 400000, quotas = {}, spend = {} } } }
+  end
+  run("空白对话", function() self:create() end)
+  pass(racing and 1.5 or 12)
+  W.size = 81
+  pass(racing and 9 or 5)
+  local u = self.cache.usage
+  check("第一条写出来了，用量没跟上 " .. tostring(racing), #self.cache.prompts == 1 and u and u.input == 81, u and u.input)
+  local before = runs
+  pass(20)
+  check("没有变化还在算用量", runs == before, runs - before)
+end
+
 -- 换对话时大纲要多快清空：会话编号迟迟不报，也不等它
 local function talk(seed)      -- 开着大纲、列出了提问的一场对话
   local W, self, _, run, pass = world(seed * 3 + 1)      -- 取侧栏

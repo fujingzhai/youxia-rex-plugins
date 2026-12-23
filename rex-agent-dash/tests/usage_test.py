@@ -546,6 +546,34 @@ class Pi(Case):
         s = self.ask("pi")
         self.assertEqual((s["effort"], s["level"], s["size"]), ("off", [0, 4], 64000))
 
+    def test_reported(self):
+        """还没提问时以 Pi 报来的为准，各窗格各算各的；换了随时跟上，有了记录就不再看。"""
+        self.models()
+        conf = self.write(".pi/agent/settings.json", json.dumps({"defaultProvider": "qoder-cn", "defaultModel": "DeepSeek-Flash"}))
+        name = ".local/state/rex-agent-dash/usage/pi-%s.model.json"
+        told, other = os.path.join(self.home, name % SID), SID.replace("1111", "9999")
+        self.assertEqual((self.ask("pi")["provider"], self.watch), ("qoder-cn", [told, conf]))      # 还没报来也先盯着
+        astra = {"provider": "openai", "model": "gpt-6.3-astra", "name": "GPT-6.3 Astra", "contextWindow": 272000, "reasoning": True,
+                 "thinkingLevelMap": {"minimal": None, "xhigh": "xhigh", "max": "max"}, "effort": "xhigh"}
+        self.write(name % SID, json.dumps(astra))
+        s = self.ask("pi", state=self.state)
+        self.assertEqual((s["model"], s["provider"], s["effort"], s["level"], s["size"], s["cost"]), ("GPT-6.3 Astra", "openai", "xhigh", [4, 5], 272000, [["USD", 0]]))
+        self.assertEqual(self.watch, [told])
+        self.write(name % other, json.dumps({"provider": "local", "model": "plain", "reasoning": False, "contextWindow": 64000, "effort": "off"}))
+        s = self.ask("pi", other)
+        self.assertEqual((s["model"], s["effort"], s["size"]), ("plain", None, 64000))
+        self.ask("pi")
+        self.write(name % SID, json.dumps(dict(astra, effort="low")))
+        self.assertEqual(self.ask("pi", state=self.state)["effort"], "low")
+        self.write(name % SID, "{")      # 写坏了就照设置来
+        self.assertEqual(self.ask("pi", state=self.state)["provider"], "qoder-cn")
+        self.write(name % SID, json.dumps(astra))
+        self.ask("pi")
+        path = self.raw(self.PATH, self.start() + [self.reply(1, 1, 200)])
+        s = self.ask("pi", state=self.state)
+        self.assertEqual((s["provider"], s["output"], self.watch), ("qoder-cn", 200, [path]))
+        self.assertEqual(s, self.ask("pi"))
+
     def test_nothing_yet(self):
         s = self.ask("pi", "-")
         self.assertEqual((s["model"], s["effort"], s["size"], s["cost"]), (None, None, 0, []))

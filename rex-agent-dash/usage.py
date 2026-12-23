@@ -977,21 +977,27 @@ def pi(sid, tally, now):
                 s["used"] = number(u.get("totalTokens")) or fresh + write + read + out
     files = [os.path.join(tally.cwd or s.get("cwd") or HOME, ".pi", "settings.json"), os.path.join(base, "settings.json")]
     blank = s.get("guess") or not s.get("model")
-    if blank:      # 还没提问：用设置里的默认模型和档位，项目里的优先
+    # 还没有记录：看 pi/index.ts 报来的，那是这个窗格里正选着的；没报就用设置里的默认模型和档位，项目里的优先
+    told = os.path.join(os.path.dirname(quota_file("")), "usage", "pi-%s.model.json" % sid) if blank and sid else None
+    live = load(told) if told else None
+    live = live if isinstance(live, dict) and live.get("provider") and live.get("model") else None
+    if live:
+        s.update(guess=True, provider=live["provider"], model=live["model"], effort=live.get("effort"))
+    elif blank:
         found = [d for d in map(load, files) if isinstance(d, dict)]
         pick = lambda key: next((d[key] for d in found if d.get(key)), None)
         s.update(guess=True, provider=pick("defaultProvider"), model=pick("defaultModel"))
         own = pick("modelThinkingLevels") or {}
         s["effort"] = own.get("%s/%s" % (s["provider"], s["model"])) or pick("defaultThinkingLevel")
-    known = pi_model(base, s.get("provider"), s.get("model")) if s.get("model") else {}
+    known = live or (pi_model(base, s.get("provider"), s.get("model")) if s.get("model") else {})
     levels = known.get("thinkingLevelMap") or {}
     efforts = [e for e in PI_LEVELS if e != "off" and (levels.get(e) or e not in ("xhigh", "max") and e not in levels)] if known.get("reasoning", True) else []
-    if blank and s.get("effort") != "off" and efforts and s.get("effort") not in efforts and s.get("effort") in PI_LEVELS:      # 没有这一档，Pi 会换成就近的
+    if blank and not live and s.get("effort") != "off" and efforts and s.get("effort") not in efforts and s.get("effort") in PI_LEVELS:      # 没有这一档，Pi 会换成就近的
         at = PI_LEVELS.index(s["effort"])
         s["effort"] = next((e for e in efforts if PI_LEVELS.index(e) > at), efforts[-1])
     tally.provider, tally.key = s.get("provider") or "", "%s/%s" % (s.get("provider"), s.get("model"))
     watch = [path] if path else []
-    return tally, watch + ([f for f in files if os.path.isfile(f)] if blank else []), known.get("name") or s.get("model"), known.get("contextWindow"), [], efforts
+    return tally, watch + ([told] if told else []) + ([f for f in files if os.path.isfile(f)] if blank and not live else []), known.get("name") or s.get("model"), known.get("contextWindow"), [], efforts
 
 
 READERS = {"claude": claude, "codex": codex, "antigravity": antigravity, "pi": pi}

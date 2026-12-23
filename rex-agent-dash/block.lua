@@ -253,10 +253,10 @@ function measure(self)
   local m, before = c.meter, nil
   if m then
     before = trace(m.watch)
-    if before == m.trace and now < m.at + IDLE then return end
+    if before == m.trace and now < m.at + IDLE and (not c.path or m.path) then return end      -- 上次算的时候还没有记录，现在有了，也要算
   end
   c.measuring = now + 20
-  local sid = c.sid
+  local sid, path = c.sid, c.path
   local kind, cwd = kinds.present(self.options.from)
   if sid ~= c.sid then return end      -- 问的工夫里换了对话，由新的一轮去算
   c.kind, c.cwd = c.who or kind or c.kind, cwd or c.cwd
@@ -272,14 +272,14 @@ function measure(self)
       local watch = got.watch or {}
       watch[#watch + 1] = c.path
       local same = m and table.concat(m.watch, "\n") == table.concat(watch, "\n")
-      c.meter = { state = got.state, watch = watch, trace = same and before or nil, at = now }
+      c.meter = { state = got.state, watch = watch, trace = same and before or nil, at = now, path = path }
       local u, last = got.status, c.usage
       if not u.model and last then u.model, u.effort, u.level, u.size = last.model, last.effort, last.level, last.size end      -- 新对话还没有记录，先照旧
       c.usage = u
     end
   end
   local done = rex.time.monotonic()
-  c.measuring, c.due = nil, done + math.max(2, (done - now) * 20)
+  c.measuring, c.due = nil, done + (path and math.max(2, (done - now) * 20) or 2)      -- 越长的对话算得越稀；还没有记录的不必等
 end
 
 -- 主题是深是浅，决定用哪套颜色
