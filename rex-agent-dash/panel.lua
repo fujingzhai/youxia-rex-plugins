@@ -7,6 +7,7 @@
 -- 从上到下：分隔线，模型与档位，一行数据，几个圆环，余额，金额与每条提问的花费
 local M = {}
 
+local atan2 = math.atan2 or math.atan
 local floor, max, min = math.floor, math.max, math.min
 local unpack = table.unpack or unpack
 local width
@@ -267,26 +268,42 @@ local function under(g)
   return g.name .. (g.name ~= "" and note ~= "" and " " or "") .. note
 end
 
--- 圆环宽 14 点、高 12 点。右上角的 25 个点从十二点起顺时针编号，翻转后拼出整圈。
--- 盲文一格两列四排，同一格只能用一种颜色。尽量逐格点亮，到三点和九点时恰好亮半格。
-local QUARTER = {
-  { 1, 4, 7, 10 },
-  { 2, 5, 8, 11, 14 },
-  { 3, 6, 9, 12, 15, 16 },
-  { 0, 0, 0, 13, 17, 18, 19 },
-  { 0, 0, 0,  0, 20, 21, 24 },
-  { 0, 0, 0,  0, 22, 23, 25 },
-}
+-- 圆环宽 14 点、高 12 点，共 100 点。右上角各排从离中线第几点画到第几点，翻转后拼出整圈。
+local ARC = { { 1, 4 }, { 1, 5 }, { 1, 6 }, { 4, 7 }, { 5, 7 }, { 5, 7 } }
 
-local function rank(x, y, odd)
-  -- 一位和三位数字的圆心靠右半列，十二点落在一格正中，把左边三点也算在开头。
-  local dx = x - RING - odd
-  local n = QUARTER[min(y + 1, 12 - y)][dx < 0 and -dx or dx + 1]
-  if not n or n == 0 then return nil end
-  if y >= 6 then n = 51 - n end
-  if dx < 0 then n = 101 - n end
-  return (n - 1 + 3 * odd) % 100 + 1
+-- 各点第几个亮，下标是 16 * y + x。盲文一格两列四排，只能用一种颜色，所以从十二点起顺时针一格一格点亮；
+-- 同一格里先外后里，亮到一半时空着的点落在内侧，外圈看着仍是完整的。
+-- 数字是一位或三位时 odd = 1，整个圆环右移一个点（半列），圆心才对得准
+local function order(odd)
+  local cells, ranks, n = {}, {}, 0
+  for i = 0, 3 * RING - 1 do
+    local r, c, cell, u, v = floor(i / RING), i % RING, {}, 0, 0
+    for y = 4 * r, 4 * r + 3 do
+      for x = 2 * c, 2 * c + 1 do
+        local right, up = x - RING - odd + 0.5, 5.5 - y
+        local dx, row = math.abs(right) + 0.5, min(y, 11 - y)
+        local arc = ARC[row + 1]
+        if dx >= arc[1] and dx <= arc[2] then
+          u, v = u + right, v + up
+          cell[#cell + 1] = { at = 16 * y + x, turn = atan2(right, up), depth = min(arc[2] - dx, row - max(0, dx - 4)) }
+        end
+      end
+    end
+    if #cell > 0 then
+      cell.turn, cell.far = atan2(u, v), (u * u + v * v) / (#cell * #cell)
+      for _, p in ipairs(cell) do p.turn = (p.turn - cell.turn + math.pi) % (2 * math.pi) end
+      table.sort(cell, function(p, q) if p.depth ~= q.depth then return p.depth < q.depth end return p.turn < q.turn end)
+      cell.turn = cell.turn % (2 * math.pi)
+      cells[#cells + 1] = cell
+    end
+  end
+  table.sort(cells, function(p, q) if p.turn ~= q.turn then return p.turn < q.turn end return p.far > q.far end)
+  for _, cell in ipairs(cells) do
+    for _, p in ipairs(cell) do n = n + 1 ranks[p.at] = n end
+  end
+  return ranks
 end
+local RANKS = { [0] = order(0), [1] = order(1) }
 
 local function ring(g)
   local s, color = number(g)
@@ -297,7 +314,7 @@ local function ring(g)
       local on, all = 0, 0
       for y = 0, 3 do
         for x = 0, 1 do
-          local n = rank(2 * c + x, 4 * r + y, odd)
+          local n = RANKS[odd][16 * (4 * r + y) + 2 * c + x]
           if n then
             local bit = BIT[y + 1][x + 1]
             all = all + bit

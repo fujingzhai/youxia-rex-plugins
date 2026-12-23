@@ -133,6 +133,26 @@ local function dots(rows, y, x, pitch)
   return on, all
 end
 
+-- 圆环的轮廓：十二排点各从第几点到第几点
+local function outline(rows, y, pitch)
+  local out = {}
+  for j = 0, 11 do
+    local l, r
+    for _, s in ipairs(rows[y + math.floor(j / 4)]) do
+      local bits = s[1] < pitch and braille(s[2])
+      for x = 0, bits and 1 or -1 do
+        local bit = ({ { 1, 8 }, { 2, 16 }, { 4, 32 }, { 64, 128 } })[j % 4 + 1][x + 1]
+        if math.floor(bits / bit) % 2 == 1 then
+          local at = 2 * s[1] + x
+          l, r = math.min(l or at, at), math.max(r or at, at)
+        end
+      end
+    end
+    out[#out + 1] = l .. "-" .. r
+  end
+  return table.concat(out, " ")
+end
+
 -- 各个圆环的圆心在第几列：按盲文点的左右边缘算，精确到半列。y 是圆环的第一行
 local function hearts(rows, y)
   local left = {}
@@ -237,6 +257,12 @@ do
   local unknown = lay(usage{ size = 0 }, set(), 27, 18)
   local on, all = dots(unknown, #unknown - 4, 0, 9)
   check("未知时整圈灰点", on == 0 and all == 100, all)
+  local whole = outline(unknown, #unknown - 4, 9)
+  for _, left in ipairs{ 28, 50, 75, 78, 85, 93, 97, 98 } do
+    local rows = lay(usage{ used = 4000 * (100 - left) }, set(), 27, 18)
+    local got = outline(rows, #rows - 4, 9)
+    check("空着的点在内侧，外圈完整", got == whole, left .. " " .. got)
+  end
   for _, row in ipairs(lay(ZERO, set(), 27, 18)) do
     for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" or s[2] == "¥0.00" then check("还是零的用淡色", s[3] == "dim", s[2]) end end
   end
