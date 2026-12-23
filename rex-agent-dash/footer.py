@@ -475,6 +475,27 @@ TOOL = {"name": "statusline", "title": "rex-agent-dash", "description": "Termina
         "inputSchema": {"type": "object", "properties": {}}, "_meta": {"openai/ui": {"entrypoints": [{"type": "statusline", "resourceUri": URI}]}}}
 
 
+def canary_alert(sid):
+    """只读当前会话的未确认提醒。即使大纲显示用量，也保留提示。"""
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", sid):
+        return None
+    base = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    try:
+        with open(os.path.join(base, "codex-canary", "state", "threads", "thread-" + sid + ".json"), encoding="utf-8") as f:
+            record = json.loads(f.read(65536))
+    except (ValueError, OSError):
+        return None
+    if not isinstance(record, dict) or record.get("sessionId") != sid:
+        return None
+    pending = record.get("pending")
+    if not isinstance(pending, dict) or pending.get("status") not in ("SUSPECT", "DEGRADED"):
+        return None
+    severe = pending["status"] == "DEGRADED"
+    current = record.get("status")
+    label = "Earlier alert" if current != pending["status"] else ("Possible fallback" if severe else "Unusual routing")
+    return ("⚠ Canary · " + label + " · $codex-canary ack", "#ff6157" if severe else "#efb341", True)
+
+
 def codex():
     feeds, name = {}, None
     try:      # 窗格多宽要问 Codex 所在的终端。各窗格共用的后台服务不在终端里，环境变量也是它启动时那个窗格的，都不能用
@@ -513,6 +534,9 @@ def codex():
             upper, gauges, money = feeds[sid].view(loose).get("sizes") or ([], [], [])
             lower = ([flow([row(g) for g in gauges], 2)] if gauges else []) + ([row(money)] if money else [])
             body = flow([row(part) for part in upper] + ([flow(lower)] if lower else []))
+        alert = canary_alert(sid)
+        if alert:
+            body = node("col", [row([alert]), body], gap=0)
         return {"contents": [{"uri": URI, "mimeType": "application/json", "text": json.dumps(body, ensure_ascii=False)}]}
 
     clean()

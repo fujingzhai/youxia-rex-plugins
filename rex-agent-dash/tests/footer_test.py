@@ -269,7 +269,20 @@ class Entries(Home):
         while "GPT-6" not in "".join(re.findall(r'"children": \["([^"]*)"\]', body())):
             self.assertLess(time.time(), end)
             time.sleep(0.1)
+        cache = ".codex/codex-canary/state/threads/thread-%s.json" % SID
+        self.write(cache, {"sessionId": "other", "pending": {"status": "DEGRADED"}})
+        self.assertNotIn("Canary", body())
+        self.write(cache, {"sessionId": SID, "status": "DEGRADED", "pending": {"status": "DEGRADED"}})
+        active = body()
+        self.assertIn("Possible fallback", active)
+        self.assertIn("GPT-6", "".join(re.findall(r'"children": \["([^"]*)"\]', active)))
         self.beside(b=SID)
+        self.assertIn("Canary", body())
+        self.write(cache, {"sessionId": SID, "status": "OK", "pending": {"status": "DEGRADED"}})
+        self.assertIn("Earlier alert", body())
+        self.write(cache, {"sessionId": SID, "status": "DEGRADED", "pending": None})
+        self.assertEqual(json.loads(body())["children"], [])
+        self.write(cache, "broken")
         self.assertEqual(json.loads(body())["children"], [])
 
     def test_codex_shared(self):

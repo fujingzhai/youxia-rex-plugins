@@ -177,6 +177,8 @@ agents = {
 
 右侧的大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。标签分了栏、窗口太窄、大纲被你收起，或 `always_open` 设成了 `false`，都算没开着；正在 iPhone 或 iPad 上看这场对话时，底栏也照常写。
 
+如果安装了 [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 或更新的版本，Codex 底栏还会显示本会话待确认的路由告警。即使大纲开着，告警也保留在底栏。输入 `$codex-canary status` 查看详情，输入 `$codex-canary ack` 确认。插件只读本地文件，无需开启 Canary 的独立底栏。
+
 插件载入时自动接管，新开的会话生效；Pi 已开着的会话执行 `/reload` 即可。动了哪几家，大纲底部会提示一次：你看到以后三分钟撤掉，之后不再出现。怎么接管由 `footer` 决定：
 
 | `footer` | 效果 |
@@ -626,6 +628,8 @@ The command runs only while an outline is open or the status line shows the figu
 ### Status line
 
 While the outline on the right is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The outline counts as not open when the tab is split, the window is too narrow, you closed it, or `always_open` is `false`. The figures also stay in the status line while you are viewing the conversation on an iPhone or iPad.
+
+With [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 or later installed, the Codex status line also shows pending routing alerts for this conversation, even when the outline is open. Use `$codex-canary status` for details and `$codex-canary ack` to acknowledge. The integration reads a local file. Leave Canary’s standalone status line off.
 
 The plugin takes over when it loads, and new sessions show it; in a Pi session that is already open, run `/reload`. A note at the bottom of the outline says once which agents were changed; it goes away three minutes after you see it and does not come back. `footer` decides how:
 
