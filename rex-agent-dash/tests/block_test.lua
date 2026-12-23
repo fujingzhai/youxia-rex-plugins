@@ -86,7 +86,7 @@ local function world(seed)
     exec = function(argv, opts)
       if argv[1] == "/usr/bin/defaults" then nap(0.01); return { ok = true, stdout = W.hover and "1\n" or "0\n" } end
       if argv[1] == "/bin/mkdir" then return { ok = true } end
-      if tostring(argv[3]):find("click.py", 1, true) then nap(0.05); return { ok = true, stdout = "stale\n" } end
+      if tostring(argv[3]):find("click.py", 1, true) then W.clicked = true; nap(0.05); return { ok = true, stdout = "stale\n" } end
       local list, size, sid = W.prompts, W.size, W.told or W.sid
       if tostring(argv[3]):find("usage.py", 1, true) then
         check("用量问的是哪家", argv[4] == (W.codex and "codex" or "claude"), argv[4])
@@ -113,7 +113,7 @@ local function world(seed)
       elseif name == "program_status" then return { records = { { app = W.codex and "codex" or "claude-code", state = W.state, owner = { pid = 7 } } } }
       elseif name == "process" then return { foreground = { pid = 7, cwd = "/x/AI-Space" } }
       elseif name == "title" then return { title = W.title or "标题" }
-      elseif name == "size" then return { columns = 100, rows = 40, cell_width_px = 16, cell_height_px = 34, owner = W.owner }
+      elseif name == "size" then return { columns = 100, rows = 40, cell_width_px = 16, cell_height_px = 34 }
       elseif name == "format" then return { content = args.format == "vt" and "" or screen() }
       elseif name == "write" then
         for b in args.data:gmatch("\27%[<(%d+);") do W.off = W.off + (b == "64" and 1 or -1) end
@@ -123,7 +123,7 @@ local function world(seed)
       return {}
     end },
     call = function(name) if name == "client.list" then return W.clients and { clients = W.clients } end end,
-    session = { view = function(at) assert(type(at) == "table", "view 要一张表"); return W.view end, focus_block = function() end, set_block_label = function() end, resize_pane = function() end },
+    session = { view = function(at) assert(type(at) == "table", "view 要一张表"); return W.view end, focus_block = function() W.focused = (W.focused or 0) + 1 end, set_block_label = function() end, resize_pane = function() end },
   }
   dofile(root .. "/block.lua")
   local self = setmetatable({ id = "me", cache = {}, state = {},
@@ -381,35 +381,84 @@ for seed = 1, 20 do
   open(true, "又高了")
   check("带着对话编号 " .. seed, told["open.json"]:find(self.cache.sid, 1, true), told["open.json"])
   W.clients = { { client_id = "电脑", info = { platform = "macos" } }, { client_id = "手机", info = { platform = "ios" } }, { client_id = "没说" } }
-  local function hold(owner)
-    W.owner = owner
-    W.fire("block_owner_changed", { owner = owner })
+  local blocks = W.view.windows[1].layers[1].blocks
+  local function hold(k, owner)      -- k：1 是对话那格，2 是大纲这格
+    blocks[k].owner = owner
+    W.fire("block_owner_changed", { block_id = blocks[k].block_id, owner = owner })
     pass(0.1)
   end
   for _, one in ipairs{ { "手机", false }, { "电脑", true }, { "手机", false }, { "没说", true }, { "手机", false }, { "已经走了", true }, { "手机", false }, { nil, true } } do
-    hold(one[1])
+    hold(1, one[1])
     open(one[2], "归" .. tostring(one[1]))
+    check("大纲这格不受影响 " .. seed, not self.cache.phone)
   end
-  W.owner = "手机"
+  blocks[1].owner = "手机"
   W.fire("block_owner_changed", { block_id = "别的窗格", owner = "手机" })
   pass(0.1)
   open(true, "别的窗格换手")
   pass(25)
   open(false, "没收到消息，过一阵也会发现")
-  W.owner, W.clients = "电脑", nil
+  local clients = W.clients
+  blocks[1].owner, W.clients = "电脑", nil
   W.fire("block_owner_changed", { owner = "电脑" })
   pass(0.1)
   open(false, "查不到就照旧")
+  W.clients = clients
+  hold(1, "电脑")
+  open(true, "查到了")
+
+  -- 大纲这格在手机上看：得到焦点就是翻到了这一页，不翻回去，也不补点击
+  local fixed = { model = "Opus 5.6", effort = "xhigh", level = { 4, 5 }, input = 5, output = 6, cache_read = 7, used = 8, size = 400000, cost = { { "USD", 9 } }, spend = { { 1 } }, quotas = { { left = 50, minutes = 300 } } }
+  local function rings()      -- 用量每次重填：等的工夫里会被算出来的顶掉
+    self.cache.usage = fixed
+    W.W, W.H = 47, 40
+    return table.concat(W.draw("手机"), ""):find("\226[\160-\163]") ~= nil
+  end
+  self.options.side = true
+  W.set.claude = agents.resolve{}.claude
+  local function visit(later)
+    W.focused, W.clicked = 0, false
+    run("焦点", function() self.on.focus(self, { focused = true }) end)
+    if later then pass(1); hold(2, later) end
+    pass(5)
+    return W.focused, W.clicked
+  end
+  check("电脑上画圆环 " .. seed, rings())
+  local n, clicked = visit()
+  check("电脑上过几秒还焦点 " .. seed, n == 1 and clicked, n)
+  hold(2, "手机")
+  check("手机上也画圆环 " .. seed, rings())
+  open(true, "对话那格还在电脑上")
+  n, clicked = visit()
+  check("手机上不翻回去 " .. seed, n == 0 and not clicked, n)
+  blocks[2].owner = "电脑"
+  n = visit()
+  check("消息还没到也认得出已回到电脑 " .. seed, n == 1, n)
+  hold(2, "手机")
+  hold(2, "电脑")
+  n = visit("手机")
+  check("先有焦点后换手，也不翻回去 " .. seed, n == 0, n)
+
+  -- 浮出时底栏里就有用量，只列提问；没有底栏的那家照旧写在下面
+  hold(2, "电脑")
+  self.options.side = nil
+  check("浮出时不写用量 " .. seed, not rings())
+  W.set.claude = agents.resolve{ footer = "keep" }.claude
+  check("保留自己的底栏时也不写 " .. seed, not rings())
+  W.set.claude = agents.resolve{ footer = false }.claude
+  check("没有底栏就写在下面 " .. seed, rings())
+  self.options.side = true
   W.fire("block_closed", { block_id = "me" })
   open(false, "关了")
 end
 -- 在手机上看着时重新载入：大纲一建好就知道
 do
   local W, self, _, run, pass = world(4)
-  W.W, W.H, W.owner, W.clients = 30, 40, "手机", { { client_id = "手机", info = { platform = "ios" } } }
+  W.W, W.H, W.clients = 30, 40, { { client_id = "手机", info = { platform = "ios" } } }
+  W.view = { windows = { { layers = { { kind = "tiled", blocks = { { block_id = "agent", owner = "手机" }, { block_id = "me", owner = "手机" } } } } } } }
   run("create", function() self:create() end)
   pass(0.1)
-  check("一载入就知道在手机上", not told["open.json"]:find('"agent"', 1, true), told["open.json"])
+  check("一载入就知道在手机上", not told["open.json"]:find('"agent"', 1, true) and self.cache.phone, told["open.json"])
 end
 
 -- 改名前开着的大纲：两次都说插件没了才收掉，正常的、只断了一下的都不动

@@ -96,7 +96,6 @@ local function look_at(session_id, w)
   local size = terminal(session_id, pane, "size")
   local share = size and dock.share(size.columns, here, own.width)
   if not share then return end
-  if kinds.on_ios(pane, session_id) then return end      -- 那边画不出大纲；回到电脑时窗格换手，会再来看
   if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, rex.sleep, true) then hidden[pane] = true end
   return true
 end
@@ -133,7 +132,6 @@ function M.start()
   on("terminal.program_status_removed", known)
   on("terminal.process_changed", known)
   on("terminal.size_changed", known)
-  on("block_owner_changed", known)
   rex.on("block_closed", function(ctx, e)
     local id = e.block_id or ctx.block_id
     local from = owner[id]

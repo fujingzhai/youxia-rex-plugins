@@ -72,7 +72,7 @@ local function tell(anyway)
   local panes = {}
   for _, me in pairs(outlines) do
     local c = me.cache
-    if me.options.side and not c.hidden and not c.ios and not (c.frame and c.frame.h < LOW) then panes[me.options.from] = c.sid or "" end
+    if me.options.side and not c.hidden and not c.away and not (c.frame and c.frame.h < LOW) then panes[me.options.from] = c.sid or "" end
   end
   local list = {}
   for from, sid in pairs(panes) do list[#list + 1] = ("%q:%q"):format(from, sid) end
@@ -90,12 +90,22 @@ local List = rex.block_type({
   description = "当前这场对话的提问，点一条就滚到原处。",
 })
 
--- 对话在 iPhone 或 iPad 上看时，大纲不算开着：Rex 的 iOS 版画不出插件的窗格，底栏再空着就哪里都看不到了
+-- 对话和大纲是不是正在 iPhone 或 iPad 上看。手机一次只看得到一格，大纲开着时对话那格的底栏也照常写
 local function device(self)
   if not self.options.side then return end
-  local c, ios = self.cache, kinds.on_ios(self.options.from)
-  if ios == nil or ios == (c.ios or false) then return end
-  c.ios = ios
+  local view, phones = rex.session.view{}, kinds.phones()
+  if not view or not phones then return end
+  local function held(id)
+    for _, w in ipairs(view.windows or {}) do
+      for _, layer in ipairs(w.layers or {}) do
+        for _, b in ipairs(layer.blocks or {}) do if b.block_id == id then return phones[b.owner or ""] or false end end
+      end
+    end
+  end
+  local c, away = self.cache, held(self.options.from)
+  c.phone = held(self.id)
+  if away == nil or away == (c.away or false) then return end
+  c.away = away
   tell()
 end
 
@@ -405,7 +415,7 @@ end)
 rex.on("block_owner_changed", function(ctx, e)
   local id = e.block_id or ctx.block_id
   for _, me in pairs(outlines) do
-    if me.options.from == id then me:after(0, device) end
+    if me.options.from == id or me.id == id then me:after(0, device) end
   end
 end)
 hear("terminal.program_resume_changed", function() end)
@@ -630,9 +640,11 @@ List.on.focus = function(self, e)
   c.used = nil
   c.hover = follows_mouse()
   if c.hover then return end
+  device(self)
+  if c.phone then return end      -- 手机上得到焦点就是翻到了这一页，不替它翻回去；指针也不在这台电脑上
   self:after(0, click_again)
   self:after(LINGER, function(me)
-    if me.cache.turn == turn then back(me) end
+    if me.cache.turn == turn and not me.cache.phone then back(me) end
   end)
 end
 
@@ -716,6 +728,7 @@ end
 local function board(self, frame, set)
   local c, w, h = self.cache, frame.width, frame.height
   if not c.usage or not status.wanted(set.show) or h < LOW or w < 14 then return h end
+  if not self.options.side and set.footer then return h end      -- 浮出时底栏里就有，地方全留给提问
   local W, H = w - 2, math.floor(h * SHARE)
   local now, b = os.time(), c.board
   local left = status.cache(c.usage, now)
