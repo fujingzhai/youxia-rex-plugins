@@ -5,7 +5,7 @@ local first, runs = tonumber(arg[1]) or 1, tonumber(arg[2]) or 300
 local OUTLINE, SHELL = "com.youxia.outline.list", "com.superlogical.terminal.shell"
 local fails, count, shown = 0, 0, {}
 local WIDE, KIND = { claude = 0.4, codex = 0.25, pi = 0.15 }, { ["claude-code"] = "claude", codex = "codex", antigravity = "antigravity", pi = "pi" }
-local docked = 0
+local docked, handed, folded = 0, 0, 0      -- 开过几次、在手机上开过几次、回到电脑后收起几次
 local unpack = table.unpack or unpack
 local function check(name, ok, info)      -- 同一类失败只列三个
   count = count + 1
@@ -82,6 +82,7 @@ local function world(seed)
       if W.active == w.id then W.active = W.windows[1] and W.windows[1].id end
     elseif w.focus == block then w.focus = w.blocks[1].id end
     if w.zoom == block then w.zoom = nil end
+    if b.phoned then folded = folded + 1 end
     W.emit("block_closed", { block_id = block })
     W.changed()
     W.settle(w)
@@ -99,7 +100,11 @@ local function world(seed)
   function W.dock(w, from, share, auto)
     local o = { id = id("o"), outline = true, from = from, share = share }
     local _, pane = W.panes(w)
-    if auto and pane and pane.agent and pane.pid == pane.told and w.cols == pane.sized then      -- 问完以后没有再变过
+    if auto and pane and pane.agent and pane.pid == pane.told and pane.sized == "手机" and pane.ios then
+      handed = handed + 1
+      check("手机上宽度不是这家的", math.abs(share - (seed % 5 == 0 and WIDE[KIND[pane.app]] or 0.2)) < 0.001, seed .. " " .. share)
+      o.phoned = true
+    elseif auto and pane and pane.agent and pane.pid == pane.told and w.cols == pane.sized then      -- 问完以后没有再变过
       docked = docked + 1
       local want = seed % 5 == 0 and WIDE[KIND[pane.app]] or 0.2
       check("宽度不是这家的", math.abs(share - math.max(math.min(want, 0.2), math.min(want, 1 - 80 / w.cols))) < 0.02, seed .. " " .. pane.app .. " " .. share)
@@ -113,8 +118,10 @@ local function world(seed)
   local terminal = {
     title = function() return { title = "标题" } end,
     size = function(w, b)
-      b.sized = w.cols
-      return { columns = W.columns(w), rows = 40 }
+      b.sized = b.ios and "手机" or w.cols
+      -- 换手后，那边报来自己的大小之前，还是上一家的
+      return { columns = b.applied or W.columns(w), rows = 40, owner = b.ios and "手机" or "电脑",
+        desired = { { client_id = "手机", columns = b.ios and 48 or nil }, not b.late and { client_id = "电脑", columns = W.columns(w) } or nil } }
     end,
     program_status = function(_, b)
       b.told = b.pid
@@ -133,8 +140,15 @@ local function world(seed)
     on = function(name, f) W.on[name] = W.on[name] or {}; table.insert(W.on[name], f) end,
     layout = { block = function(t) return t end },
     call = api(function(name, args)
+      if name == "client.list" then return { clients = { { client_id = "电脑", info = { platform = "macos" } }, { client_id = "手机", info = { platform = "ios" } } } } end
       if name == "session.list" then return { sessions = { { session_id = "s" } } } end
-      if name == "block.close" then W.close(args.block_id) end
+      if name == "block.close" then
+        local w, o = W.find(args.block_id)
+        local n, pane = 0, nil
+        if w then n, pane = W.panes(w) end
+        if n == 1 and o.phoned and pane.agent and not W.off[pane.app] and not pane.ios and W.columns(w) >= 80 and W.now - (w.resized or -9) > 0.5 then W.blinked = true end
+        W.close(args.block_id)
+      end
       return {}
     end),
     block = { call = api(function(_, name, args)
@@ -162,6 +176,8 @@ local function world(seed)
           if w.id == a.window_id then
             local _, b = W.find(w.focus)
             if a.zoomed then w.zoomed = W.now end
+            local _, held = W.panes(w)
+            if held and held.ios and W.now - held.handed > 0.5 then W.jumped = true end
             if W.trace then print(("%.2f"):format(W.now), "放大", a.zoomed, w.id, w.focus) end
             w.zoom = a.zoomed and not b.float and w.focus or nil      -- 焦点在浮动窗格上时，放大的是它
             W.changed()
@@ -175,7 +191,8 @@ local function world(seed)
         if a.focus ~= false then W.moved = W.moved + 1 end
         W.opens = W.opens + 1
         if W.panes(w) ~= 1 and W.now - (w.parted or 0) > 0.29 then W.misplaced = (W.misplaced or 0) + 1 end
-        if not w.zoom and (w.touched or 0) <= (w.zoomed or W.now) - 0.3 then W.auto_evened = (W.auto_evened or 0) + 1 end      -- 用户恰好同时在动的不算
+        local _, held = W.find(a.anchor_id)
+        if not w.zoom and not held.ios and W.now - (held.handed or -9) > 0.5 and (w.touched or 0) <= (w.zoomed or W.now) - 0.3 then W.auto_evened = (W.auto_evened or 0) + 1 end      -- 用户恰好同时在动的不算
         W.dock(w, a.anchor_id, 1 - a.ratio, a.layout.options.auto)
         w.newest.held = true      -- 归创建它的插件进程管
         W.held = w.newest
@@ -203,6 +220,10 @@ local APPS = { "claude-code", "codex", "antigravity", "pi" }
 -- 停手后每个标签该是什么样
 local function verify(W, when)
   for _, w in ipairs(W.windows) do
+    local o, _, held = W.outline(w), W.panes(w)
+    if o and o.phoned and held and not held.ios and held.agent and W.panes(w) == 1 then
+      check("回到电脑放不下却没收起", o.home or W.columns(w) >= 80, W.seed .. " " .. when .. " " .. w.id .. " " .. w.cols)
+    end
     local n, pane = W.panes(w)
     local outlines = 0
     for _, b in ipairs(w.blocks) do if b.outline then outlines = outlines + 1 end end
@@ -213,6 +234,8 @@ local function verify(W, when)
     elseif not pane.agent then check("没有 agent 却开着大纲", outlines == 0 or pane.manual, at)
     elseif pane.hidden then check("用户收起后又弹开", outlines == 0 or pane.hidden == "不论", at)
     elseif W.off[pane.app] then check("设成不常驻却自己开了", outlines == 0 or pane.keyed, at)
+    elseif pane.ios and outlines == 0 then
+      check("手机上该开没开", w.focus ~= pane.id or w.zoom or W.broken, at)
     elseif outlines == 0 then
       check("该开没开", w.cols < 100 or w.focus ~= pane.id or w.zoom or W.broken, at .. " " .. w.cols)
     end
@@ -231,7 +254,7 @@ for seed = first, first + runs - 1 do
     local w = W.windows[R(math.max(1, #W.windows))]
     if not w then break end
     local n, pane = W.panes(w)
-    local act = R(11)
+    local act = R(13)
     w.touched = W.now
     if W.trace then print(("%.2f"):format(W.now), "用户", act, w.id, pane and pane.id, pane and pane.agent, W.outline(w) and W.outline(w).id) end
     local function launch()
@@ -253,9 +276,15 @@ for seed = first, first + runs - 1 do
     elseif act == 6 and n > 1 then W.close(pane.id)
     elseif act == 7 and n == 1 then      -- 按键：开着就收起，没开就打开
       local o = W.outline(w)
-      if o then pane.hidden = pane.agent and "收起" or "不论"; W.close(o.id)      -- agent 已退出时收起的，不论再开与否
+      if o then      -- agent 已退出时收起的，不论再开与否；插件正好也要收起时按的也是
+        pane.hidden = pane.agent and not (o.phoned and not pane.ios and W.columns(w) < 80) and "收起" or "不论"
+        W.close(o.id)
       elseif w.cols >= 100 then pane.hidden, pane.manual, pane.keyed = nil, not pane.agent or nil, W.now; w.zoom = w.focus; W.dock(w, pane.id, 0.2); w.zoom = nil; W.changed() end
-    elseif act == 8 then w.cols = ({ 80, 95, 159, 220 })[R(4)]; for _, b in ipairs(w.blocks) do if not b.outline then sized(b) end end
+    elseif act == 8 then
+      local o = W.outline(w)
+      if o and pane and not pane.ios and W.columns(w) >= 80 then o.home = true end      -- 在电脑上放得下，之后才缩窄的，留着
+      w.resized = W.now
+      w.cols = ({ 80, 95, 159, 220 })[R(4)]; for _, b in ipairs(w.blocks) do if not b.outline then sized(b) end end
     elseif act == 9 and pane and pane.agent then      -- 干活时频繁报状态，或跑别的程序
       pane.child = R(2) == 1
       for _ = 1, 20 do W.emit("terminal.program_status_changed", { block_id = pane.id }) end
@@ -265,7 +294,17 @@ for seed = first, first + runs - 1 do
       if pane and not pane.agent and R(2) == 1 then launch() end
       table.insert(w.blocks, f); w.focus = f.id; W.changed()
       W.pass(R() * 2); W.close(f.id); w.touched = W.now
-    elseif act == 11 and R(3) == 1 then W.window() end
+    elseif act == 11 and R(3) == 1 then W.window()
+    elseif act >= 12 and pane then      -- 拿起手机看，或回到电脑：先换手，大小随后才到
+      pane.handed = W.now
+      pane.applied, pane.ios, pane.late = pane.ios and 48 or W.columns(w), not pane.ios, pane.ios or nil
+      W.emit("block_owner_changed", { block_id = pane.id })
+      if R(2) == 1 then W.pass(R()) end
+      pane.applied, pane.late = pane.ios and 48 or nil, nil
+      local o = W.outline(w)
+      if o and not pane.ios and W.columns(w) >= 80 then o.home = true end
+      sized(pane)
+    end
     if R(3) == 1 then W.pass(12); verify(W, "第 " .. turn .. " 步") else W.pass(R() * 1.2) end
   end
   W.pass(12)
@@ -273,6 +312,8 @@ for seed = first, first + runs - 1 do
   check("动了焦点或当前标签", W.moved == 0, seed)
   check("自动打开时被均分", (W.auto_evened or 0) == 0, seed)
   check("分着栏还去打开", not W.misplaced, seed)
+  check("手机上开大纲时页面跳动", not W.jumped, seed)
+  check("回到电脑放得下却收起", not W.blinked, seed)
   local calls = W.calls
   W.pass(60)
   check("没有动静还在查询", W.calls == calls, seed .. " " .. W.calls - calls)
@@ -287,4 +328,5 @@ for seed = first, first + runs - 1 do
   check("打不开还反复重试", W.calls == calls, seed)
 end
 check("没测到宽度", docked > 0)
+check("没测到手机", handed > 0 and folded > 0)
 print(count .. " 项，失败 " .. fails)

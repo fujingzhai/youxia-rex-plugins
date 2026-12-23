@@ -69,6 +69,8 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 
 手机一次显示一格，对话和大纲各占一页，点屏幕底部的图标切换。大纲开着时，对话那一页的底栏也照常写用量。
 
+在手机上启动 agent，大纲也会自动打开，不论屏幕多窄。回到电脑后，窗口放不下的自动收起。iPad 上并排显示，和电脑一样要够宽才打开。
+
 ## 用量
 
 大纲最下方显示这场对话的用量，四家 agent 都支持。
@@ -514,6 +516,8 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 #### On iPhone and iPad
 
 An iPhone shows one pane at a time, so the conversation and the outline are separate pages; switch between them with the icons at the bottom of the screen. The conversation page keeps the usage figures in its status line even while the outline is open.
+
+The outline also opens when you start an agent on the phone, however narrow the screen is. Back on the computer, it closes by itself if the window is too narrow for it. An iPad shows panes side by side, so the outline opens there only when there is enough room, as on a computer.
 
 ### Usage figures
 

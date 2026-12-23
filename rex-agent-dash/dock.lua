@@ -5,6 +5,7 @@ local width = require(ROOT .. ".width")
 
 local M = { FLAVOR = "com.youxia.outline.list" }
 local MAIN = 80            -- 分出窄栏后，对话至少要留这么多列
+M.MAIN = MAIN
 local SHARE = 0.2          -- 收窄时，窄栏至少留标签宽度的这么多
 
 function M.layout(session_id, from, share, auto)
@@ -16,27 +17,32 @@ function M.layout(session_id, from, share, auto)
   }
 end
 
--- 这家 agent 的窄栏该占多少；放不下时返回 nil。记住的宽度在这个窗口里放不下就先收窄，最窄到两成
-function M.share(cols, who, wish)
+-- 这家 agent 的窄栏该占多少；放不下时返回 nil。记住的宽度在这个窗口里放不下就先收窄，最窄到两成。
+-- 手机上（phone）对话和大纲各占一页，谁也不挤谁，总放得下
+function M.share(cols, who, wish, phone)
   local share = width.load(who) or wish
+  if phone then return share end
   share = math.max(math.min(share, SHARE), math.min(share, 1 - MAIN / cols))
   return cols * (1 - share) >= MAIN - 0.01 and share or nil
 end
 
 -- App 的“自动均分窗格”会把新分栏改成对半，还弹一条提示，但不动放大着的标签。
--- 所以先放大对话，在它背后分栏，等 App 画完再还原。按标签放大，不会动焦点和当前标签
-function M.open(session_id, window_id, from, share, nap, yield)
+-- 所以先放大对话，在它背后分栏，等 App 画完再还原。按标签放大，不会动焦点和当前标签。
+-- 手机上（ios）不放大：一放一缩会让页面跳一下。比例万一被电脑上的 App 均分了，大纲自己会调回来
+function M.open(session_id, window_id, from, share, nap, yield, ios)
   local function zoom(on) rex.session.zoom_block{ session_id = session_id, window_id = window_id, zoomed = on } end
   local layout = M.layout(session_id, from, share, yield)
-  zoom(true)
+  if not ios then zoom(true) end
   local got, err = rex.session.new_split{
     session_id = session_id, anchor_id = from, layout = layout,
     direction = "horizontal", side = "after", ratio = 1 - share, focus = false,
   }
   -- 窗格的大小由创建它的一方定。自动打开时那是插件进程，不交出来，App 就一直按 80×24 显示，还提示被别人占着
   if got and yield then rex.session.disown_block{ session_id = session_id, block_ids = got.block_ids } end
-  nap(0.15)
-  zoom(false)
+  if not ios then
+    nap(0.15)
+    zoom(false)
+  end
   return got, err
 end
 

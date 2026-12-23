@@ -8,6 +8,7 @@ local M = {}
 local WAIT = 0.3           -- 有动静后等这么久再看，一连串变化只看一次
 local STUCK = 10           -- 一遍看了这么久还没完，当它出了错，不再等
 local GONE = 1             -- agent 不见了，过这么久再确认一次才收起
+local PHONE = 60           -- iPhone 和 iPad 都报 ios；对话不足这么多列的当作手机，一次只显示一格
 
 local agents = {}          -- 认出过 agent 的窗格
 local owner = {}           -- 窄栏 → 它旁边的对话
@@ -17,10 +18,26 @@ local leaving = {}         -- 自己要收起的窄栏；不在这里却关了�
 local hidden = {}          -- 用户收起过大纲的窗格，不再自动打开，直到用户自己再打开
 local gone = {}            -- 从什么时候起看不到 agent 了
 local opened = {}          -- 各窗格最近几次自动打开的时间
+local away = {}            -- 大纲是在手机上打开的，还没在电脑上看过的窗格
 local waiting, looking = {}, {}
 
 local function terminal(session_id, block_id, name)
   return rex.block.call("com.superlogical.terminal", name, { session_id = session_id, block_id = block_id })
+end
+
+-- 窗格是不是正在 iPhone 或 iPad 上看；查不到给 nil
+local function on_ios(size)
+  local phones = kinds.phones()
+  return phones and (phones[size.owner or ""] or false)
+end
+
+-- 手机上打开的大纲，回到电脑后对话还剩多少列。刚交回来时大小还是手机的，等电脑报来自己的才算数；没报给 nil
+local function returned(session_id, pane)
+  local size = terminal(session_id, pane, "size")
+  if not size or not size.owner or on_ios(size) ~= false then return nil end
+  for _, d in ipairs(size.desired or {}) do
+    if d.client_id == size.owner then return d.columns end
+  end
 end
 
 local visit
@@ -73,6 +90,13 @@ local function look_at(session_id, w)
   if here then agents[pane] = true end
   if outline then
     local now = rex.time.monotonic()
+    local columns = here and away[pane] and returned(session_id, pane)
+    if columns then away[pane] = nil end
+    if columns and columns < dock.MAIN then      -- 电脑的窗口放不下
+      leaving[outline] = true
+      rex.call("block.close", { session_id = session_id, block_id = outline })
+      return true
+    end
     if here and (own == false or not wanted and mine[outline]) then      -- 原地换成了不常驻的一家，或改了设置
       leaving[outline] = true
       rex.call("block.close", { session_id = session_id, block_id = outline })
@@ -94,9 +118,13 @@ local function look_at(session_id, w)
   -- 焦点在浮动窗格上，或标签正放大着，都先不动；情况一变会再来看
   if w.focused_block_id ~= pane or w.zoomed_block_id or w.tiled_zoomed_block_id then return end
   local size = terminal(session_id, pane, "size")
-  local share = size and dock.share(size.columns, here, own.width)
+  if not size then return end
+  local ios = on_ios(size)
+  local phone = ios and size.columns < PHONE
+  local share = dock.share(size.columns, here, own.width, phone)
   if not share then return end
-  if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, rex.sleep, true) then hidden[pane] = true end
+  away[pane] = phone or nil
+  if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, rex.sleep, true, ios) then hidden[pane] = true end
   return true
 end
 
@@ -137,7 +165,7 @@ function M.start()
     local from = owner[id]
     if from and not leaving[id] then hidden[from] = true end
     closed[id] = from ~= nil or nil
-    owner[id], mine[id], leaving[id], agents[id], hidden[id], gone[id], opened[id] = nil, nil, nil, nil, nil, nil, nil
+    owner[id], mine[id], leaving[id], agents[id], hidden[id], gone[id], opened[id], away[id] = nil, nil, nil, nil, nil, nil, nil, nil
     soon(ctx.session_id)
   end)
   rex.after(0, function()      -- 载入时已经开着的
