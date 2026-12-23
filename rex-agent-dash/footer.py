@@ -23,6 +23,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
+import canary
 import quota
 import usage
 
@@ -445,14 +446,14 @@ def antigravity(command):
     raw, quiet = sys.stdin.buffer.read(), command[:1] == ["--quiet"]
     command = command[quiet:]
     got = usage.parse(raw) or {}
-    quota.keep("antigravity", got)
+    changed = quota.keep("antigravity", got)
 
-    feed = Feed("antigravity", got.get("conversation_id") or got.get("session_id") or "", got.get("cwd") or "")
+    feed = Feed("antigravity", quota.session_id("antigravity", got), got.get("cwd") or "")
 
     def draw():
         if feed.covered():
             return ""
-        feed.refresh(hasty=got.get("agent_state") == "working")
+        feed.refresh(hasty=got.get("agent_state") == "working" and not changed)
         return ansi(pick(feed.view().get("sizes") or [], columns_of("/dev/tty") or got.get("terminal_width") or NARROW))
     if not command:
         return print(draw())
@@ -473,27 +474,6 @@ def antigravity(command):
 URI = "ui://rex-agent-dash/footer"
 TOOL = {"name": "statusline", "title": "rex-agent-dash", "description": "Terminal status line for this Codex thread.",
         "inputSchema": {"type": "object", "properties": {}}, "_meta": {"openai/ui": {"entrypoints": [{"type": "statusline", "resourceUri": URI}]}}}
-
-
-def canary_alert(sid):
-    """只读当前会话的未确认提醒。即使大纲显示用量，也保留提示。"""
-    if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", sid):
-        return None
-    base = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
-    try:
-        with open(os.path.join(base, "codex-canary", "state", "threads", "thread-" + sid + ".json"), encoding="utf-8") as f:
-            record = json.loads(f.read(65536))
-    except (ValueError, OSError):
-        return None
-    if not isinstance(record, dict) or record.get("sessionId") != sid:
-        return None
-    pending = record.get("pending")
-    if not isinstance(pending, dict) or pending.get("status") not in ("SUSPECT", "DEGRADED"):
-        return None
-    severe = pending["status"] == "DEGRADED"
-    current = record.get("status")
-    label = "Earlier alert" if current != pending["status"] else ("Possible fallback" if severe else "Unusual routing")
-    return ("⚠ Canary · " + label + " · $codex-canary ack", "#ff6157" if severe else "#efb341", True)
 
 
 def codex():
@@ -534,7 +514,7 @@ def codex():
             upper, gauges, money = feeds[sid].view(loose).get("sizes") or ([], [], [])
             lower = ([flow([row(g) for g in gauges], 2)] if gauges else []) + ([row(money)] if money else [])
             body = flow([row(part) for part in upper] + ([flow(lower)] if lower else []))
-        alert = canary_alert(sid)
+        alert = canary.line(sid, feeds[sid].block, AGENT)
         if alert:
             body = node("col", [row([alert]), body], gap=0)
         return {"contents": [{"uri": URI, "mimeType": "application/json", "text": json.dumps(body, ensure_ascii=False)}]}

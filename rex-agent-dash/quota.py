@@ -9,8 +9,9 @@ Claude Code 和 Antigravity 只把额度交给状态栏脚本，不写进会话�
 存到 ~/.local/state/rex-agent-dash/quota-<agent>.json，格式：
     {"five_hour": {"left": 剩余百分比, "resets_at": 重置时刻的秒数}, "week": {…}}
 Antigravity 的 Gemini 与其他模型分开计额度，上面这层外再分 "gemini" 和 "3p"；另有 "windows"：{会话 ID: [模型, 到多少 token 自动压缩]}。
+Antigravity 当前选的模型和档位另存到 usage/antigravity-<会话 ID>.model.json，与额度和压缩线无关。
 Claude Code 自己报的几样按对话存到 cost/<会话 ID>.json：{"usd": 总金额, "model": 模型, "effort": 思考档位, "window": 模型的上下文上限}。
-压缩对话、网页搜索等请求不写进会话记录，总金额只有它算得全；模型等几样是第一次回复之前用的，那时还没有会话记录。
+压缩对话、网页搜索等请求不写进会话记录，总金额只有它算得全。两家都记下上报的进程号，续接时不沿用前一次运行的档位。
 """
 import json
 import os
@@ -92,6 +93,28 @@ def write(path, data):
     os.replace(draft, path)
 
 
+def session_id(agent, d):
+    return str((agent == "antigravity" and d.get("conversation_id")) or d.get("session_id") or "")
+
+
+def save_selection(sid, model, pid):
+    """同一场对话只在换模型或换档时写一次。此时可能连提问都还没有。"""
+    name = model.get("display_name") or model.get("id")
+    if not sid.replace("-", "").isalnum() or not isinstance(name, str) or not name.strip():
+        return False
+    path = os.path.join(folder(), "usage", "antigravity-%s.model.json" % sid)
+    effort = model.get("effort")
+    new = {"model": name.strip(), "effort": effort.lower() if isinstance(effort, str) else None, "pid": pid}
+    try:
+        with open(path, encoding="utf-8") as f:
+            if json.load(f) == new:
+                return False
+    except (OSError, ValueError):
+        pass
+    write(path, new)
+    return True
+
+
 def save_session(d):
     """总金额只增不减，变小了就是没接上原来的数，不记。没报档位的，同一个模型就留着原来的。"""
     sid, total = str(d.get("session_id") or ""), (d.get("cost") or {}).get("total_cost_usd")
@@ -108,8 +131,10 @@ def save_session(d):
         new["usd"] = total
     model = (d.get("model") or {}).get("id")
     if model:
-        effort = (d.get("effort") or {}).get("level") or (new.get("effort") if new.get("model") == model else None)
-        new.update(model=model, effort=effort, window=(d.get("context_window") or {}).get("context_window_size"))
+        pid = os.getppid()
+        same = new.get("model") == model and new.get("pid") == pid
+        effort = (d.get("effort") or {}).get("level") or (new.get("effort") if same else None)
+        new.update(model=model, effort=effort, window=(d.get("context_window") or {}).get("context_window_size"), pid=pid)
     if not new or new == old:
         return
     if old is None:      # 这场对话头一次记，顺便清掉很旧的
@@ -132,7 +157,7 @@ def save(agent, d, now=None):
     account = d.get("email") and "%08x" % zlib.crc32(d["email"].encode())      # 换了账号就从头记
     if not isinstance(old, dict) or account and old.get("account") not in (None, account):
         old = {}
-    sid, now, out = str(d.get("session_id") or ""), now or time.time(), dict(old)
+    sid, now, out = session_id(agent, d), now or time.time(), dict(old)
     for group, windows in new.items():
         if group:
             out[group] = merge(old.get(group) or {}, windows, sid, now)
@@ -141,7 +166,8 @@ def save(agent, d, now=None):
     if account:
         out["account"] = account
     if size and sid:
-        windows, mine = dict(old.get("windows") or {}), [(d.get("model") or {}).get("display_name") or "", size]
+        model = d.get("model") or {}
+        windows, mine = dict(old.get("windows") or {}), [model.get("display_name") or model.get("id") or "", size]
         if windows.get(sid) != mine:      # 新报的排在最后
             windows.pop(sid, None)
             windows[sid] = mine
@@ -170,11 +196,18 @@ def hand_over(raw, command):
 
 
 def keep(agent, d):
-    for part in (save, lambda agent, d: agent == "claude" and save_session(d)):
-        try:
-            part(agent, d)
-        except Exception:      # 转存失败也不能耽误状态栏
-            pass
+    try:
+        save(agent, d)
+    except Exception:      # 转存失败也不能耽误状态栏
+        pass
+    try:
+        if agent == "antigravity":
+            return save_selection(session_id(agent, d), d.get("model") or {}, os.getppid())
+        if agent == "claude":
+            save_session(d)
+    except Exception:
+        pass
+    return False
 
 
 def main():

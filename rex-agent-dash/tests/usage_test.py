@@ -757,6 +757,14 @@ class Quota(Case):
         self.write(Claude.PATH, [Claude.reply(self, 1, 2, 200, model="claude-opus-5-5")])
         self.assertEqual(self.ask("claude")["model"], "Opus 5.5")      # 有了回复以记录为准
 
+    def test_claude_effort(self):
+        self.write(Claude.PATH, [Claude.reply(self, 1, 2, 200)])
+        before = self.ask("claude")
+        for model, want in (("claude-opus-5-6[1m]", "xhigh"), ("claude-sonnet-5-6", "high")):
+            self.feed("claude", {"session_id": SID, "model": {"id": model}, "effort": {"level": "xhigh"}})
+            s = self.ask("claude", state=self.state)
+            self.assertEqual((s["model"], s["effort"], s["cost"]), ("Opus 5.6", want, before["cost"]))
+
     def test_bad_input(self):
         r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "quota.py"), "claude", "/bin/cat"], env=self.env,
                            input="不是 JSON", text=True, capture_output=True)
@@ -794,6 +802,36 @@ class Quota(Case):
             self.write(".gemini/antigravity-cli/settings.json", json.dumps({"model": label}))
             self.assertEqual(self.ask("antigravity", "-")["quotas"][0]["left"], want)
 
+    def test_antigravity_effort(self):
+        """这轮请求还在用 High，用户已换到 XHigh。只换档位不该变动用量，也不需要另发提问。"""
+        p = Antigravity.pack
+        row = p((1, p((4, p((2, 2000), (3, 500))), (19, b"gemini-4-neon"), (21, b"Gemini Neon (High)"))))
+        c = sqlite3.connect(self.write(".gemini/antigravity-cli/conversations/%s.db" % SID, ""))
+        self.addCleanup(c.close)
+        c.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+        c.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB)")
+        c.execute("INSERT INTO gen_metadata VALUES (0, ?)", (row,))
+        c.commit()
+        before = self.ask("antigravity")
+        self.assertEqual(before["level"], [3, 4])
+        # 不同对话有不同的选择。没有额度、百分比恰好是整数也要认。
+        self.feed("antigravity", {"conversation_id": SID, "session_id": "other", "model": {"display_name": "Gemini Neon", "effort": "xhigh"},
+                                  "context_window": {"total_input_tokens": 5120, "used_percentage": 1}})
+        self.feed("antigravity", {"session_id": "other", "model": {"display_name": "Gemini Neon (Low)"}})
+        self.assertEqual(self.ask("antigravity", state=self.state), dict(before, effort="xhigh", level=[4, 4]))
+        path = ".local/state/rex-agent-dash/usage/antigravity-%s.model.json" % SID
+        self.assertIn(os.path.join(self.home, path), self.watch)
+        c.execute("INSERT INTO gen_metadata VALUES (1, ?)", (row,))
+        c.commit()
+        s = self.ask("antigravity", state=self.state)
+        self.assertEqual((s["level"], s["output"], s["cost"]), ([4, 4], 1000, [["USD", 0.027]]))
+        self.assertEqual(s, self.ask("antigravity"))
+        self.write(path, json.dumps({"model": "Gemini Neon (Low)", "pid": 99999999}))
+        self.assertEqual(self.ask("antigravity", state=self.state)["level"], [3, 4])      # 已退出的进程报的档位不算
+        self.assertEqual(self.ask("antigravity", "other")["level"], [1, 4])
+        self.feed("antigravity", {"session_id": SID, "model": {"display_name": "Gemini Neon (High)"}})
+        self.assertEqual(self.ask("antigravity")["level"], [3, 4])
+
     def test_antigravity_window(self):
         """总量是自动压缩的线，不是状态栏里写的模型上限；由百分比反推。"""
         def size(label, sid="-"):
@@ -811,8 +849,10 @@ class Quota(Case):
         feed(SID, helium, 187361, 187361 / 4000)
         feed("b", helium, 187361, 187361 / 3000)
         self.assertEqual((size(helium, SID), size(helium), size(opus)), (400000, 300000, 840000))      # 自己报过的优先，再看同一模型最近的
+        feed(SID, "Gemini Helium (Low)", 0, 0)
+        self.assertEqual(size(helium, SID), 400000)      # 只换档，没报新的压缩线，沿用自己原来的
         feed(SID, opus, 1000, 1000 / 7000)
-        self.assertEqual((size(helium, SID), size(opus, SID)), (300000, 700000))      # 换了模型
+        self.assertEqual((size(helium), size(helium, SID), size(opus, SID)), (300000, 700000, 700000))      # 换了模型，以该会话的选择为准
 
 
 if __name__ == "__main__":

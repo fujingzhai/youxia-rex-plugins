@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -209,10 +210,59 @@ class Watch(Home):
 
 
 class Entries(Home):
-    def agy(self, *command, **more):
+    def test_click_canary(self):
+        """只确认当前窗口中按下和松开都命中的一条。旧包装器继续给出命令。"""
+        C = F.canary
+        block, pid = "block:abc", 321
+        cache = ".codex/codex-canary/state/threads/thread-%s.json" % SID
+        self.write(cache, {"sessionId": SID, "status": "OK", "pending": {"status": "DEGRADED", "at": "first"}})
+        self.write(".codex/codex-canary/runtime/bin/codex-canary.mjs", "")
+        self.write(".local/state/rex-agent-dash/seats/abc.json", {"agent": "codex", "sid": SID, "pid": pid})
+        calls = []
+        def invoke(args, **kwargs):
+            if args[0] == "rex":
+                self.assertEqual(args[4], block)
+                return subprocess.CompletedProcess(args, 0, json.dumps({"content": "  " + row}))
+            calls.append(args)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(C.shutil, "which", return_value="installed"), \
+                patch.object(C.os, "get_terminal_size", return_value=os.terminal_size((100, 40))), patch.object(C.subprocess, "run", invoke):
+            self.assertIn("$codex-canary ack", C.line(SID, block, pid)[0])
+            button = C.Click(block, pid)
+            self.assertIn("$codex-canary ack", C.line(SID, block, pid + 1)[0])
+            row = C.line(SID, block, pid)[0]
+            self.assertEqual(row, "⚠ Canary · Earlier alert [×]")
+            self.assertFalse(button.mouse(True, 29, 39, "other"))
+            self.assertFalse(button.mouse(True, 29, 5, SID))
+            self.assertFalse(button.mouse(True, 5, 39, SID))
+            self.assertFalse(button.mouse(True, 27, 39, SID))
+            self.assertFalse(button.mouse(False, 29, 39, SID))
+            self.assertTrue(button.mouse(True, 28, 39, SID))
+            self.assertTrue(button.mouse(False, 31, 39, SID))
+            self.assertTrue(button.mouse(True, 30, 39, SID))
+            self.write(cache, {"sessionId": SID, "status": "OK", "pending": {"status": "DEGRADED", "at": "second"}})
+            self.assertTrue(button.mouse(False, 29, 39, SID))
+            self.assertFalse(calls)
+            for status, label, x in (("OK", "Earlier alert", 29), ("SUSPECT", "Unusual routing", 31), ("DEGRADED", "Possible fallback", 33)):
+                self.write(cache, {"sessionId": SID, "status": status, "pending": {"status": "SUSPECT" if status == "SUSPECT" else "DEGRADED", "at": "third"}})
+                row = C.line(SID, block, pid)[0]
+                self.assertEqual(row, "⚠ Canary · " + label + " [×]")
+                for press in (True, False):
+                    self.assertTrue(button.mouse(press, x, 39, SID[:29]))
+            self.assertEqual(calls, [["node", str(C.runner()), "ack", "--session", SID]] * 3)
+
+    def agy(self, *command, report=None, **more):
+        data = {"conversation_id": SID, "terminal_width": 150, "quota": {"gemini-5h": {"remaining_fraction": 0.5}}}
         r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "footer.py"), "antigravity", *command], env=dict(self.env, **more), text=True, capture_output=True,
-                           input=json.dumps({"conversation_id": SID, "terminal_width": 150, "quota": {"gemini-5h": {"remaining_fraction": 0.5}}}), check=True, start_new_session=True)
+                           input=json.dumps(report or data), check=True, start_new_session=True)
         return re.sub(r"\x1b\[[\d;]*m", "", r.stdout)
+
+    def test_antigravity_switch(self):
+        """工作中刚画完又换了档，不能复用两秒内的旧底栏。"""
+        def switch(level):
+            return self.agy(report={"conversation_id": SID, "agent_state": "working", "terminal_width": 150,
+                                    "model": {"display_name": "Gemini Neon", "effort": level}})
+        self.assertIn("Gemini Neon ●━●━◉─○", switch("high"))
+        self.assertIn("Gemini Neon ●━●━●━◉", switch("xhigh"))
 
     def test_antigravity(self):
         self.write(".gemini/antigravity-cli/settings.json", {"model": "Gemini Helium (xhigh)"})

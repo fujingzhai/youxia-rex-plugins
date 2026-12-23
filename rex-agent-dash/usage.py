@@ -336,6 +336,18 @@ def cost_file(sid):
     return os.path.join(os.path.dirname(quota_file("")), "cost", sid + ".json")
 
 
+def reporting(told):
+    """只用还在运行的 agent 报来的选择。旧对话在别处续接时，仍以会话记录为准。"""
+    pid = told.get("pid") if isinstance(told, dict) else None
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, OverflowError):
+        return False
+
+
 def saved_quotas(agent, group, now):
     """quota.py 从状态栏转存下来的额度。"""
     got = load(quota_file(agent)) or {}
@@ -543,11 +555,14 @@ def claude(sid, tally, now):
         catalog.update((m.get("id"), m) for m in newest)
     files, scopes = claude_settings(base, s.get("cwd") or tally.cwd)
     model = s.get("model")
+    reported = re.sub(r"\[1m\]$", "", told.get("model") or "")
     if not model:
         model, effort = claude_default(scopes, [m.get("id") or "" for m in newest], told.get("model") or "")
         result.s["model"] = model
         result.s["effort"] = told.get("effort") or effort or ((catalog.get(model) or {}).get("runtime") or {}).get("default_effort")
-    window = told.get("window") if model and re.sub(r"\[1m\]$", "", told.get("model") or "") == model else None
+    elif reported == model and told.get("effort") and reporting(told):
+        result.s["effort"] = told["effort"]      # 只改这次显示，s 留着最近一条回复的档位
+    window = told.get("window") if model and reported == model else None
     size = ((catalog.get(model) or {}).get("runtime") or {}).get("max_input_tokens") or window or 200000
     if s.get("used", 0) > size:
         size = 1000000
@@ -844,11 +859,16 @@ def seconds(b):
     return d.get(1, 0) + d.get(2, 0) / 1e9
 
 
+def antigravity_model(label):
+    m = re.match(r"(.*?)\s*\((low|medium|high|xhigh|max|thinking)\)$", label, re.I)
+    return (m.group(1), m.group(2).lower()) if m else (label, None)
+
+
 def antigravity_window(sid, label):
     """到多少 token 自动压缩：这场对话报过的，同一模型别的对话最近报的，都没有就按服务端的默认值。"""
     seen = (load(quota_file("antigravity")) or {}).get("windows") or {}
     for name, size in [seen.get(sid) or ["", 0]] + list(seen.values())[::-1]:
-        if name == label and size:
+        if size and antigravity_model(name)[0] == label:
             return size
     return 840000 if re.search("claude", label, re.I) else 200000 if re.search("gpt", label, re.I) else 512000
 
@@ -886,7 +906,8 @@ def antigravity(sid, tally, now):
             tally.add(model, when, fresh, 0, 0, read, out, where=step)
             tally.pace(model, out, took)
             tally.turn(model, when, fresh + read, read)
-            s["model"], s["label"] = model, label or s.get("label")
+            s["label"] = label or (s.get("label") if model == s.get("model") else None)
+            s["model"] = model
             s.setdefault("codes", {})[str(m.get(3))] = model
             if fresh or read:
                 s["used"] = fresh + read
@@ -901,13 +922,23 @@ def antigravity(sid, tally, now):
             s["folds"].append(code)
             s["folded"] += 1      # 重读与否靠提示变没变短来判断，不用管先后
             tally.add(s.get("codes", {}).get(str(u.get(1))) or s.get("model"), when, number(u.get(2)), 0, 0, number(u.get(5)), number(u.get(3)), where=when)
-    label = s.get("label") or (load(os.path.join(base, "settings.json")) or {}).get("model") or ""
-    size = antigravity_window(sid, label or s.get("model") or "")
-    m = re.match(r"(.*?)\s*\((low|medium|high|xhigh|max|thinking)\)$", label, re.I)
-    if m:
-        label, s["effort"] = m.group(1), m.group(2).lower()
-    group = "3p" if re.search(r"claude|gpt", label or s.get("model") or "", re.I) else "gemini"
-    return tally, watch + [quota_file("antigravity")], label or s.get("model") or "", size, saved_quotas("antigravity", group, now), EFFORTS[:3 if re.search("claude|carbon", label, re.I) else 4]
+    # 这一轮还可能按原档位继续生成。当前选择只用于显示，计费仍用上面逐次读到的型号。
+    label, s["effort"] = antigravity_model(s.get("label") or s.get("model") or "")
+    if sid:
+        path = os.path.join(os.path.dirname(quota_file("")), "usage", "antigravity-%s.model.json" % sid)
+        watch.append(path)
+        live = load(path)
+        if reporting(live) and isinstance(live.get("model"), str) and live["model"]:
+            name, effort = antigravity_model(live["model"])
+            s["effort"] = live.get("effort") or effort or (s["effort"] if name == label else None)
+            label = name
+    if not label:
+        settings = os.path.join(base, "settings.json")
+        watch.append(settings)
+        label, s["effort"] = antigravity_model((load(settings) or {}).get("model") or "")
+    size = antigravity_window(sid, label)
+    group = "3p" if re.search(r"claude|gpt", label, re.I) else "gemini"
+    return tally, watch + [quota_file("antigravity")], label, size, saved_quotas("antigravity", group, now), EFFORTS[:3 if re.search("claude|carbon", label, re.I) else 4]
 
 
 PI_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]

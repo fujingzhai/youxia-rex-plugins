@@ -111,6 +111,8 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 
 思考档位有几档、上下文总共多少，取自 Claude Code、Codex 和 Pi 存在本机的模型表和设置，查不到档位的按五档；Antigravity 不提供这张表，由插件内置。
 
+在 Antigravity 或 Claude Code 里给同一模型换档，底栏一报出新档位，大纲和底栏就会跟着更新，无需再发提问。切换时正在生成的回复可能仍用原档位。用量和金额按实际请求计算。
+
 上下文的总量是实际生效的窗口，不是模型的上限。Claude Code 会在到达自动压缩窗口时压缩对话，默认约 40 万 token，可以用 `/autocompact` 逐个模型修改；插件按 Claude Code 的次序读取这些设置。Antigravity 同样按自动压缩的线算，与 `/context` 里写的一致：Gemini 是 512K，Claude 是 840K，用 `AGY_CLI_AUTO_COMPACT_OVERRIDE` 改过的，对话开始后按改过的显示。
 
 ### 缓存
@@ -146,7 +148,7 @@ Codex 不用设置。它每次回复都把额度写进会话记录，插件直�
 
 Claude Code 和 Antigravity 只把额度交给在它们里面运行的程序。插件[接管底栏](#底栏)之后就有了，不用另外设置，`footer` 设成 `"keep"` 也一样。Claude Code 的金额这时也直接用它自己累计的总额，与 `/cost` 一致；否则按会话记录逐条计算，会漏掉不写进记录的请求，比如压缩对话。
 
-`footer` 设成 `false` 时，也可以只取额度：把插件自带的 `quota.py` 填进 `statusLine`，它只存下额度和总额，不显示任何内容。原来有状态栏命令的接在后面，照常显示。
+`footer` 设成 `false` 时，也可以把插件自带的 `quota.py` 填进 `statusLine`。它会保存 agent 报来的额度、金额、模型和思考档位，不显示任何内容。原来有状态栏命令的接在后面，照常显示。
 
 ```json
 "statusLine": { "type": "command", "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-agent-dash/quota.py claude ~/.claude/statusline.sh" }
@@ -187,7 +189,11 @@ agents = {
 
 大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。标签分了栏、窗口太窄、大纲被你收起，或 `always_open` 设成了 `false`，都算没开着；正在 iPhone 或 iPad 上看这场对话时，底栏也照常写。
 
-如果安装了 [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 或更新的版本，Codex 底栏还会显示本会话待确认的路由告警。即使大纲开着，告警也保留在底栏。输入 `$codex-canary status` 查看详情，输入 `$codex-canary ack` 确认。插件只读本地文件，无需开启 Canary 的独立底栏。
+如果安装了 [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 或更新的版本，Codex 底栏还会显示本会话待确认的路由告警。即使大纲开着，告警也保留在底栏。无需开启 Canary 的独立底栏。
+
+见到 `Earlier alert` 表示先前的提醒还没有确认。输入 `$codex-canary status` 查看详情。在 CLI 或桌面端的原对话里输入 `$codex-canary ack` 就能确认本次提醒。后续异常升级或恢复后再次触发时仍会提醒。
+
+使用接入了 [canary.Click](canary.py) 的 Rex 终端包装器时，单击底栏提醒右侧的 `[×]` 即可，大纲打开或收起时都能用。点击后由本机安装的 Canary 执行 `ack --session`，只确认当前会话。没有接入鼠标的终端会显示确认命令。
 
 插件载入时自动接管，新开的会话生效；Pi 已开着的会话执行 `/reload` 即可。动了哪几家，大纲底部会提示一次：你看到以后三分钟撤掉，之后不再出现。怎么接管由 `footer` 决定：
 
@@ -449,7 +455,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - Claude Code 里只要设了 `statusLine` 命令，全屏时没有内容也占着一行，所以用 `"keep"` 保留了自己的底栏时，大纲开着那一行是空的。
 - Codex 的底栏每秒更新一次，大纲打开或收起后，最长一秒才跟着变。
 - Codex 默认让各窗格共用一个后台服务，这时插件不知道窗格多宽，底栏由 Codex 自己折行，两行不一定一样长。
-- 第一次回复之前，Codex 和 Antigravity 的模型、思考档位和上下文总量按设置文件显示。启动时用命令行参数指定的，要等第一次回复之后才准。Claude Code 和 Pi 会自己报，没有这个问题；没让插件接管它们的底栏时除外。
+- 第一次回复之前，Codex 的模型、思考档位和上下文总量按设置文件显示。用命令行参数指定的，要等对话开始后才准。Antigravity、Claude Code 和 Pi 会通过底栏报告当前模型和档位。插件收不到上报时，先按设置显示。
 - 启动 Claude Code 时用 `--autocompact` 或 shell 里的环境变量临时改了自动压缩窗口，插件看不到，仍按设置文件显示。
 - 支持的 agent 或 Rex 改版后，跳转和用量可能失准。Rex 的插件接口目前仍属实验性质。
 
@@ -574,6 +580,8 @@ Anything still at zero is dimmed. Every line fills the width of the pane: when t
 
 The levels of reasoning effort and the size of the context window come from the model lists and settings that Claude Code, Codex and Pi keep on your machine; models whose levels are not listed are taken to have five. Antigravity has no such list, so its levels are built into the plugin.
 
+When you change the reasoning effort for the current model in Antigravity or Claude Code, the outline and status line update as soon as the agent reports the new level. You can change it without sending another prompt. A reply in progress may still use the previous level. Usage and cost reflect the requests actually made.
+
 The size of the context window is the one in effect, not the maximum of the model. Claude Code compacts a conversation when it reaches the auto-compact window, about 400K tokens by default, which you can change for each model with `/autocompact`. The plugin reads these settings in the same order as Claude Code. For Antigravity the size is also the point where it compacts, the same number as in `/context`: 512K for Gemini and 840K for Claude. If you changed it with `AGY_CLI_AUTO_COMPACT_OVERRIDE`, your value shows once the conversation has started.
 
 #### Cache
@@ -609,7 +617,7 @@ Codex needs no setup. It writes its limits into the conversation file with every
 
 Claude Code and Antigravity only pass them to programs running inside them. They are there once the plugin has [taken over the status line](#status-line), with nothing else to set up, also with `footer = "keep"`. The cost for Claude Code is then the total that Claude Code keeps itself, the same as `/cost`; otherwise it is added up from the conversation record, which leaves out requests that are not recorded, such as the ones that compact a conversation.
 
-With `footer = false` you can still collect just the limits: put the plugin's `quota.py` in `statusLine`. It saves the limits and that total and displays nothing. If you already have a status line command, put it at the end and it keeps working.
+With `footer = false` you can still put the plugin's `quota.py` in `statusLine`. It saves the limits, cost, model and reasoning effort that the agent reports and displays nothing. If you already have a status line command, put it at the end and it keeps working.
 
 ```json
 "statusLine": { "type": "command", "command": "python3 -I ~/.config/rex/youxia-rex-plugins/rex-agent-dash/quota.py claude ~/.claude/statusline.sh" }
@@ -650,7 +658,11 @@ The command runs only while an outline is open or the status line shows the figu
 
 While the outline is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The outline counts as not open when the tab is split, the window is too narrow, you closed it, or `always_open` is `false`. The figures also stay in the status line while you are viewing the conversation on an iPhone or iPad.
 
-With [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 or later installed, the Codex status line also shows pending routing alerts for this conversation, even when the outline is open. Use `$codex-canary status` for details and `$codex-canary ack` to acknowledge. The integration reads a local file. Leave Canary’s standalone status line off.
+With [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 or later installed, the Codex status line also shows pending routing alerts for this conversation, even when the outline is open. Leave Canary’s standalone status line off.
+
+`Earlier alert` means a previous warning still needs acknowledgement. Use `$codex-canary status` for details. Enter `$codex-canary ack` in the same conversation in the CLI or desktop app to dismiss this alert. An escalation or a new incident after recovery will still trigger a warning.
+
+With a Rex terminal wrapper that uses [canary.Click](canary.py), click `[×]` to the right of the alert in the status line with the outline open or closed. This runs the locally installed Canary’s `ack --session` for the current conversation. Terminals without this integration show the command instead.
 
 The plugin takes over when it loads, and new sessions show it; in a Pi session that is already open, run `/reload`. A note at the bottom of the outline says once which agents were changed; it goes away three minutes after you see it and does not come back. `footer` decides how:
 
@@ -912,7 +924,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - In Claude Code, a `statusLine` command takes up a row in fullscreen even when it prints nothing, so if you keep your own with `"keep"`, that row is empty while the outline is open.
 - Codex updates its status line once a second, so it can take up to a second to follow when the outline opens or closes.
 - By default all Codex panes share one background service. The plugin then does not know how wide the pane is and leaves the line breaks to Codex, so the two lines may differ in length.
-- Until the first reply, the model, reasoning effort and context size of Codex and Antigravity are taken from the settings files. If you set them on the command line, they are right only after the first reply. Claude Code and Pi report their own, so this does not affect them unless you have kept the plugin from taking over their status lines.
+- Until the first reply, the model, reasoning effort and context size of Codex come from the settings file. Command-line overrides show up once the conversation starts. Antigravity, Claude Code and Pi report their current model and effort through the status line. The plugin falls back to settings until it gets a report.
 - If you change the auto-compact window with `--autocompact` or an environment variable in your shell when starting Claude Code, the plugin cannot see it and goes by the settings files.
 - Jumping and usage figures may become inaccurate after an agent or Rex changes its interface. Rex's plugin API is still experimental.
 
