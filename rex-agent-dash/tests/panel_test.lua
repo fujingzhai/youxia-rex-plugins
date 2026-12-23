@@ -109,13 +109,37 @@ do
   check("没有额度就不画", #lay(usage{ quotas = {} }, set{ show = { "five_hour", "week" } }, 27, 20) == 0)
 end
 
+local function braille(s)
+  if s:byte() == 226 and s:byte(2) >= 160 and s:byte(2) < 164 then
+    return (s:byte(2) - 160) * 64 + s:byte(3) - 128
+  end
+end
+
+-- 按实际画出来的盲文点数，分开数亮点和总数，不能拿字符数代替
+local function dots(rows, y, x, pitch)
+  local on, all = 0, 0
+  for i = y, y + 2 do
+    for _, s in ipairs(rows[i]) do
+      if s[1] >= x and s[1] < x + pitch then
+        local bits = braille(s[2]) or 0
+        while bits > 0 do
+          all = all + bits % 2
+          if s[3] ~= "track" then on = on + bits % 2 end
+          bits = math.floor(bits / 2)
+        end
+      end
+    end
+  end
+  return on, all
+end
+
 -- 各个圆环的圆心在第几列：按盲文点的左右边缘算，精确到半列。y 是圆环的第一行
 local function hearts(rows, y)
   local left = {}
   for i = y, y + 2 do
     for _, s in ipairs(rows[i]) do
-      if s[2]:byte() == 226 and s[2]:byte(2) >= 160 and s[2]:byte(2) < 164 then
-        local bits = (s[2]:byte(2) - 160) * 64 + s[2]:byte(3) - 128
+      local bits = braille(s[2])
+      if bits then
         local l, r = bits % 8 > 0 or math.floor(bits / 64) % 2 == 1, math.floor(bits / 8) % 8 > 0 or bits >= 128
         for _, x in ipairs{ l and s[1] or false, r and s[1] + 0.5 or false } do
           if x then left[#left + 1] = x end
@@ -127,7 +151,7 @@ local function hearts(rows, y)
   local out, from = {}, nil
   for k, x in ipairs(left) do
     from = from or x
-    if not left[k + 1] or left[k + 1] - from >= 6 then out[#out + 1], from = (from + x + 0.5) / 2, nil end
+    if not left[k + 1] or left[k + 1] - from >= 7 then out[#out + 1], from = (from + x + 0.5) / 2, nil end
   end
   return out
 end
@@ -165,7 +189,7 @@ do
   t = text(lay(big, set(), 12, 18))
   check("再窄一项一行", t[4] == "↑  999k(99M)" and t[5] == "◎      99.0%", table.concat(t, "\n"))
 
-  for _, W in ipairs{ 22, 26, 27, 28, 30, 31, 36, 57 } do
+  for _, W in ipairs{ 24, 25, 26, 27, 28, 30, 31, 36, 57 } do
     for name, u in pairs{ ["平常"] = usage(), ["开场"] = ZERO, ["两种货币"] = two, ["很大"] = big, ["不知道上限"] = usage{ size = 0 } } do
       local rows, o = lay(u, set(), W, 18), nil
       if W >= 27 then check(name .. "时行数不变 " .. W, #rows == 8, #rows) end
@@ -193,17 +217,26 @@ do
     end
   end
   for left = 0, 100 do
-    local rows = lay(usage{ used = 4000 * (100 - left), quotas = { { left = 100 - left, resets_at = NOW + 9000, minutes = 300 }, { left = 50, resets_at = NOW + 9000, minutes = 10080 } } }, set(), 27, 18)
+    local week = (left + 50) % 101
+    local rows = lay(usage{ used = 4000 * (100 - left), quotas = { { left = 100 - left, resets_at = NOW + 9000, minutes = 300 }, { left = week, resets_at = NOW + 9000, minutes = 10080 } } }, set(), 27, 18)
     local spots, k = hearts(rows, #rows - 4), 0
     table.sort(rows[#rows - 3], function(a, b) return a[1] < b[1] end)
     for _, s in ipairs(rows[#rows - 3]) do
       if s[2]:find("^%d+$") then
         k = k + 1
         check("数字正在圆心", spots[k] == s[1] + #s[2] / 2, left .. " 第" .. k .. "个 " .. tostring(spots[k]))
+        local on, all = dots(rows, #rows - 4, (k - 1) * 9, 9)
+        local value = ({ left, 100 - left, week })[k]
+        check("每百分之一亮一个点", on == value and tonumber(s[2]) == value, value .. " 亮了 " .. on)
+        check("交界处最多空七点", all >= 93 and all <= 100, value .. " 共 " .. all)
+        if value == 0 or value == 100 then check("整圈一百点", all == 100, all) end
       end
     end
     check("三个圆环都有数字", k == 3, left)
   end
+  local unknown = lay(usage{ size = 0 }, set(), 27, 18)
+  local on, all = dots(unknown, #unknown - 4, 0, 9)
+  check("未知时整圈灰点", on == 0 and all == 100, all)
   for _, row in ipairs(lay(ZERO, set(), 27, 18)) do
     for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" or s[2] == "¥0.00" then check("还是零的用淡色", s[3] == "dim", s[2]) end end
   end
@@ -420,6 +453,9 @@ do
   check("进度格下面是金额", #t == 7 and t[7] == "         API $1.53", t[7])
   t = gauges({ gauge = "cells", labels = {} }, 27)
   check("不标名称时更长", t[4] == "■■■■■■■■■■■■■■■■■  85  400k", t[4])
+  for W = 21, 23 do
+    check("三环放不下就用进度格", page(usage(), {}, W):find("■", 1, true), W)
+  end
   t = gauges({}, 20)
   check("窄了圆环改成进度格", t[6] == "CTX ■■■■■■  85  400k", table.concat(t, "\n"))
   local rows = lay(usage{ quotas = { { left = 1, minutes = 300 } } }, set{ gauge = "cells", show = { "five_hour" }, labels = WORDS }, 12, 9)

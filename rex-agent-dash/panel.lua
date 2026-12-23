@@ -7,7 +7,6 @@
 -- 从上到下：分隔线，模型与档位，一行数据，几个圆环，余额，金额与每条提问的花费
 local M = {}
 
-local atan2 = math.atan2 or math.atan
 local floor, max, min = math.floor, math.max, math.min
 local unpack = table.unpack or unpack
 local width
@@ -256,7 +255,7 @@ end
 -- ---- 余量 ----
 
 local BIT = { { 1, 8 }, { 2, 16 }, { 4, 32 }, { 64, 128 } }
-local RING = 6      -- 圆环多宽
+local RING = 8      -- 每个圆环连同两边的空隙占几列
 
 local function number(g) return g.value and tostring(g.value) or "--", g.value and g.color or "dim" end
 local function small(g) return (g.note or "") .. (g.more or "") end
@@ -268,27 +267,46 @@ local function under(g)
   return g.name .. (g.name ~= "" and note ~= "" and " " or "") .. note
 end
 
--- 圆环：盲文点拼成，6 列 3 行即 12×12 点。只用下面 11 排，点距竖着略大，这样才圆，也和上一行的字隔开一点。
--- 从十二点起顺时针画，数字写在圆心。数字是一位或三位时，整个圆环右移一个点（半列），圆心才对得准
+-- 圆环宽 14 点、高 12 点。右上角的 25 个点从十二点起顺时针编号，翻转后拼出整圈。
+-- 盲文一格两列四排，同一格只能用一种颜色。尽量逐格点亮，到三点和九点时恰好亮半格。
+local QUARTER = {
+  { 1, 4, 7, 10 },
+  { 2, 5, 8, 11, 14 },
+  { 3, 6, 9, 12, 15, 16 },
+  { 0, 0, 0, 13, 17, 18, 19 },
+  { 0, 0, 0,  0, 20, 21, 24 },
+  { 0, 0, 0,  0, 22, 23, 25 },
+}
+
+local function rank(x, y, odd)
+  -- 一位和三位数字的圆心靠右半列，十二点落在一格正中，把左边三点也算在开头。
+  local dx = x - RING - odd
+  local n = QUARTER[min(y + 1, 12 - y)][dx < 0 and -dx or dx + 1]
+  if not n or n == 0 then return nil end
+  if y >= 6 then n = 51 - n end
+  if dx < 0 then n = 101 - n end
+  return (n - 1 + 3 * odd) % 100 + 1
+end
+
 local function ring(g)
   local s, color = number(g)
   local odd, rows = #s % 2, {}
   for r = 0, 2 do
     local row = {}
-    for c = 0, RING - 1 + odd do
-      local on, off, bits = 0, 0, 0
+    for c = 0, RING - 1 do
+      local on, all = 0, 0
       for y = 0, 3 do
         for x = 0, 1 do
-          local dx, dy = c * 2 + x - 5.5 - odd, (r * 4 + y - 6) * 1.1
-          local far = math.sqrt(dx * dx + dy * dy)
-          if r * 4 + y > 0 and far <= 6.05 and far > 4.1 then
-            local turn = atan2(dx, -dy) / (2 * math.pi) % 1
-            bits = bits + BIT[y + 1][x + 1]
-            if turn < (g.value or 0) / 100 then on = on + 1 else off = off + 1 end
+          local n = rank(2 * c + x, 4 * r + y, odd)
+          if n then
+            local bit = BIT[y + 1][x + 1]
+            all = all + bit
+            if n <= (g.value or 0) then on = on + bit end
           end
         end
       end
-      if bits > 0 then row[#row + 1] = { c, braille(bits), on > off and g.color or "track" } end
+      -- 明暗交界的一格只画亮点，这样亮点数始终等于圆心的数字。
+      if all > 0 then row[#row + 1] = { c, braille(on > 0 and on or all), on > 0 and color or "track" } end
     end
     rows[#rows + 1] = row
   end
@@ -302,7 +320,7 @@ local function rings(d, W)
   if n < 2 then return nil end
   local pitch = floor(W / n)      -- 每个圆环占多宽
   local left, free, rows = floor((W - pitch * (n - 1) - RING) / 2), 0, { {}, {}, {}, {} }
-  if left < 0 or pitch <= RING then return nil end
+  if left < 0 or pitch < RING then return nil end
   for i, g in ipairs(d.gauges) do
     local heart = left + pitch * (i - 1) + RING / 2
     local w = (g.name ~= "" and width(g.name) + 1 or 0) + room(g)
