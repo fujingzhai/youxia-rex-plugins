@@ -2,7 +2,13 @@
 -- luajit tests/block_test.lua [起始种子] [场数]
 local root = arg[0]:match("^(.*)/tests/") or "."
 told = {}      -- 写给底栏的
-package.preload["rex-agent-dash.store"] = function() return { write = function(name, text) told[name] = text end, read = function(name) return told[name] end, remove = function(name) told[name] = nil end, script = function(name) return name end } end
+local store = {
+  write = function(name, text) told[name] = text; return true end,
+  dir = function() return "state" end,
+  read = function(name) return told[name] end, remove = function(name) told[name] = nil end,
+  script = function(name) return name end,
+}
+package.preload["rex-agent-dash.store"] = function() return store end
 for _, name in ipairs{ "fold", "seek", "names", "titles", "width", "status", "agents", "panel" } do
   package.preload["rex-agent-dash." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-agent-dash." .. name) end
 end
@@ -82,10 +88,14 @@ local function world(seed)
     json = { decode = function(x) return x end, encode = function(x) return x end },
     block_type = function() types = { methods = {}, on = {} }; return types end,
     layout = {}, client = {}, after = function() end,
+    every = function(s, f)
+      spawn(W.now + s, function() while true do f(); coroutine.yield(s) end end)
+    end,
     on = function(name, f) W.on[name] = W.on[name] or {}; table.insert(W.on[name], f) end,
     exec = function(argv, opts)
       if argv[1] == "/usr/bin/defaults" then nap(0.01); return { ok = true, stdout = W.hover and "1\n" or "0\n" } end
       if argv[1] == "/bin/mkdir" then return { ok = true } end
+      if argv[3] == "renew.py" then return { code = told["open.json"] == opts.stdin and 0 or 3 } end
       if tostring(argv[3]):find("click.py", 1, true) then W.clicked = true; nap(0.05); return { ok = true, stdout = "stale\n" } end
       local list, size, sid = W.prompts, W.size, W.told or W.sid
       if tostring(argv[3]):find("usage.py", 1, true) then
@@ -403,6 +413,54 @@ for _, left in ipairs{ true, false } do
   self.on.session_view_changed(self)
   pass(0.6)
   check("只记大纲自身宽度", not resized and tonumber(told["width-codex"]) == 0.27, told["width-codex"])
+end
+
+-- 所有大纲共用一次定时更新。磁盘慢时仍能开关大纲，旧状态不能盖掉新状态。
+do
+  local W, self, types, run, pass = world(4)
+  local write, exec = store.write, rex.exec
+  local writes, beats, delay, timeout = 0, 0, 0, false
+  store.write = function(name, text)
+    if name == "open.json" then writes = writes + 1 end
+    return write(name, text)
+  end
+  rex.exec = function(argv, opts)
+    if argv[3] ~= "renew.py" then return exec(argv, opts) end
+    check("核对的是底栏文件", argv[4] == "state/open.json")
+    beats = beats + 1
+    if delay > 0 then rex.sleep(delay) end
+    if timeout then return { code = -1, timed_out = true } end
+    return exec(argv, opts)
+  end
+  W.W, W.H = 40, 40
+  local other = setmetatable({ id = "other", options = { from = "second", side = true }, cache = {}, state = {},
+    after = self.after, every = self.every, set_title = self.set_title }, { __index = types })
+  run("开两个大纲", function() self:create(); other:create() end)
+  pass(10)
+  local initial, both = writes, told["open.json"]
+  pass(11)
+  check("两个大纲每轮只续一次", beats == 1 and writes == initial and both:find("second"), writes)
+  delay = 3
+  pass(20)
+  W.fire("block_closed", { block_id = "other" })
+  local latest = told["open.json"]
+  check("续期途中关闭立即生效", not latest:find("second") and latest:find("agent") and writes == initial + 1)
+  pass(3)
+  check("过时的检查结果不触发补写", writes == initial + 1 and told["open.json"] == latest)
+  delay, timeout = 0, true
+  pass(20)
+  check("超时不退回同步写入", beats == 3 and writes == initial + 1)
+  timeout, told["open.json"] = false, nil
+  pass(20)
+  check("下轮重建丢失的文件", told["open.json"] == latest and writes == initial + 2)
+  told["open.json"] = "broken"
+  pass(20)
+  check("修复损坏的文件", told["open.json"] == latest and writes == initial + 3)
+  W.fire("block_closed", { block_id = "me" })
+  local empty = told["open.json"]
+  pass(40)
+  check("最后一个关闭后立即清空，停止续期", empty == '{"panes":{}}\n' and beats == 5 and writes == initial + 4)
+  store.write, rex.exec = write, exec
 end
 
 -- 告诉底栏大纲开没开：对话放大着、窗格太矮、大纲关了，都不算开着

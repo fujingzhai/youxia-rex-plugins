@@ -170,6 +170,36 @@ class Home(unittest.TestCase):
 
 
 class Watch(Home):
+    def test_renew(self):
+        """检查沿用底栏的状态文件，旧对话、缺文件或符号链接都不刷新。"""
+        file = os.path.join(self.home, "side '中文'.json")
+        body = b'{"panes":{"b":"new"}}\n'
+        old = time.time() - 600
+
+        def run(expected):
+            return subprocess.run([sys.executable, "-IS", os.path.join(ROOT, "renew.py"), file],
+                                  input=expected, capture_output=True, timeout=5).returncode
+
+        self.assertEqual(run(body), 3)
+        self.assertFalse(os.path.exists(file))
+        with open(file, "wb") as out:
+            out.write(body)
+        os.utime(file, (old, old))
+        before = os.stat(file)
+        self.assertEqual(run(body[:-1]), 3)
+        self.assertEqual(os.stat(file).st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(run(body), 0)
+        end = time.monotonic() + 3
+        while os.stat(file).st_mtime_ns == before.st_mtime_ns and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertGreater(os.stat(file).st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(os.stat(file).st_ino, before.st_ino)
+        with open(file, "rb") as f:
+            self.assertEqual(f.read(), body)
+        os.rename(file, file + ".saved")
+        os.symlink(file + ".saved", file)
+        self.assertEqual(run(body), 3)
+
     def start(self, block="b"):
         return self.spawn("watch", "claude", SID, env=dict(self.env, REX_BLOCK=block))
 

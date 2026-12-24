@@ -68,7 +68,7 @@ end
 -- 哪些对话旁边开着大纲。写给底栏看：开着时它就空出来
 local outlines = {}      -- 开着的大纲，按窗格编号
 local told
-local function tell(anyway)
+local function tell()
   local panes = {}
   for _, me in pairs(outlines) do
     local c = me.cache
@@ -78,11 +78,22 @@ local function tell(anyway)
   for from, sid in pairs(panes) do list[#list + 1] = ("%q:%q"):format(from, sid) end
   table.sort(list)
   local text = '{"panes":{' .. table.concat(list, ",") .. "}}\n"
-  if text ~= told or anyway then
-    told = text
-    store.write("open.json", text)
-  end
+  if text ~= told then told = store.write("open.json", text) and text or nil end
 end
+
+-- 所有大纲共用一份 open.json。每轮只更新一次时间，开关、换对话仍由 tell 立即写。
+-- 文件缺失或损坏才补写，超时留到下一轮。检查期间换了对话就丢弃旧结果。
+local renew
+rex.every(ALIVE, function()
+  if not next(outlines) and told then return end
+  local before = told
+  renew = renew or store.script("renew.py")
+  if before and renew then
+    local r = rex.exec({ PYTHON, "-IS", renew, store.dir() .. "/open.json" }, { stdin = before, timeout = 1 })
+    if r and r.code == 3 and not r.timed_out and before == told then told = nil end
+  end
+  if not told then tell() end
+end)
 
 local List = rex.block_type({
   name = "com.youxia.outline.list",
@@ -477,10 +488,7 @@ function List:create()
     end
     me:every(LOOK, follow)
     me:every(CHECK, refresh)
-    me:every(ALIVE, function()
-      device(me)
-      tell(true)
-    end)
+    me:every(ALIVE, device)
     if me.options.hidden then
       return me:every(SPARE / 5, function(m)
         if rex.time.monotonic() - (m.cache.asked or 0) > SPARE then m:close() end
@@ -909,6 +917,6 @@ rex.after(2, function()
   news = { text = table.concat(said, "；") }
   store.write("news", news.text)
 end)
-rex.after(3, function() tell(true) end)      -- 重新载入后，上次没收尾的不算数
+rex.after(3, tell)      -- 重新载入后，上次没收尾的不算数
 if always then always.start() end
 titles.start(function(id) return outlines[id] and outlines[id].options.from end)
