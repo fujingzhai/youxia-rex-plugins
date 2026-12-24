@@ -117,7 +117,7 @@ end
 
 -- 逐点读出纯亮、纯灰和过渡色，按过渡比例折算亮度；轮廓扣掉奇数位时右移的半列。
 local function dots(rows, y, x, pitch, odd)
-  local on, off, level, points = 0, 0, 0, {}
+  local on, off, level, points, gap = 0, 0, 0, {}, {}
   for i = y, y + 2 do
     for _, s in ipairs(rows[i]) do
       local bits = s[1] >= x and s[1] < x + pitch and braille(s[2])
@@ -126,7 +126,9 @@ local function dots(rows, y, x, pitch, odd)
         for j, pair in ipairs{ { 1, 8 }, { 2, 16 }, { 4, 32 }, { 64, 128 } } do
           for col, bit in ipairs(pair) do
             if math.floor(bits / bit) % 2 == 1 then
-              points[#points + 1] = ((i - y) * 4 + j) * 16 + (s[1] - x) * 2 + col - odd
+              local line, at = (i - y) * 4 + j, (s[1] - x) * 2 + col - odd
+              points[#points + 1] = line * 16 + at
+              gap[line] = math.min(gap[line] or 16, math.abs(2 * at - 17) - 1)
               if s[3] == "track" then off = off + 1
               elseif mix then level = level + mix
               else on = on + 1 end
@@ -137,7 +139,7 @@ local function dots(rows, y, x, pitch, odd)
     end
   end
   table.sort(points)
-  return on, off, level + on, #points, table.concat(points, ",")
+  return on, off, level + on, #points, table.concat(points, ","), table.concat(gap, " ")
 end
 
 -- 各个圆环的圆心在第几列：按盲文点的左右边缘算，精确到半列。y 是圆环的第一行
@@ -236,13 +238,15 @@ do
         local on, off, level, all, got = dots(rows, #rows - 4, (k - 1) * 9, 9, #s[2] % 2)
         local value = ({ left, 100 - left, week })[k]
         shape = shape or got
-        check("数字精确，整圈始终 84 点", tonumber(s[2]) == value and all == 84, value .. " 共 " .. all)
+        check("数字精确，整圈始终 64 点", tonumber(s[2]) == value and all == 64, value .. " 共 " .. all)
         check("明暗变化不丢点也不挪点", got == shape, value)
         check("只有零才全灰，满额才全亮", value == 0 and off == all or value == 100 and on == all
           or value > 0 and value < 100 and on > 0 and off > 0, value)
-        if value == 1 then check("1% 亮两点", on == 2 and off == 82) end
-        if value == 99 then check("99% 灰两点", off == 2 and on == 82) end
-        check("色阶与数值偏差小于 1.4 个百分点", math.abs(100 * level / all - value) < 1.4, value)
+        if value == 1 then check("1% 亮两点", on == 2 and off == 62) end
+        if value == 99 then check("99% 灰两点", off == 2 and on == 62) end
+        -- 头尾的两点占 3.125%，因此在 1% 和 99% 偏差最大。中段只容许过渡色的舍入误差。
+        local tolerance = (value < 10 or value > 90) and 2.125 or 0.001
+        check("色阶与数值相符", math.abs(100 * level / all - value) <= tolerance, value)
         if k == 1 then
           check("每增加一个百分点都向前走", not previous or level > previous, value)
           previous = level
@@ -252,8 +256,9 @@ do
     check("三个圆环都有数字", k == 3, left)
   end
   local unknown = lay(usage{ size = 0 }, set(), 27, 18)
-  local on, off, _, all, got = dots(unknown, #unknown - 4, 0, 9, 0)
-  check("未知时整圈灰点", on == 0 and off == 84 and all == 84 and got == shape, all)
+  local on, off, _, all, got, gap = dots(unknown, #unknown - 4, 0, 9, 0)
+  check("未知时整圈灰点", on == 0 and off == 64 and all == 64 and got == shape, all)
+  check("内圈逐排展开，圆心不再呈十字形", gap == "0 4 6 8 10 10 10 10 8 6 4 0", gap)
   for _, row in ipairs(lay(ZERO, set(), 27, 18)) do
     for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" or s[2] == "¥0.00" then check("还是零的用淡色", s[3] == "dim", s[2]) end end
   end
