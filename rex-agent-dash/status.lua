@@ -78,9 +78,11 @@ function M.palette(colors, style)
   local out = {}
   for name, color in pairs(colors) do if type(color) == "string" then out[name] = style{ fg = color } end end
   return setmetatable(out, { __index = function(all, key)
-    local name, kind, t = key:match("^(.*)([@~])(.*)$")      -- 渐变色里的一点。@ 用于模型名，加粗；~ 用于柱子
+    local name, kind, t = key:match("^(.*)([@~])(.*)$")      -- @ 用于模型名，加粗；~ 用于柱子和圆环
     if not name then return nil end
-    local made = style{ fg = M.blend(colors[name], tonumber(t)), bold = kind == "@" or nil }
+    local stops = colors[name]
+    if type(stops) == "string" then stops = { colors.track, stops } end      -- 圆环明暗交界
+    local made = style{ fg = M.blend(stops, tonumber(t)), bold = kind == "@" or nil }
     rawset(all, key, made)
     return made
   end })

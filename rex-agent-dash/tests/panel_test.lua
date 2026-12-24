@@ -115,42 +115,29 @@ local function braille(s)
   end
 end
 
--- 按实际画出来的盲文点数，分开数亮点和总数，不能拿字符数代替
-local function dots(rows, y, x, pitch)
-  local on, all = 0, 0
+-- 逐点读出纯亮、纯灰和过渡色，按过渡比例折算亮度；轮廓扣掉奇数位时右移的半列。
+local function dots(rows, y, x, pitch, odd)
+  local on, off, level, points = 0, 0, 0, {}
   for i = y, y + 2 do
     for _, s in ipairs(rows[i]) do
-      if s[1] >= x and s[1] < x + pitch then
-        local bits = braille(s[2]) or 0
-        while bits > 0 do
-          all = all + bits % 2
-          if s[3] ~= "track" then on = on + bits % 2 end
-          bits = math.floor(bits / 2)
+      local bits = s[1] >= x and s[1] < x + pitch and braille(s[2])
+      if bits then
+        local mix = tonumber(s[3]:match("~([%d.]+)$"))
+        for j, pair in ipairs{ { 1, 8 }, { 2, 16 }, { 4, 32 }, { 64, 128 } } do
+          for col, bit in ipairs(pair) do
+            if math.floor(bits / bit) % 2 == 1 then
+              points[#points + 1] = ((i - y) * 4 + j) * 16 + (s[1] - x) * 2 + col - odd
+              if s[3] == "track" then off = off + 1
+              elseif mix then level = level + mix
+              else on = on + 1 end
+            end
+          end
         end
       end
     end
   end
-  return on, all
-end
-
--- 圆环的轮廓：十二排点各从第几点到第几点
-local function outline(rows, y, pitch)
-  local out = {}
-  for j = 0, 11 do
-    local l, r
-    for _, s in ipairs(rows[y + math.floor(j / 4)]) do
-      local bits = s[1] < pitch and braille(s[2])
-      for x = 0, bits and 1 or -1 do
-        local bit = ({ { 1, 8 }, { 2, 16 }, { 4, 32 }, { 64, 128 } })[j % 4 + 1][x + 1]
-        if math.floor(bits / bit) % 2 == 1 then
-          local at = 2 * s[1] + x
-          l, r = math.min(l or at, at), math.max(r or at, at)
-        end
-      end
-    end
-    out[#out + 1] = l .. "-" .. r
-  end
-  return table.concat(out, " ")
+  table.sort(points)
+  return on, off, level + on, #points, table.concat(points, ",")
 end
 
 -- 各个圆环的圆心在第几列：按盲文点的左右边缘算，精确到半列。y 是圆环的第一行
@@ -236,6 +223,7 @@ do
       for k, x in ipairs(notes) do check(name .. "时字在圆环正下方 " .. W, #notes < 3 or math.abs(x - spots[k]) <= 0.5, k .. " " .. x) end
     end
   end
+  local shape, previous
   for left = 0, 100 do
     local week = (left + 50) % 101
     local rows = lay(usage{ used = 4000 * (100 - left), quotas = { { left = 100 - left, resets_at = NOW + 9000, minutes = 300 }, { left = week, resets_at = NOW + 9000, minutes = 10080 } } }, set(), 27, 18)
@@ -245,24 +233,27 @@ do
       if s[2]:find("^%d+$") then
         k = k + 1
         check("数字正在圆心", spots[k] == s[1] + #s[2] / 2, left .. " 第" .. k .. "个 " .. tostring(spots[k]))
-        local on, all = dots(rows, #rows - 4, (k - 1) * 9, 9)
+        local on, off, level, all, got = dots(rows, #rows - 4, (k - 1) * 9, 9, #s[2] % 2)
         local value = ({ left, 100 - left, week })[k]
-        check("每百分之一亮一个点", on == value and tonumber(s[2]) == value, value .. " 亮了 " .. on)
-        check("交界处最多空七点", all >= 93 and all <= 100, value .. " 共 " .. all)
-        if value == 0 or value == 100 then check("整圈一百点", all == 100, all) end
+        shape = shape or got
+        check("数字精确，整圈始终 84 点", tonumber(s[2]) == value and all == 84, value .. " 共 " .. all)
+        check("明暗变化不丢点也不挪点", got == shape, value)
+        check("只有零才全灰，满额才全亮", value == 0 and off == all or value == 100 and on == all
+          or value > 0 and value < 100 and on > 0 and off > 0, value)
+        if value == 1 then check("1% 亮两点", on == 2 and off == 82) end
+        if value == 99 then check("99% 灰两点", off == 2 and on == 82) end
+        check("色阶与数值偏差小于 1.4 个百分点", math.abs(100 * level / all - value) < 1.4, value)
+        if k == 1 then
+          check("每增加一个百分点都向前走", not previous or level > previous, value)
+          previous = level
+        end
       end
     end
     check("三个圆环都有数字", k == 3, left)
   end
   local unknown = lay(usage{ size = 0 }, set(), 27, 18)
-  local on, all = dots(unknown, #unknown - 4, 0, 9)
-  check("未知时整圈灰点", on == 0 and all == 100, all)
-  local whole = outline(unknown, #unknown - 4, 9)
-  for _, left in ipairs{ 28, 50, 75, 78, 85, 93, 97, 98 } do
-    local rows = lay(usage{ used = 4000 * (100 - left) }, set(), 27, 18)
-    local got = outline(rows, #rows - 4, 9)
-    check("空着的点在内侧，外圈完整", got == whole, left .. " " .. got)
-  end
+  local on, off, _, all, got = dots(unknown, #unknown - 4, 0, 9, 0)
+  check("未知时整圈灰点", on == 0 and off == 84 and all == 84 and got == shape, all)
   for _, row in ipairs(lay(ZERO, set(), 27, 18)) do
     for _, s in ipairs(row) do if s[2] == "0" or s[2] == "--" or s[2] == "$0.00" or s[2] == "¥0.00" then check("还是零的用淡色", s[3] == "dim", s[2]) end end
   end
@@ -323,6 +314,10 @@ do
   check("单色", status.blend({ "#123456" }, 0.7) == "#123456")
   local paint = status.palette(status.COLORS.dark, function(x) return x end)
   check("渐变样式", paint["model_gpt@0.00"].bold and paint["model_gpt@0.00"].fg == "#7be0c3" and paint.red.fg == status.COLORS.dark.red and paint.nothing == nil)
+  for _, colors in ipairs{ status.COLORS.dark, status.COLORS.light, { track = "#eeeeee", red = "#ff0000" } } do
+    local palette = status.palette(colors, function(x) return x end)
+    check("圆环过渡色跟随主题和自定义配色", palette["red~0.5000"].fg == status.blend({ colors.track, colors.red }, 0.5))
+  end
 end
 
 -- 每条提问的花费：金额右边一排细柱
@@ -486,6 +481,8 @@ do
   check("窄了圆环改成进度格", t[6] == "CTX ■■■■■■  85  400k", table.concat(t, "\n"))
   local rows = lay(usage{ quotas = { { left = 1, minutes = 300 } } }, set{ gauge = "cells", show = { "five_hour" }, labels = WORDS }, 12, 9)
   check("还剩一点也亮一格", rows[2][2][2] == "■" and rows[2][3][2] == "■■■■■", rows[2][3][2])
+  rows = lay(usage{ quotas = { { left = 99, minutes = 300 } } }, set{ gauge = "cells", show = { "five_hour" }, labels = WORDS }, 12, 9)
+  check("刚用一点也灰一格", rows[2][2][2] == "■■■■■" and rows[2][3][2] == "■" and rows[2][3][3] == "track")
   t = text(lay(usage{ quotas = {} }, set(), 27, 18))
   check("只有一项时用进度格，不画圆环", #t == 5 and t[4] == "■■■■■■■■■■■■■■■■■■  85 400k", table.concat(t, "\n"))
   t = gauges{ gauge = "text" }

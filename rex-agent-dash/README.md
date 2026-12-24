@@ -105,7 +105,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 | | `spend` | 金额右边的一排细柱，从左到右是整场对话，越高花得越多，不同提问颜色不同。提问少时，一次请求一根；提问多时，几条并成一根取平均 |
 | | `balance` | 供应商那里的余额或剩余积分：属于某项额度的，写在它的重置时间后面的括号里；其他的单独一行，¤ 开头。要自己[接来源](#自己接额度来源) |
 
-每个圆环由 100 个点组成，圆心的数字是多少就亮多少个。明暗交界处可能有几个灰点留空：终端里一个字符只能用一种颜色。
+每个圆环有 84 个点，圆心显示百分比。明暗交界处用过渡色，整圈始终完整。1% 时顶部亮两点，99% 时顶部留两点灰色。只有 0% 和 100% 才会全灰或全亮。读不到数值时圆心显示 `--`，整圈灰色。
 
 还是零的用淡色。每一行都铺满窗格的宽度：模型和档位写不下时，档位另起一行；数据行挤的时候省去命中率的小数，再窄就分成两行。窗格很窄或只有一项余量时，圆环改成一行进度格；窗格矮时去掉细柱，再矮就把余量合写成一行数字。
 
@@ -574,7 +574,7 @@ The bottom of the outline shows the usage of the conversation, for all four agen
 | | `spend` | The thin bars to the right of the cost: the whole conversation from left to right, taller where more was spent, with the color changing from prompt to prompt. With few prompts there is a bar for each request; with many, several prompts share a bar that shows their average |
 | | `balance` | Balance or credits left with the provider: in parentheses after the reset time when it belongs to a limit, otherwise on its own line, marked ¤. You need to [connect a source](#connecting-your-own-source) for it |
 
-Each ring is made of 100 dots, and the number in the middle is how many are lit. A few gray dots may be missing where the lit part ends, because a terminal character can only have one color.
+Each ring has 84 dots and shows the percentage in the center. The color blends at the boundary so the ring has no gaps. At 1%, two dots at the top are lit. At 99%, two remain gray. Only 0% and 100% show a fully gray or fully lit ring. An unknown value shows `--` inside a gray ring.
 
 Anything still at zero is dimmed. Every line fills the width of the pane: when the model and the effort do not fit together, the effort takes its own line; when the figures are tight the cache hit rate loses its decimal, and in a narrower pane they take two lines. In a very narrow pane, or when there is only one of them, the rings become rows of cells; a short pane drops the bars next to the cost first, and then turns the rings into one line of numbers.
 

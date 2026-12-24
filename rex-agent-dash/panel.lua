@@ -268,64 +268,67 @@ local function under(g)
   return g.name .. (g.name ~= "" and note ~= "" and " " or "") .. note
 end
 
--- 圆环宽 14 点、高 12 点，共 100 点。右上角各排从离中线第几点画到第几点，翻转后拼出整圈。
-local ARC = { { 1, 4 }, { 1, 5 }, { 1, 6 }, { 4, 7 }, { 5, 7 }, { 5, 7 } }
+-- 宽 14 点、高 12 点，共 84 点。右上角各排从离中线第几点画到第几点，翻转后拼出整圈。
+-- 顶底收细，左右仍各厚三点。这样 1% 只亮两点，99% 也只灰两点。
+local ARC = { { 1, 4 }, { 3, 5 }, { 3, 6 }, { 4, 7 }, { 5, 7 }, { 5, 7 } }
 
--- 各点第几个亮，下标是 16 * y + x。盲文一格两列四排，只能用一种颜色，所以从十二点起顺时针一格一格点亮；
--- 同一格里先外后里，亮到一半时空着的点落在内侧，外圈看着仍是完整的。
--- 数字是一位或三位时 odd = 1，整个圆环右移一个点（半列），圆心才对得准
-local function order(odd)
-  local cells, ranks, n = {}, {}, 0
+-- 一个盲文字符里的点只能同色，轮廓始终画全。从十二点起顺时针排，正左、正右同角度的两格一起变色。
+-- 数字是一位或三位时 odd = 1，整个圆环右移一个点（半列），圆心才对得准。
+local function shape(odd)
+  local cells = {}
   for i = 0, 3 * RING - 1 do
-    local r, c, cell, u, v = floor(i / RING), i % RING, {}, 0, 0
+    local r, c = floor(i / RING), i % RING
+    local bits, count, u, v = 0, 0, 0, 0
     for y = 4 * r, 4 * r + 3 do
+      local arc = ARC[min(y, 11 - y) + 1]
       for x = 2 * c, 2 * c + 1 do
-        local right, up = x - RING - odd + 0.5, 5.5 - y
-        local dx, row = math.abs(right) + 0.5, min(y, 11 - y)
-        local arc = ARC[row + 1]
+        local right = x - RING - odd + 0.5
+        local dx = math.abs(right) + 0.5
         if dx >= arc[1] and dx <= arc[2] then
-          u, v = u + right, v + up
-          cell[#cell + 1] = { at = 16 * y + x, turn = atan2(right, up), depth = min(arc[2] - dx, row - max(0, dx - 4)) }
+          bits, count = bits + BIT[y % 4 + 1][x % 2 + 1], count + 1
+          u, v = u + right, v + 5.5 - y
         end
       end
     end
-    if #cell > 0 then
-      cell.turn, cell.far = atan2(u, v), (u * u + v * v) / (#cell * #cell)
-      for _, p in ipairs(cell) do p.turn = (p.turn - cell.turn + math.pi) % (2 * math.pi) end
-      table.sort(cell, function(p, q) if p.depth ~= q.depth then return p.depth < q.depth end return p.turn < q.turn end)
-      cell.turn = cell.turn % (2 * math.pi)
-      cells[#cells + 1] = cell
+    if count > 0 then
+      cells[#cells + 1] = { row = r + 1, col = c, glyph = braille(bits), count = count, turn = atan2(u, v) % (2 * math.pi) }
     end
   end
-  table.sort(cells, function(p, q) if p.turn ~= q.turn then return p.turn < q.turn end return p.far > q.far end)
+  table.sort(cells, function(a, b) return a.turn < b.turn end)
+  local segments, total = {}, 0
   for _, cell in ipairs(cells) do
-    for _, p in ipairs(cell) do n = n + 1 ranks[p.at] = n end
+    local part = segments[#segments]
+    if not part or part.turn ~= cell.turn then
+      part = { turn = cell.turn }
+      segments[#segments + 1] = part
+    end
+    part[#part + 1] = cell
+    total = total + cell.count
+    part.stop = total
   end
-  return ranks
+  -- 各段按点数分配百分比。头尾各留给一个百分点，只调整紧邻的两段。
+  for i, part in ipairs(segments) do
+    part.start = i == 1 and 0 or segments[i - 1].stop
+    part.stop = part.stop * 100 / total
+    if i == 1 then part.stop = 1 end
+    if i == #segments - 1 then part.stop = 99 end
+  end
+  return segments
 end
-local RANKS = { [0] = order(0), [1] = order(1) }
+local SHAPES = { [0] = shape(0), [1] = shape(1) }
 
 local function ring(g)
   local s, color = number(g)
-  local odd, rows = #s % 2, {}
-  for r = 0, 2 do
-    local row = {}
-    for c = 0, RING - 1 do
-      local on, all = 0, 0
-      for y = 0, 3 do
-        for x = 0, 1 do
-          local n = RANKS[odd][16 * (4 * r + y) + 2 * c + x]
-          if n then
-            local bit = BIT[y + 1][x + 1]
-            all = all + bit
-            if n <= (g.value or 0) then on = on + bit end
-          end
-        end
-      end
-      -- 明暗交界的一格只画亮点，这样亮点数始终等于圆心的数字。
-      if all > 0 then row[#row + 1] = { c, braille(on > 0 and on or all), on > 0 and color or "track" } end
+  local odd, rows = #s % 2, { {}, {}, {} }
+  local parts, value = SHAPES[odd], g.value or 0
+  -- 明暗交界的整段按比例过渡，同一格里的灰点不会再被挖掉。
+  for _, part in ipairs(parts) do
+    local ink = "track"
+    if value >= part.stop then ink = color
+    elseif value > part.start then ink = ("%s~%.4f"):format(color, (value - part.start) / (part.stop - part.start)) end
+    for _, cell in ipairs(part) do
+      table.insert(rows[cell.row], { cell.col, cell.glyph, ink })
     end
-    rows[#rows + 1] = row
   end
   table.insert(rows[2], { (RING + odd - #s) / 2, s, color })
   return rows
@@ -369,7 +372,8 @@ local function cells(d, W, bar)
     if name + 3 <= W then put(row, 0, { { g.name, "dim" } }) else x = 0 end
     if k > 0 then
       local v = g.value or 0
-      local on = max(v > 0 and 1 or 0, floor(k * v / 100 + 0.5))
+      local on = floor(k * v / 100 + 0.5)
+      if v > 0 and v < 100 then on = max(1, min(k - 1, on)) end
       put(row, x, { { ("■"):rep(on), g.color }, { ("■"):rep(k - on), "track" } })
       x = x + k + 1
     end
