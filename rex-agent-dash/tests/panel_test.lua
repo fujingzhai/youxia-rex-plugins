@@ -278,6 +278,11 @@ do
   end
 
   local long = usage{ model = "claude-some-unknown-model-20270101" }
+  local variant = usage{ model = "Gemini Neon", variant = "control", level = { 4, 4 } }
+  same("变体与档位同排", first(variant), "Gemini Neon·control ●━●━●━◉")
+  same("变体全称", first(variant, {}, 29), "Gemini Neon [control] ●━●━●━◉")
+  same("窄栏保留变体", first(variant, {}, 16), "Gemini …·control")
+  same("改名保留变体", first(variant, { names = { ["Gemini Neon"] = "Neon" }, show = { effort = false } }), "Neon [control]")
   local function both(u, o, W) local t = text(lay(u, set(o), W or 27, 18)) return t[2] .. "\n" .. t[3] end
   same("三档", first(usage{ level = { 2, 3 }, model = "Opus" }), "Opus  ●━━━━━━━━━◉─────────○")
   same("五档", first(usage{ level = { 5, 5 }, model = "Opus" }), "Opus  ●━━━━●━━━━●━━━━●━━━━◉")

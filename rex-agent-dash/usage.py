@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)      # 用 python3 -I 运行时不会自己找这里
 sys.dont_write_bytecode = True
 from collect import claude_prompt, codex_prompt      # 什么算一条提问，与大纲用同一套判断
 HOME = os.path.expanduser("~")
-VERSION = 6
+VERSION = 7      # 重新计算旧记录中带 Gemini 变体后缀的请求
 SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
 PIECES = 32          # 一条提问的花费最多分几段记
 YUAN = 7             # 人民币折成美元再比高低
@@ -69,6 +69,12 @@ def stamp(text):
 
 
 # ---- 单价 ----
+
+def gemini_variant(model):
+    """保留实际返回的 ID。只在显示标记和查基础价时拆出已知后缀。"""
+    m = re.fullmatch(r"(gemini-[\w.-]+)-(control|a|s|ss|h|r)", model, re.I)
+    return (m[1], m[2].lower()) if m else (model, None)
+
 
 def lineage(name):
     """把型号拆成系列和版本号：claude-opus-5-7 是 ("claude-opus-#", (5, 7))。看不出版本号的给 None；120b 这类是大小，不是版本。"""
@@ -122,7 +128,7 @@ class Prices:
         if model not in self.found:
             name = re.sub(r"\[.*\]$", "", model.lower()).split("/")[-1]
             short = re.sub(r"-(20\d{6}|n|tiered.*|thinking|latest)$", "", name)
-            self.found[model] = next((rules for want in dict.fromkeys((name, short)) for ids, rules in self.models
+            self.found[model] = next((rules for want in dict.fromkeys((name, short, gemini_variant(short)[0])) for ids, rules in self.models
                                       if any(fnmatch.fnmatchcase(want, i) for i in ids)), None)
         return self.found[model]
 
@@ -186,6 +192,7 @@ class Prices:
 # ---- 累计 ----
 
 class Tally:
+    variant = None      # 最近一次请求的变体标记，只用于显示
     ask, cwd, provider, key = False, "", "", ""      # 准不准请 Codex 查额度；窗格的工作目录，记录里没有时用；模型是哪个提供商的；速度记在哪个名下
 
     def __init__(self, sid, state, prices):
@@ -923,7 +930,11 @@ def antigravity(sid, tally, now):
             s["folded"] += 1      # 重读与否靠提示变没变短来判断，不用管先后
             tally.add(s.get("codes", {}).get(str(u.get(1))) or s.get("model"), when, number(u.get(2)), 0, 0, number(u.get(5)), number(u.get(3)), where=when)
     # 这一轮还可能按原档位继续生成。当前选择只用于显示，计费仍用上面逐次读到的型号。
-    label, s["effort"] = antigravity_model(s.get("label") or s.get("model") or "")
+    base_id, variant = gemini_variant(s.get("model") or "")
+    label, s["effort"] = antigravity_model(s.get("label") or base_id)
+    if variant and label == s["model"]:
+        label = base_id
+    reported = label
     if sid:
         path = os.path.join(os.path.dirname(quota_file("")), "usage", "antigravity-%s.model.json" % sid)
         watch.append(path)
@@ -936,6 +947,8 @@ def antigravity(sid, tally, now):
         settings = os.path.join(base, "settings.json")
         watch.append(settings)
         label, s["effort"] = antigravity_model((load(settings) or {}).get("model") or "")
+    if variant and label == reported:      # 换档位保留，换到别的模型不带过去
+        tally.variant = variant
     size = antigravity_window(sid, label)
     group = "3p" if re.search(r"claude|gpt", label, re.I) else "gemini"
     return tally, watch + [quota_file("antigravity")], label, size, saved_quotas("antigravity", group, now), EFFORTS[:3 if re.search("claude|carbon", label, re.I) else 4]
@@ -1078,6 +1091,8 @@ def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, e
         "used": s.get("used", 0), "size": size or 0,
         "quotas": quotas, "balance": balance,
     }
+    if tally.variant:
+        status["variant"] = tally.variant
     return {"state": json.dumps(tally.s, separators=(",", ":")), "watch": watch, "status": status}
 
 

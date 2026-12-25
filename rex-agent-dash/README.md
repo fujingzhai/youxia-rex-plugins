@@ -113,6 +113,8 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 
 在 Antigravity 或 Claude Code 里给同一模型换档，底栏一报出新档位，大纲和底栏就会跟着更新，无需再发提问。切换时正在生成的回复可能仍用原档位。用量和金额按实际请求计算。
 
+Antigravity 最近一次请求返回的 Gemini 型号带有 `-control`、`-a`、`-s`、`-ss`、`-h` 或 `-r` 后缀时，模型名旁会显示这个后缀。例如 `gemini-4-neon-control` 显示为 `Gemini Neon [control]`，窄栏写作 `Gemini Neon·control`。下一次返回普通型号，标记就消失。每次请求先按完整 ID 查价，查不到再用去掉后缀的基础型号单价。
+
 上下文的总量是实际生效的窗口，不是模型的上限。Claude Code 会在到达自动压缩窗口时压缩对话，默认约 40 万 token，可以用 `/autocompact` 逐个模型修改；插件按 Claude Code 的次序读取这些设置。Antigravity 同样按自动压缩的线算，与 `/context` 里写的一致：Gemini 是 512K，Claude 是 840K，用 `AGY_CLI_AUTO_COMPACT_OVERRIDE` 改过的，对话开始后按改过的显示。
 
 ### 缓存
@@ -581,6 +583,8 @@ Anything still at zero is dimmed. Every line fills the width of the pane: when t
 The levels of reasoning effort and the size of the context window come from the model lists and settings that Claude Code, Codex and Pi keep on your machine; models whose levels are not listed are taken to have five. Antigravity has no such list, so its levels are built into the plugin.
 
 When you change the reasoning effort for the current model in Antigravity or Claude Code, the outline and status line update as soon as the agent reports the new level. You can change it without sending another prompt. A reply in progress may still use the previous level. Usage and cost reflect the requests actually made.
+
+When the latest Gemini model ID returned in Antigravity ends in `-control`, `-a`, `-s`, `-ss`, `-h` or `-r`, the suffix appears beside the model name. For example, `gemini-4-neon-control` appears as `Gemini Neon [control]` or `Gemini Neon·control` in a narrow pane. The marker disappears when the next response uses the base model. For each request, the dashboard looks up the full ID first, then falls back to the base model's price.
 
 The size of the context window is the one in effect, not the maximum of the model. Claude Code compacts a conversation when it reaches the auto-compact window, about 400K tokens by default, which you can change for each model with `/autocompact`. The plugin reads these settings in the same order as Claude Code. For Antigravity the size is also the point where it compacts, the same number as in `/context`: 512K for Gemini and 840K for Claude. If you changed it with `AGY_CLI_AUTO_COMPACT_OVERRIDE`, your value shows once the conversation has started.
 

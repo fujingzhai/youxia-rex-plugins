@@ -302,6 +302,12 @@ class Codex(Case):
             r["timestamp"] = ts(99)
         self.write(self.PATH % "99999999-2222-3333-4444-555555555555", later)
         self.assertEqual(self.ask("codex")["quotas"][0]["left"], 45)
+        # 另一场对话报来提前重置的额度，两个重置时刻都没变
+        fresh = self.rows(0)[-1]
+        fresh["timestamp"] = ts(120)
+        fresh["payload"]["rate_limits"]["secondary"]["used_percent"] = 0
+        self.write(self.PATH % "99999999-2222-3333-4444-555555555555", [fresh], "a")
+        self.assertEqual([q["left"] for q in self.ask("codex", state=self.state)["quotas"]], [100, 100])
 
     def test_nothing_yet(self):
         self.write(".codex/config.toml", 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "high"\n[profiles.x]\nmodel = "other"\n')
@@ -397,6 +403,40 @@ class Antigravity(Case):
         for k, v in pairs:
             b += num(k << 3) + num(v) if isinstance(v, int) else num(k << 3 | 2) + num(len(v)) + v
         return b
+
+    def test_variant(self):
+        """普通版、变体共用显示名和编号。标记跟着最近一次返回的 ID，逐次按型号计价。"""
+        p = self.pack
+        c = sqlite3.connect(self.write(".gemini/antigravity-cli/conversations/%s.db" % SID, ""))
+        self.addCleanup(c.close)
+        c.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+        c.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB)")
+
+        def reply(idx, model):
+            row = p((1, p((3, 1535), (4, p((2, 2000), (3, 500), (5, 8000))), (19, model), (21, b"Gemini Neon (XHigh)"))))
+            c.execute("INSERT INTO gen_metadata VALUES (?, ?)", (idx, row))
+            c.commit()
+            return self.ask("antigravity", state=getattr(self, "state", None))
+
+        self.assertNotIn("variant", reply(0, b"gemini-4-neon"))
+        s = reply(1, b"gemini-4-neon-control")
+        self.assertEqual((s["model"], s["variant"], s["level"], s["cost"], s["cost_guess"]),
+                         ("Gemini Neon", "control", [4, 4], [["USD", .0294]], False))
+        self.assertEqual(json.loads(self.state)["model"], "gemini-4-neon-control")
+        old = dict(json.loads(self.state), v=6, missing=True, cost={})
+        self.assertEqual(s, self.ask("antigravity", state=json.dumps(old)))
+        live = ".local/state/rex-agent-dash/usage/antigravity-%s.model.json" % SID
+        self.write(live, json.dumps({"model": "Gemini Neon (High)", "pid": os.getpid()}))
+        self.assertEqual(self.ask("antigravity", state=self.state)["variant"], "control")
+        self.write(live, json.dumps({"model": "Gemini Helium (High)", "pid": os.getpid()}))
+        self.assertNotIn("variant", self.ask("antigravity", state=self.state))
+        self.write(live, json.dumps({"model": "Gemini Neon (XHigh)", "pid": os.getpid()}))
+        self.assertEqual(reply(2, b"gemini-neon-ss")["variant"], "ss")
+        s = reply(3, b"gemini-4-neon")
+        self.assertNotIn("variant", s)
+        self.assertEqual(s["cost"], [["USD", .0588]])
+        self.assertAlmostEqual(sum(map(sum, s["spend"])), .0588)
+        self.assertEqual(s, self.ask("antigravity"))
 
     def test_counts(self):
         path = self.write(".gemini/antigravity-cli/conversations/%s.db" % SID, "")
@@ -623,8 +663,34 @@ class Command(Case):      # 用户自定的查额度的命令
                 break
             U.time.sleep(.05)
 
+    def test_pi_reset(self):
+        command = "cat limits.json"
+        for left in (43, 100, 97):
+            self.write("limits.json", json.dumps([{"minutes": 10080, "left": left, "resets_at": 4000000000}]))
+            self.ask("pi", "-", quota=True, command=command)
+            path = self.watch[-1]
+            for _ in range(100):
+                saved = U.load(path) or {}
+                if saved.get("at"):
+                    break
+                U.time.sleep(.05)
+            self.assertEqual(self.ask("pi", "-", quota=True, command=command)["quotas"][0]["left"], left)
+            U.save(path, dict(saved, at=0, asked=0))      # 下一轮到期
+
 
 class Rules(unittest.TestCase):
+    def test_variant_rates(self):
+        p = U.Prices(None)
+        for base in ("gemini-4-neon", "gemini-neon"):
+            for suffix in ("control", "a", "s", "ss", "h", "r"):
+                self.assertIs(p.rules("google/" + base + "-" + suffix), p.rules(base))
+        self.assertIs(p.rules("gemini-3.8-flash-control"), p.rules("gemini-3.8-flash"))
+        for other in ("gemini-4-neon-pro", "gemini-4-neon-control-extra", "gpt-6.3-astra-r", "claude-opus-5-6-control"):
+            self.assertIsNone(p.rules(other))
+        p = U.Prices({"gemini-4-neon": {"input": 1, "output": 2}, "gemini-4-neon-control": {"input": 3, "output": 4}})
+        self.assertEqual(p.rules("gemini-4-neon-r")[0]["input"], 1)
+        self.assertEqual(p.rules("gemini-4-neon-control")[0]["input"], 3)
+
     def test_book(self):      # 价格表本身：字段齐、没有两个模型抢同一个名字
         with open(os.path.join(ROOT, "prices.json"), encoding="utf-8") as f:
             book = json.load(f)
@@ -701,6 +767,40 @@ class Quota(Case):
         ):
             self.feed("claude", self.claude(sid, used, resets))
             self.assertEqual(self.left(), want, (sid, used))
+
+    def test_early_reset(self):
+        """五小时窗口往后移，周额度回升，周重置时刻不变。旧会话随后重报不能回滚。"""
+        soon = round(U.time.time()) + 3600
+
+        def report(agent, sid, short, week, end):
+            if agent == "claude":
+                d = self.claude(sid, 100 - short, soon + end)
+                d["rate_limits"]["seven_day"] = {"used_percentage": 100 - week, "resets_at": soon + 86400}
+            else:
+                def window(left, delta):
+                    reset = U.datetime.fromtimestamp(soon + delta, U.timezone.utc).isoformat()
+                    return {"remaining_fraction": left / 100, "reset_time": reset}
+                d = {"conversation_id": sid, "quota": {"gemini-5h": window(short, end), "gemini-weekly": window(week, 86400)}}
+            self.feed(agent, d)
+            return [w["left"] for w in self.ask(agent, "-")["quotas"]]
+
+        for agent in ("claude", "antigravity"):
+            with self.subTest(agent=agent):
+                self.assertEqual(report(agent, "a", 93, 43, 0), [93, 43])
+                self.assertEqual(report(agent, "b", 100, 100, 4200), [100, 100])
+                self.assertEqual(report(agent, "a", 93, 43, 0), [100, 100])
+                self.assertEqual(report(agent, "c", 91, 42, 0), [100, 100])
+                self.assertEqual(report(agent, "b", 96, 94, 4200), [96, 94])
+                self.assertEqual(report(agent, "a", 90, 41, 0), [96, 94])
+                self.assertEqual(report(agent, "d", 97, 99, 8400), [97, 99])
+
+    def test_refill_same_window(self):
+        soon = round(U.time.time()) + 3600
+        for sid, used, want in (("a", 60, 40), ("b", 0, 100), ("a", 60, 100), ("a", 5, 95), ("b", 0, 95)):
+            self.feed("claude", self.claude(sid, used, soon))
+            self.assertEqual(self.left(), want)
+        self.feed("claude", self.claude("c", 0, 0))      # 缺少时刻的首次上报不能清掉倒计时
+        self.assertEqual(self.left(), 95)
 
     def test_total(self):      # Claude Code 自己累计的总额，含不写进会话记录的请求
         path = os.path.join(self.home, ".local/state/rex-agent-dash/cost", SID + ".json")

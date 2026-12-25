@@ -171,7 +171,7 @@ function M.items(u, set, now)
 
   local provider = show.provider and u.provider and (set.names[u.provider] or u.provider) or ""
   if show.model and u.model then
-    d.model = { set.names[u.model] or u.model, maker(u.model), provider ~= "" and "(" .. provider .. ")" or nil }
+    d.model = { set.names[u.model] or u.model, maker(u.model), provider ~= "" and "(" .. provider .. ")" or nil, u.variant }
   end
   if show.effort and u.effort then
     local level = set.effort == "bar" and u.level or {}

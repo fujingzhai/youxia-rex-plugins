@@ -92,6 +92,8 @@ def groups(u, own, rules, dark, now):
     model, nums, gauges, money = [], [], [], []
     if show["model"] and u.get("model"):
         name = names.get(u["model"], u["model"])
+        if u.get("variant"):
+            name += " [%s]" % u["variant"]
         maker = next((words[0] for words in rules["maker"] if any(re.search(w.replace("%", "\\"), u["model"].lower()) for w in words)), "other")
         model += [(c, blend(colors["model_" + maker], i / max(1, len(name) - 1)), True) for i, c in enumerate(name)]
         provider = show["provider"] and u.get("provider")

@@ -1,5 +1,5 @@
 -- 用量的排版：给定宽高，返回一行行的 { {x, 文字, 颜色名}, … }，x 从 0 数。measure(s) 给显示宽度，便于脱离 Rex 测试。
--- d = { model = {名称, 渐变色名, 供应商}, effort = { at = 第几档, of = 共几档, text, color }, nums = {数据…},
+-- d = { model = {名称, 渐变色名, 供应商, 变体}, effort = { at = 第几档, of = 共几档, text, color }, nums = {数据…},
 --       cost = {一种货币一段…}, cost_label, cost_more = 金额后面的记号,
 --       spend = 每条提问花了多少，各分成几段, tint = 柱子用的渐变色名, balance = {label, value}, gauges = {余量…} }
 --   数据 = { label, value = {文字, 颜色名}, more = 紧跟在后面的几段文字, room = 它们至少按几列算, least = 数值按至少几列算, short、tight = 挤的时候的写法和列数, row = 分两行时在第几行 }
@@ -91,7 +91,12 @@ local function head(d, W)
       if e and not finish(below, width(after)) then below = nil end
     end
     after = not below and after and M.clip(after, W - min(6, width(m[1])) - 1) or ""
-    local name = M.clip(m[1], W - (after ~= "" and width(after) + 1 or 0))
+    local room = W - (after ~= "" and width(after) + 1 or 0)
+    local mark = m[4] and " [" .. m[4] .. "]" or ""
+    if m[4] and width(m[1] .. mark) + (bar and 2 * e.of or 0) > room then
+      mark = "·" .. m[4]      -- 窄栏给档位条让两列
+    end
+    local name = M.clip(m[1], room - width(mark)) .. M.clip(mark, room)
     local n, i, x = 0, 0, 0
     for _ in chars(name) do n = n + 1 end
     for c in chars(name) do

@@ -93,6 +93,12 @@ class Numbers(unittest.TestCase):
                 if of > 1:
                     self.assertEqual((sum(s[0] in "●◉" for s in model), sum(s[0] in "●◉○" for s in model)), (at, of))
 
+    def test_variant(self):
+        u, own, rules, _ = self.cases[0]
+        u = dict(u, model="Gemini Neon", variant="control", provider=None)
+        own = dict(own, names={"Gemini Neon": "Neon"})
+        self.assertTrue(text(F.groups(u, own, rules, True, NOW)[:1])[0].startswith("Neon [control]"))
+
     def test_layout(self):
         """由宽到窄；同一组的内容不拆开；两行差不多长，中间不留大段空白。"""
         for u, own, rules, _ in self.cases:

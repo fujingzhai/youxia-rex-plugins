@@ -60,21 +60,28 @@ def window(d):
 
 
 def merge(old, new, sid, now):
-    """几场对话各报各的，闲着的会一直重复旧数。所以只认变化：某场的数和它上次报的不同，才是新消息。
-
-    seen 记各场上次报的数。第一次见到的对话说不准新旧：窗口更晚的算新，同一窗口取剩得少的。
-    """
+    """同组的五小时和周额度是一起报来的。提前重置时，可能只有一个窗口的重置时刻往后移。"""
     kept = dict(old)
+    shifts = {name: w["resets_at"] - old[name]["resets_at"] for name, w in new.items()
+              if w["resets_at"] and (old.get(name) or {}).get("resets_at")}
+    newer = any(delta > SAME for delta in shifts.values())
+    older = any(delta < -SAME for delta in shifts.values())
     for name, w in new.items():
         was = kept.get(name) or {}
         seen = dict(was.get("seen") or {})
         report = [round(w["left"], 2), round(w["resets_at"])]
-        before, seen[sid] = seen.get(sid), report
-        if before == report:
+        before = seen.pop(sid, None)
+        if before == report and not newer:      # 闲着的对话会一直重报旧数
             continue
-        late = w["resets_at"] - (was.get("resets_at") or 0)
-        fresh = (not was or before is not None or (was.get("resets_at") or 0) <= now
-                 or late > SAME or abs(late) <= SAME and w["left"] < was["left"])
+        seen[sid] = report
+        if not was or shifts.get(name, 0) > SAME:
+            fresh = True
+        elif older:      # 旧的五小时窗口不能带回重置前的周额度
+            fresh = False
+        elif newer or before is not None or (was.get("resets_at") or 0) <= now:
+            fresh = True
+        else:      # 第一次见到这场对话，窗口没变。认明确报满和正常消耗，防止旧数回流
+            fresh = w["resets_at"] and (w["left"] == 100 or w["left"] < was["left"])
         value = report if fresh else [was["left"], was["resets_at"]]
         kept[name] = {"left": value[0], "resets_at": value[1], "seen": dict(list(seen.items())[-64:])}
     return kept
