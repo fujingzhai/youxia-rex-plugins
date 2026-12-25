@@ -15,12 +15,37 @@ local wanted = {}          -- 终端窗格 → 去掉编号的标题；标题里
 local given                -- 窗格或标签 → { name = 起的名字, old = 原来的名字 }。存盘，重新载入后还认得出是自己起的
 local waiting, looking = {}, {}
 
+-- 共用后台启动的 Codex 底栏看不到窗格。按标题里的会话编号给它列数，拖动分隔线时合并写入。
+local threads, widths, pending = {}, {}, false
+local function publish()
+  if pending then return end
+  pending = true
+  rex.after(WAIT, function()
+    pending = false
+    local columns = {}
+    for block, id in pairs(threads) do
+      local n = widths[block]
+      if n and n > 0 then columns[id] = math.min(columns[id] or n, n) end
+    end
+    store.write("columns.json", rex.json.encode(columns))
+  end)
+end
+
 -- 记下窗格的新标题，返回该起的名字变没变
-local function note(block_id, title)
-  local name = names.split(title) and names.of(title) or nil
+local function note(session_id, block_id, title)
+  local id = names.split(title)
+  local name = id and names.of(title) or nil
   if name == names.of("") then name = "Codex" end
   local changed = wanted[block_id] ~= name
   wanted[block_id] = name
+  if threads[block_id] ~= id then
+    threads[block_id] = id
+    if id and not widths[block_id] then
+      local size = rex.block.call(TERMINAL, "size", { session_id = session_id, block_id = block_id })
+      if threads[block_id] == id and size then widths[block_id] = widths[block_id] or size.columns end
+    end
+    publish()
+  end
   return changed
 end
 
@@ -72,10 +97,20 @@ function M.start(beside)
     end)
   end
   rex.on("terminal.title_changed", function(ctx, e)
-    if note(e.block_id or ctx.block_id, e.title) then soon(ctx.session_id) end
+    if note(ctx.session_id, e.block_id or ctx.block_id, e.title) then soon(ctx.session_id) end
+  end)
+  rex.on("terminal.size_changed", function(ctx, e)
+    local block = e.block_id or ctx.block_id
+    if widths[block] == e.columns then return end
+    widths[block] = e.columns
+    if threads[block] then publish() end
   end)
   rex.on("session_view_changed", function(ctx) if next(wanted) or next(given) then soon(ctx.session_id) end end)
-  rex.on("block_closed", function(ctx, e) wanted[e.block_id or ctx.block_id] = nil end)
+  rex.on("block_closed", function(ctx, e)
+    local block = e.block_id or ctx.block_id
+    wanted[block], widths[block] = nil, nil
+    if threads[block] then threads[block] = nil; publish() end
+  end)
   rex.after(0, function()      -- 载入时已经开着的；已经关掉的不再记
     local got, alive = rex.call("session.list", {}), {}
     for _, s in ipairs(got and got.sessions or {}) do
@@ -87,7 +122,7 @@ function M.start(beside)
             alive[b.block_id] = true
             if b.creator_name == TERMINAL then
               local title = rex.block.call(TERMINAL, "title", { session_id = s.session_id, block_id = b.block_id })
-              if title then note(b.block_id, title.title) end
+              if title then note(s.session_id, b.block_id, title.title) end
             end
           end
         end
@@ -95,6 +130,7 @@ function M.start(beside)
       if next(wanted) or next(given) then soon(s.session_id) end
     end
     for id in pairs(given) do if not alive[id] then given[id] = nil end end
+    publish()
   end)
 end
 

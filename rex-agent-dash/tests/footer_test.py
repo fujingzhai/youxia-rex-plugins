@@ -129,6 +129,54 @@ class Numbers(unittest.TestCase):
         self.assertEqual(F.pick(sizes, 5), [])
         self.assertLessEqual(len(F.pick(sizes, 40, 2)), 2)
 
+    def test_codex_three_panes(self):
+        """39 列的窗格只够写三行、每行 35 格。额度、倒计时和费用不能被挤到第四行。"""
+        _, own, rules, _ = self.cases[0]
+        u = dict(model="GPT-6.3-Astra", effort="high", level=[4, 7], input=27000, cache_read=279000, cache_until=NOW + 1680,
+                 output=3600, speed=28, used=38000, size=475000, cost=[["USD", 0.50]],
+                 quotas=[dict(minutes=10080, left=65, resets_at=NOW + 224400)])
+        for double in (False, True):
+            if double:
+                u["quotas"].insert(0, dict(minutes=300, left=32, resets_at=NOW + 9300))
+            args = F.groups(u, own, rules, True, NOW)
+            for columns in (150, 80, 39, None, 39, 80):
+                for bar in (True, False):
+                    with self.subTest(columns=columns, double=double, bar=bar):
+                        rows = F.codex_rows(*args, bar=bar, columns=columns, limit=3)
+                        self.assertLessEqual(max(map(F.span, rows)), (columns or 39) - 4)
+                        self.assertEqual(len(rows), 1 if columns == 150 else 2 if columns == 80 else 3)
+                        flat = "".join(text(rows)).replace(" ", "").replace("━", "")
+                        expected = "".join(s[0] for p in (args[0], args[1], F.bars(args[2], 0), args[3]) for s in p)
+                        self.assertEqual(flat, expected.replace(" ", "").replace("━", ""))
+                        last = text(rows)[-1]
+                        self.assertIn("65 2d14h", last)
+                        self.assertIn("≈$0.50", last)
+                        if double:
+                            self.assertIn("32 2h35m", last)
+                        if columns in (39, None):
+                            self.assertEqual(last.count("━"), 6 if bar and not double else 0)
+                        elif bar:
+                            self.assertIn("━━━━", last)
+            # 另有一行 Canary 提醒时，优先保留数字。
+            rows = F.codex_rows(*args, columns=39, limit=2)
+            self.assertEqual(len(rows), 2)
+            self.assertIn("↑27k", text(rows)[0])
+            self.assertIn("≈$0.50", text(rows)[1])
+
+        # 三项都是三位数，费用放不进末行，上移到模型旁边。
+        u.update(used=0, cost=[["USD", 10.50]])
+        for q in u["quotas"]:
+            q["left"] = 100
+        rows = text(F.codex_rows(*F.groups(u, own, rules, True, NOW), columns=39, limit=3))
+        self.assertIn("≈$10.50", rows[0])
+        self.assertIn("100 475k 100 2h35m 100 2d14h", rows[-1])
+
+    def test_codex_limits(self):
+        for u, own, rules, _ in self.cases:
+            rows = F.codex_rows(*F.groups(u, own, rules, True, NOW), columns=39, limit=3)
+            self.assertLessEqual(len(rows), 3)
+            self.assertTrue(all(F.span(r) <= 35 for r in rows), text(rows))
+
 
 class Home(unittest.TestCase):
     def setUp(self):
@@ -372,7 +420,7 @@ class Entries(Home):
         self.assertEqual(json.loads(body())["children"], [])
 
     def test_codex_shared(self):
-        """由各窗格共用的后台服务启动：不在终端里，环境变量是别的窗格的。凭会话编号认，折行交给 Codex。"""
+        """共用后台的环境变量是别的窗格的。凭会话编号认，没拿到列数时由 Codex 合行。"""
         self.settings["agents"]["codex"]["show"].update(five_hour=False, week=False)
         self.write(".local/state/rex-agent-dash/settings.json", self.settings)
         self.write(".codex/sessions/2026/12/23/rollout-2026-12-23T00-00-00-%s.jsonl" % SID, json.dumps(
@@ -410,6 +458,15 @@ class Entries(Home):
         self.assertEqual(body()["children"], [])
         self.beside()
         self.assertEqual(len(body()["children"]), 3)
+        # 共用后台也能按标题里的会话编号找宽度。换宽度无须重启，不借用别的会话。
+        def resize(widths):
+            self.write(".local/state/rex-agent-dash/columns.json", widths)
+            return body()
+        self.assertEqual(resize({SID[:29]: 150})["type"], "col")
+        self.assertEqual(len(body()["children"]), 1)
+        self.assertGreater(len(resize({SID[:29]: 39, SID: 150})["children"]), 1)
+        self.assertEqual(len(resize({SID[:29]: 150})["children"]), 1)
+        self.assertEqual(resize({"": 150, "other": 150, SID[:29]: "wide"})["type"], "row")
 
 
 class Takeover(Home):

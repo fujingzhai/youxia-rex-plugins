@@ -36,6 +36,9 @@ TONE = 300          # 多久看一次主题换没换深浅
 GAP = 3             # 两组之间隔几列
 LONGEST = 12        # 余量的线条最长几格
 NARROW = 72         # 不知道窗格多宽时按这个算
+CODEX_ROWS = 3      # Codex 底部最多四行，留一行给快捷键提示
+CODEX_INSET = 4     # 左右各空两列
+CODEX_NARROW = 39   # 连 Rex 也查不到宽度时，按三等分的窄窗格排，再让 Codex 合行
 AGENT = os.getppid()      # 起本程序的那个 agent
 
 
@@ -169,11 +172,11 @@ def groups(u, own, rules, dark, now):
     return model, nums, [(g, dim, track) for g in gauges], money
 
 
-def bars(gauges, long):
+def bars(gauges, long, gap=2):
     """几项余量写成一段，long 是线条的长度，0 是只写数字。"""
     out = []
     for (name, value, color, note), dim, track in gauges:
-        out += [("  ", None)] if out else []
+        out += [(" " * gap, None)] if out else []
         out += [(name + " ", dim)] if name else []
         if long:
             on = max(1 if value else 0, math.floor(long * (value or 0) / 100 + 0.5))
@@ -207,14 +210,16 @@ def pair(model, nums, gauges, money, lengths):
     return out
 
 
-def sizes(model, nums, gauges, money, bar=True):
+def sizes(model, nums, gauges, money, bar=True, *, wide_only=False):
     """从宽到窄的几种排法。只在组与组之间折行：一行 → 前两组一行、后两组一行 → 模型、数据、余量与金额各一行 → 四行 → 只剩余量。"""
     lengths = list(range(LONGEST, 2, -1)) + [0] if bar and gauges else [0]
     tries = [[line([model, spread(nums, 1 + (n > 8)), bars(gauges, n), money])] for n in lengths if n in (0, 4, 6, 8, 10)]
     if model or nums:
-        tries += [pair(model, nums, gauges, money, lengths), pair(model, nums, gauges, money, [0]),
-                  [model] + pair([], nums, gauges, money, lengths), [model] + pair([], nums, gauges, money, [0])]
-    tries += [[model, nums, bars(gauges, 0), money], [bars(gauges, 0)]]
+        tries += [pair(model, nums, gauges, money, lengths), pair(model, nums, gauges, money, [0])]
+    if not wide_only:
+        if model or nums:
+            tries += [[model] + pair([], nums, gauges, money, lengths), [model] + pair([], nums, gauges, money, [0])]
+        tries += [[model, nums, bars(gauges, 0), money], [bars(gauges, 0)]]
     out = []
     for rows in tries:
         rows = [r for r in rows if r]
@@ -224,11 +229,57 @@ def sizes(model, nums, gauges, money, bar=True):
     return out
 
 
-def loose(model, nums, gauges, money, bar=True):
-    """不知道窗格多宽时，分成几组交给 agent 自己折行：[模型, 数据]、一项项余量、金额。线条取多长，看折成两行时哪种最齐。"""
-    lengths = list(range(LONGEST, 2, -1)) if bar and gauges else [0]
-    long = min(lengths, key=lambda n: abs(span(line([bars(gauges, n), money])) - span(line([model, nums]))))
-    return [merge(part) for part in (model, nums) if part], [merge(bars([g], long)) for g in gauges], merge(money)
+def codex_rows(model, nums, gauges, money, bar=True, *, columns, limit):
+    """Codex 超出行数会把后面的内容整个截掉。优先按原样排一两行，窄时让余量和金额共用一行。"""
+    room = (columns or CODEX_NARROW) - CODEX_INSET
+    if columns:
+        wide = pick(sizes(model, nums, gauges, money, bar, wide_only=True), room, limit)
+        if wide:
+            return wide
+
+    # 带供应商的长型号先省掉档位条的连线，超长的用量行先去掉项目间的空格。
+    if span(model) > room:
+        model = [s for s in model if s[0] not in ("━", "─")]
+    if span(nums) > room:
+        nums = spread(nums, 0)
+    upper = [p for p in (model, nums) if p]
+    # 有 Canary 提醒时只剩两行。先尝试合并相邻两组，实在放不下时优先保留数字。
+    if len(upper) == limit and (gauges or money):
+        rest = line([nums, bars(gauges, 0, 1), money], 1)
+        if span(line(upper, 1)) <= room:
+            upper = [line(upper, 1)]
+        elif span(rest) <= room:
+            return [merge(model), merge(rest)]
+        else:
+            upper = [nums]
+
+    # 先缩短线条，还是挤就收紧间距，最后才去掉线条。每条线后还要留一格。
+    best = None
+    for gap, between in ((2, GAP), (2, 2), (1, 1)):
+        lower = line([bars(gauges, 0, gap), money], between)
+        spare = room - span(lower)
+        if spare < 0:
+            continue
+        if best is None:
+            best = lower
+        if bar and gauges and spare >= 4 * len(gauges):
+            n = min(LONGEST, spare // len(gauges) - 1)
+            best = line([bars(gauges, n, gap), money], between)
+            break
+    if best is not None:
+        return [merge(r) for r in upper + [best] if r]
+
+    # 倒计时、余额或金额太长时，在各项余量之间折行。金额也可挪到前面仍有空位的一行。
+    rows = []
+    for part in filter(None, upper + [bars([g], 0) for g in gauges] + [money]):
+        places = range(len(rows) - 1, -1, -1) if part is money else [len(rows) - 1]
+        for i in places:
+            if i >= 0 and span(rows[i]) + 1 + span(part) <= room:
+                rows[i] = line([rows[i], part], 1)
+                break
+        else:
+            rows.append(part)
+    return [merge(r) for r in rows[-limit:]]
 
 
 def merge(row):
@@ -478,16 +529,34 @@ TOOL = {"name": "statusline", "title": "rex-agent-dash", "description": "Termina
         "inputSchema": {"type": "object", "properties": {}}, "_meta": {"openai/ui": {"entrypoints": [{"type": "statusline", "resourceUri": URI}]}}}
 
 
-def codex():
-    feeds, name = {}, None
-    try:      # 窗格多宽要问 Codex 所在的终端。各窗格共用的后台服务不在终端里，环境变量也是它启动时那个窗格的，都不能用
-        name = subprocess.run(["/bin/ps", "-o", "tty=", "-p", str(os.getppid())], capture_output=True, text=True, timeout=5).stdout.strip()
+def codex_tty():
+    """父进程是 Codex 客户端时有终端，共用后台时是 ? 或 ??。查不到时稍后再试。"""
+    try:
+        return subprocess.run(["/bin/ps", "-o", "tty=", "-p", str(AGENT)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=2).stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        pass
-    shared = name in ("?", "??")
+        return ""
+
+
+def rex_columns(sid):
+    """共用后台不能信环境里的窗格号。用 Rex 从标题读到的会话编号匹配，同一场开了两处就取较窄的。"""
+    widths = usage.load(path("columns.json"))
+    if not isinstance(widths, dict):
+        return None
+    return min((n for prefix, n in widths.items() if len(prefix) >= 25 and sid.startswith(prefix)
+                and type(n) is int and n > 0), default=None)
+
+
+def codex():
+    feeds, name = {}, codex_tty()
 
     def work():      # 计算放在后台，来取的时候立刻就给
+        nonlocal name
+        retry = time.monotonic() + 2
         while True:
+            if not name and time.monotonic() >= retry:
+                name = codex_tty()
+                retry = time.monotonic() + 10
             for feed in list(feeds.values())[-1:]:
                 if not feed.covered():
                     feed.refresh()
@@ -497,10 +566,12 @@ def codex():
         state = (params.get("_meta") or {}).get("com.openai/codex-statusline-state") or {}
         thread = state.get("thread") or {}
         sid = thread.get("id") or ""
-        if sid not in feeds:
+        tty = name if name not in ("?", "??") else ""
+        block = os.environ.get("REX_BLOCK", "") if tty else ""
+        if sid not in feeds or feeds[sid].block != block:
             feeds.clear()
-            feeds[sid] = Feed("codex", sid, state.get("cwd") or thread.get("cwd") or "", block="" if shared else None)
-        columns = name and not shared and columns_of("/dev/" + name)
+            feeds[sid] = Feed("codex", sid, state.get("cwd") or thread.get("cwd") or "", block=block)
+        columns = (tty and columns_of("/dev/" + tty)) or rex_columns(sid)
 
         def node(kind, children, **props):
             return {"type": kind, "props": {k: v for k, v in props.items() if v is not None}, "children": children}
@@ -508,15 +579,13 @@ def codex():
         def row(part):
             return node("row", [node("text", [t], color=c, weight="bold" if b else None, preserveWhitespace=True) for t, c, b in part], gap=0, wrap="nowrap")
 
-        def flow(items, gap=GAP):      # 一行放不下就折行
-            return node("row", items, gap=gap, rowGap=0, wrap="wrap")
-        if columns:
-            body = node("col", [row(r) for r in pick(feeds[sid].view().get("sizes") or [], columns - 4)], gap=0)
-        else:
-            upper, gauges, money = feeds[sid].view(loose).get("sizes") or ([], [], [])
-            lower = ([flow([row(g) for g in gauges], 2)] if gauges else []) + ([row(money)] if money else [])
-            body = flow([row(part) for part in upper] + ([flow(lower)] if lower else []))
         alert = canary.line(sid, feeds[sid].block, AGENT)
+
+        def arrange(*args, **kwargs):
+            return codex_rows(*args, **kwargs, columns=columns, limit=CODEX_ROWS - bool(alert))
+
+        rows = [row(r) for r in feeds[sid].view(arrange).get("sizes") or []]
+        body = node("col", rows, gap=0) if columns else node("row", rows, gap=GAP, rowGap=0, wrap="wrap")
         if alert:
             body = node("col", [row([alert]), body], gap=0)
         return {"contents": [{"uri": URI, "mimeType": "application/json", "text": json.dumps(body, ensure_ascii=False)}]}

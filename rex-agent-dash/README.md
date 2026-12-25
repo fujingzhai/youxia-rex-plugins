@@ -456,7 +456,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - Pi 压缩对话之后，上下文剩余要等下一次回复才显示。
 - Claude Code 里只要设了 `statusLine` 命令，全屏时没有内容也占着一行，所以用 `"keep"` 保留了自己的底栏时，大纲开着那一行是空的。
 - Codex 的底栏每秒更新一次，大纲打开或收起后，最长一秒才跟着变。
-- Codex 默认让各窗格共用一个后台服务，这时插件不知道窗格多宽，底栏由 Codex 自己折行，两行不一定一样长。
+- Codex 底栏最多用三行，给快捷键提示留一行。窄窗格里会先缩短进度条、收紧间距，放不下时只写数字。共用后台或读不到终端宽度时，插件用标题里的会话编号匹配 Rex 窗格的列数，同一会话打开多次取较窄的。仍取不到时按 39 列排版，由 Codex 合并能放在同一行的内容。
 - 第一次回复之前，Codex 的模型、思考档位和上下文总量按设置文件显示。用命令行参数指定的，要等对话开始后才准。Antigravity、Claude Code 和 Pi 会通过底栏报告当前模型和档位。插件收不到上报时，先按设置显示。
 - 启动 Claude Code 时用 `--autocompact` 或 shell 里的环境变量临时改了自动压缩窗口，插件看不到，仍按设置文件显示。
 - 支持的 agent 或 Rex 改版后，跳转和用量可能失准。Rex 的插件接口目前仍属实验性质。
@@ -927,7 +927,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - After Pi compacts a conversation, the context left is shown again only after the next reply.
 - In Claude Code, a `statusLine` command takes up a row in fullscreen even when it prints nothing, so if you keep your own with `"keep"`, that row is empty while the outline is open.
 - Codex updates its status line once a second, so it can take up to a second to follow when the outline opens or closes.
-- By default all Codex panes share one background service. The plugin then does not know how wide the pane is and leaves the line breaks to Codex, so the two lines may differ in length.
+- The Codex status line uses up to three rows, leaving one for shortcuts. In narrow panes the bars shrink and gaps tighten. When space runs out, only the numbers are shown for the gauges. With a shared daemon or no terminal width, the plugin uses the conversation ID in the title to look up the pane width in Rex. If several panes show the same conversation, the narrowest wins. If neither source provides a width, the plugin lays out the figures for 39 columns and lets Codex combine rows where they fit.
 - Until the first reply, the model, reasoning effort and context size of Codex come from the settings file. Command-line overrides show up once the conversation starts. Antigravity, Claude Code and Pi report their current model and effort through the status line. The plugin falls back to settings until it gets a report.
 - If you change the auto-compact window with `--autocompact` or an environment variable in your shell when starting Claude Code, the plugin cannot see it and goes by the settings files.
 - Jumping and usage figures may become inaccurate after an agent or Rex changes its interface. Rex's plugin API is still experimental.

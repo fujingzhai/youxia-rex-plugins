@@ -39,7 +39,7 @@ for seed = first, first + runs - 1 do
   math.randomseed(seed)
   local R = math.random
   local now, tasks, on, disk, sets = 0, {}, {}, nil, 0
-  local windows, titles, by_user = {}, {}, {}
+  local windows, titles, by_user, widths, columns = {}, {}, {}, {}, {}
   local function spawn(at, f, ...) tasks[#tasks + 1] = { at = at, co = coroutine.create(f), args = { ... } } end
   local function emit(name, block, e)
     for _, f in ipairs(on[name] or {}) do spawn(now + 0.01, f, { session_id = "s", block_id = block }, e or {}) end
@@ -67,6 +67,7 @@ for seed = first, first + runs - 1 do
       local id = "block:" .. ("%04d%04d"):format(i, k)
       windows[i].blocks[k] = { block_id = id, label = "shell", flavor = "com.superlogical.terminal.shell", creator_name = "com.superlogical.terminal" }
       titles[id] = "zsh"
+      widths[id] = 80
     end
     windows[i].blocks[#windows[i].blocks + 1] = { block_id = "outline" .. i, label = "大纲", flavor = "com.youxia.outline.list", creator_name = "com.youxia.outline" }
     windows[i].focused_block_id = windows[i].blocks[1].block_id
@@ -86,9 +87,12 @@ for seed = first, first + runs - 1 do
     rex = {
       on = function(name, f) on[name] = on[name] or {}; table.insert(on[name], f) end,
       after = function(s, f) spawn(now + s, f) end, time = { monotonic = function() return now end },
-      json = { encode = function(t) local c = {}; for k, v in pairs(t) do c[k] = { name = v.name, old = v.old } end; return c end, decode = function(t) return t end },
+      json = { encode = function(t) local c = {}; for k, v in pairs(t) do c[k] = type(v) == "number" and v or { name = v.name, old = v.old } end; return c end, decode = function(t) return t end },
       call = function() nap(); return { sessions = { { session_id = "s" } } } end,
-      block = { call = function(_, _, at) nap(); return { title = titles[at.block_id] } end },
+      block = { call = function(_, method, at)
+        if method == "size" then return { columns = widths[at.block_id] } end
+        nap(); return { title = titles[at.block_id] }
+      end },
       session = {
         view = function() local v = view(); nap(); return v end,
         set_block_label = function(at) nap(); sets = sets + 1; find(at.block_id).label = at.label; emit("session_view_changed") end,
@@ -101,7 +105,9 @@ for seed = first, first + runs - 1 do
       },
     }
     package.loaded["rex-agent-dash.names"], package.loaded["rex-agent-dash.store"] = names, {
-      read = function() return disk end, write = function(_, t) disk = t end }
+      read = function() return disk end, write = function(file, t)
+        if file == "columns.json" then columns = t else disk = t end
+      end }
     assert(loadfile(root .. "/titles.lua"))("rex-agent-dash.titles").start(function(id) return id:find("^outline") and windows[tonumber(id:sub(-1))].blocks[1].block_id or nil end)
   end
   start()
@@ -123,6 +129,12 @@ for seed = first, first + runs - 1 do
     pass(R() * R(0, 2))
   end
   pass(5)
+  local expected = {}
+  for block, title in pairs(titles) do
+    local id = names.split(title)
+    if id then expected[id] = widths[block] end
+  end
+  for _, id in ipairs{ A, B } do check("按会话记列数", columns[id] == expected[id], seed) end
   local function clean(id) for i, t in ipairs(TITLES) do if t == titles[id] then return CLEAN[i] end end end
   for i, w in ipairs(windows) do
     local focus = w.focused_block_id:find("^outline") and w.blocks[1].block_id or w.focused_block_id
@@ -142,6 +154,23 @@ for seed = first, first + runs - 1 do
     before = sets
     for i = 1, 40 do emit("terminal.title_changed", b.block_id, { title = TITLES[2 + i % 2] }); pass(0.1) end
     check("转圈时不改名", sets == before, seed .. " " .. sets - before)
+  end
+  if seed == first then
+    local x, y = windows[3].blocks[1].block_id, windows[3].blocks[2].block_id
+    for block in pairs(titles) do emit("terminal.title_changed", block, { title = "zsh" }) end
+    pass(1)
+    for _, block in ipairs{ x, y } do emit("terminal.title_changed", block, { title = A }) end
+    pass(1)
+    check("同一会话两处打开", columns[A] == 80)
+    for n = 79, 39, -1 do emit("terminal.size_changed", x, { columns = n }) end
+    pass(1)
+    check("拖窄后按较窄处排", columns[A] == 39)
+    emit("terminal.title_changed", x, { title = B })
+    pass(1)
+    check("只换编号不换名字", columns[A] == 80 and columns[B] == 39)
+    emit("block_closed", x)
+    pass(1)
+    check("关窗格不留旧宽度", columns[B] == nil and columns[A] == 80)
   end
 end
 print(count .. " 项，失败 " .. fails)
