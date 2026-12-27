@@ -17,7 +17,7 @@ end
 
 function M.save(who, v)
   if v < MIN or v > MAX then return end
-  store.write("width-" .. who, ("%.4f\n"):format(v))
+  store.later("width-" .. who, ("%.4f\n"):format(v))
 end
 
 return M

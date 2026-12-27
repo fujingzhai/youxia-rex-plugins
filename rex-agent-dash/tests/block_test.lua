@@ -3,9 +3,9 @@
 local root = arg[0]:match("^(.*)/tests/") or "."
 told = {}      -- 写给底栏的
 local store = {
-  write = function(name, text) told[name] = text; return true end,
+  later = function(name, text) told[name] = text end,
   dir = function() return "state" end,
-  read = function(name) return told[name] end, remove = function(name) told[name] = nil end,
+  read = function(name) return told[name] end,
   script = function(name) return name end,
 }
 package.preload["rex-agent-dash.store"] = function() return store end
@@ -15,7 +15,6 @@ end
 local agents, status = require("rex-agent-dash.agents"), require("rex-agent-dash.status")
 local first, runs = tonumber(arg[1]) or 1, tonumber(arg[2]) or 100
 local fails, count = 0, 0
-local open = io.open
 local shown = {}
 local function check(name, ok, info)      -- 同一类失败只列三个，后面是场次种子
   count = count + 1
@@ -77,10 +76,7 @@ local function world(seed)
   W.set = agents.resolve{ time = seed % 4 ~= 0, gauge = ({ "ring", "cells", "text" })[seed % 5] or "ring", show = seed % 7 ~= 0,
     lines = 1 + seed % 3, count = seed % 5 ~= 1, arrows = seed % 6 ~= 1, quota = seed % 2 == 0 and "used" or "left" }
   if seed % 11 == 0 then W.set.claude.show.workspace = false end
-  io.open = function(path, ...)      -- 会话记录的大小
-    if path ~= "假记录" then return open(path, ...) end
-    return { seek = function() return W.size end, read = function() return "" end, close = function() end }
-  end
+  io.open = function(path) check("窗格里不许自己读写文件", false, path) end      -- 磁盘忙时会超时，见 block.lua 的 look
   rex = {
     settings = { python = "python3", agents = W.set }, tui = { style = function() return style end },
     text = { width = wide, wrap = function(s, w) return dofile(root .. "/fold.lua").fold(s, w, 9, wide) end },
@@ -94,7 +90,21 @@ local function world(seed)
     on = function(name, f) W.on[name] = W.on[name] or {}; table.insert(W.on[name], f) end,
     exec = function(argv, opts)
       if argv[1] == "/usr/bin/defaults" then nap(0.01); return { ok = true, stdout = W.hover and "1\n" or "0\n" } end
-      if argv[1] == "/bin/mkdir" then return { ok = true } end
+      if argv[1] == "/usr/bin/stat" then
+        local out = {}
+        for i = 5, #argv do
+          local path = argv[i]
+          local mark = path == "假记录" and W.size or told[path:gsub("^state/", "")]
+          if mark then out[#out + 1] = ("%d %s %s\n"):format(tonumber(mark) or 1, tostring(mark):gsub("%s", ""), path) end
+        end
+        nap(W.slow or 0.002)
+        if W.slow then return { code = -1, timed_out = true, stdout = "" } end
+        return { code = #out == #argv - 4 and 0 or 1, stdout = table.concat(out) }
+      elseif argv[1] == "/bin/cat" then
+        local text = told[argv[2]:gsub("^state/", "")]
+        nap(0.002)
+        return { ok = text ~= nil, stdout = text or "" }
+      end
       if argv[3] == "renew.py" then return { code = told["open.json"] == opts.stdin and 0 or 3 } end
       if tostring(argv[3]):find("click.py", 1, true) then W.clicked = true; nap(0.05); return { ok = true, stdout = "stale\n" } end
       local list, size, sid = W.prompts, W.size, W.told or W.sid
@@ -305,11 +315,33 @@ for seed = 1, 30 do
   pass(150)
   check("撤回到开头重说 " .. seed, listed(1), #self.cache.prompts)
 end
+-- 磁盘卡住，文件问不出来：大纲照旧，不清空也不乱算；缓过来就跟上
+for seed = 1, 8 do
+  local W, self, pass = talk(seed)
+  local u, reads, exec = self.cache.usage, 0, rex.exec
+  rex.exec = function(argv, opts)
+    if argv[3] == "collect.py" or argv[3] == "usage.py" then reads = reads + 1 end
+    return exec(argv, opts)
+  end
+  W.slow, W.prompts, W.size = 5, { "先看第一件事", "再看第二件事", "又问一句" }, 3
+  pass(30)
+  check("卡住时照旧 " .. seed, #self.cache.prompts == 2 and self.cache.usage == u and reads == 0 and not W.closed, reads)
+  W.slow = nil
+  pass(150)
+  check("缓过来就跟上 " .. seed, #self.cache.prompts == 3 and (not u or self.cache.usage.input == 3), #self.cache.prompts)
+end
+
 -- 换对话时最下面的用量不晃：该有的几样一样不少；以前算过的直接写上，不等重算
 for seed = 1, 12 do
   local W, self, pass = talk(seed)
   local kept = { workspace = "AI-Space", model = "Opus 5.6", effort = "xhigh", level = { 4, 5 }, input = 5, output = 6, cache_read = 7, used = 8, size = 400000,
     cost = { { "CNY", 9 } }, spend = { { 1 } }, cache_lasts = true, quotas = { { left = 50, minutes = 300 } } }
+  while self.cache.measuring do pass(0.1) end      -- 等手上这次算完，不然会盖掉下面写的
+  local exec = rex.exec
+  rex.exec = function(argv, opts)
+    if argv[3] == "usage.py" then rex.sleep(0.05) end      -- 重算的结果不会赶在检查之前到
+    return exec(argv, opts)
+  end
   self.cache.usage = kept
   local known = seed % 2 == 0
   local name = ("usage/claude-%08x-0000-0000-0000-000000000000.json"):format(W.sid + 1)
@@ -418,11 +450,11 @@ end
 -- 所有大纲共用一次定时更新。磁盘慢时仍能开关大纲，旧状态不能盖掉新状态。
 do
   local W, self, types, run, pass = world(4)
-  local write, exec = store.write, rex.exec
+  local later, exec = store.later, rex.exec
   local writes, beats, delay, timeout = 0, 0, 0, false
-  store.write = function(name, text)
+  store.later = function(name, text)
     if name == "open.json" then writes = writes + 1 end
-    return write(name, text)
+    return later(name, text)
   end
   rex.exec = function(argv, opts)
     if argv[3] ~= "renew.py" then return exec(argv, opts) end
@@ -460,7 +492,7 @@ do
   local empty = told["open.json"]
   pass(40)
   check("最后一个关闭后立即清空，停止续期", empty == '{"panes":{}}\n' and beats == 5 and writes == initial + 4)
-  store.write, rex.exec = write, exec
+  store.later, rex.exec = later, exec
 end
 
 -- 告诉底栏大纲开没开：对话放大着、窗格太矮、大纲关了，都不算开着
@@ -645,7 +677,7 @@ for seed = 1, 12 do
   check("文件还在", told.news)
   W.view.active_window_id = "这个"
   wait(60, true, "看见以后再留一阵")
-  check("说过了，重新载入不再说", told.news == nil or select(1, says()) == "出错", told.news)
+  check("说过了，重新载入不再说", (told.news or "") == "" or select(1, says()) == "出错", told.news)
   wait(260, false, "过一阵撤掉")
   wait(300, false, "不再出现")
 end

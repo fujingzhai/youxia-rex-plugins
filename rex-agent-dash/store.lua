@@ -42,7 +42,30 @@ function M.write(name, text)
   return os.rename(path .. ".new", path) ~= nil
 end
 
-function M.remove(name) os.remove(M.dir() .. "/" .. name) end
+-- 窗格运行中的写入都走这里：排好队由外面的命令写，磁盘再慢也不占窗格的时间（见 block.lua 的 look）。
+-- 同名的只写最新一份，没写成过几秒再试
+local SAVE = 'mkdir -p "$1" && cat > "$1/$2.new" && mv -f "$1/$2.new" "$1/$2"'
+local AGAIN, STUCK = 5, 30
+local queue, busy = {}, 0      -- busy：到这个时刻还没写完，就当那次出了错，另起一次
+local function flush()
+  local now = rex.time.monotonic
+  while next(queue) do
+    busy = now() + STUCK
+    local name, text = next(queue)
+    local r = rex.exec({ "/bin/sh", "-c", SAVE, "sh", M.dir(), name }, { stdin = text, timeout = 10 })
+    if not (r and r.ok) then rex.after(AGAIN, flush); return end
+    if queue[name] == text then queue[name] = nil end      -- 写的工夫里又有新的，接着写
+  end
+  busy = 0
+end
+
+function M.later(name, text)
+  queue[name] = text
+  local now = rex.time.monotonic()
+  if now < busy then return end
+  busy = now + STUCK
+  rex.after(0, flush)
+end
 
 -- 0.11 以前插件叫 rex-session-outline，文件夹还没有就把旧的改名接着用
 os.rename(home() .. "/rex-session-outline", M.dir())

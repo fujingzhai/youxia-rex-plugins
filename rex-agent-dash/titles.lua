@@ -27,7 +27,7 @@ local function publish()
       local n = widths[block]
       if n and n > 0 then columns[id] = math.min(columns[id] or n, n) end
     end
-    store.write("columns.json", rex.json.encode(columns))
+    store.later("columns.json", rex.json.encode(columns))
   end)
 end
 
@@ -56,7 +56,7 @@ local function put(id, label, name, plain, reset, set)
   if name == (had and had.name) or not had and not plain then return end
   given[id] = name and { name = name, old = had and had.old or label } or nil
   set(name or reset or had.old)
-  store.write(FILE, rex.json.encode(given))
+  store.later(FILE, rex.json.encode(given))
 end
 
 local function visit(session_id, beside)

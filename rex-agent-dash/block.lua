@@ -15,8 +15,11 @@ local titles = require(NAME .. ".titles")
 local always = SET.always_open and require(NAME .. ".always") or nil
 
 local PYTHON = SET.python or "python3"
+local COLLECT, USAGE = store.script("collect.py") or "collect.py", store.script("usage.py") or "usage.py"
+local RENEW, CLICK = store.script("renew.py"), store.script("click.py")
 local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
 local CHECK = 1.2        -- 多久查一次有没有换对话、有没有新提问
+local FRESH = 0.6        -- 这么短的时间里刚看过文件，就不再看
 local SOON = { 0, 0.1, 0.25, 0.5 }      -- agent 一有动静，隔这几个时刻各看一眼，不等上面两样
 local HOLD = 2           -- agent 忙完、窗格改大小后的几秒里画面会重排，不凭它断定换了对话
 local DOUBT = 5          -- 凭画面断定换了对话，过这么久还对不上，就当看错了
@@ -45,28 +48,59 @@ local PROGRAMS = {
   { "agy", "antigravity" }, { "antigravity", "antigravity" }, { "pi", "pi" },
 }
 
-local function size_of(path)
-  local f = path and io.open(path, "rb")
-  if not f then return nil end
-  local n = f:seek("end")
-  f:close()
-  return n
+local outlines = {}      -- 开着的大纲，按窗格编号
+
+-- 底栏给这个窗格记的对话编号存在哪
+local function seat(self) return store.dir() .. "/seats/" .. self.options.from:gsub("^block:", "") .. ".json" end
+
+local function watched(self)
+  local c, list = self.cache, { seat(self) }
+  list[#list + 1] = c.path
+  list[#list + 1] = c.left and c.left.path
+  for _, path in ipairs(c.meter and c.meter.watch or {}) do list[#list + 1] = path end
+  return list
 end
 
--- 文件变没变：看大小；小文件会原地改写，连内容一起比
-local function trace(paths)
+-- 看看文件变没变：路径 → { size, mark }，没有这个文件是 false，还没问过是 nil。没问成就整个返回 nil，留到下一轮。
+-- Rex 限每次回调 1 秒，超时就在窗格里挂上红框，直到重新载入；等外面的命令不算在内。
+-- 磁盘忙时开一个文件也可能超过 1 秒，所以窗格里不直接读写文件。各个大纲要看的一次问完，省得各起一个进程
+local seen, asked = {}, -FRESH
+local function look(self, fresh)
+  local now = rex.time.monotonic()
+  local known = not fresh and now - asked < FRESH
+  for _, path in ipairs(watched(self)) do known = known and seen[path] ~= nil end
+  if known then return seen end
+  asked = now
+  local argv, new = { "/usr/bin/stat", "-L", "-f", "%z %i:%Fm %N" }, {}
+  for _, me in pairs(outlines) do
+    for _, path in ipairs(watched(me)) do
+      if new[path] == nil then new[path], argv[#argv + 1] = false, path end
+    end
+  end
+  if #argv == 4 then return new end
+  local r = rex.exec(argv, { timeout = 5 })
+  if not r or r.timed_out or r.code ~= 0 and r.code ~= 1 then return nil end      -- 1 是有的文件不存在
+  for size, mark, path in r.stdout:gmatch("(%d+) (%S+) ([^\n]+)") do new[path] = { size = tonumber(size), mark = size .. ":" .. mark } end
+  if asked == now then seen = new end      -- 等的工夫里别处又问过，以那次为准
+  return new
+end
+
+-- 这几个文件合起来的记号，有一个还没问过就是 nil
+local function trace(files, paths)
   local out = {}
   for i, path in ipairs(paths) do
-    local size, f = size_of(path), nil
-    if size and size < 65536 then f = io.open(path, "rb") end
-    out[i] = (size or "") .. ":" .. (f and f:read("*a") or "")
-    if f then f:close() end
+    if files[path] == nil then return nil end
+    out[i] = files[path] and files[path].mark or ""
   end
   return table.concat(out, "\n")
 end
 
+local function fetch(path)
+  local r = rex.exec({ "/bin/cat", path }, { timeout = 5 })
+  return r and r.ok and r.stdout or nil
+end
+
 -- 哪些对话旁边开着大纲。写给底栏看：开着时它就空出来
-local outlines = {}      -- 开着的大纲，按窗格编号
 local told
 local function tell()
   local panes = {}
@@ -78,18 +112,16 @@ local function tell()
   for from, sid in pairs(panes) do list[#list + 1] = ("%q:%q"):format(from, sid) end
   table.sort(list)
   local text = '{"panes":{' .. table.concat(list, ",") .. "}}\n"
-  if text ~= told then told = store.write("open.json", text) and text or nil end
+  if text ~= told then told = text; store.later("open.json", text) end
 end
 
 -- 所有大纲共用一份 open.json。每轮只更新一次时间，开关、换对话仍由 tell 立即写。
 -- 文件缺失或损坏才补写，超时留到下一轮。检查期间换了对话就丢弃旧结果。
-local renew
 rex.every(ALIVE, function()
   if not next(outlines) and told then return end
   local before = told
-  renew = renew or store.script("renew.py")
-  if before and renew then
-    local r = rex.exec({ PYTHON, "-IS", renew, store.dir() .. "/open.json" }, { stdin = before, timeout = 1 })
+  if before and RENEW then
+    local r = rex.exec({ PYTHON, "-IS", RENEW, store.dir() .. "/open.json" }, { stdin = before, timeout = 1 })
     if r and r.code == 3 and not r.timed_out and before == told then told = nil end
   end
   if not told then tell() end
@@ -141,8 +173,9 @@ local function screen(self)
   return lines, got.content
 end
 
--- 是哪家的哪场对话。Codex 的写在窗格标题里，只有前面一段，也够用了；别家看窗格上报给 Rex 的续接命令，没报的看底栏写来的
-local function identify(self)
+-- 是哪家的哪场对话。Codex 的写在窗格标题里，只有前面一段，也够用了；别家看窗格上报给 Rex 的续接命令，没报的看底栏写来的。
+-- 底栏写来的没读成，返回 false
+local function identify(self, files)
   local c, title = self.cache, agent(self, "title")
   local id = names.split(title and title.title)
   if id and (c.marked == id or kinds.present(self.options.from) == "codex") then
@@ -163,12 +196,17 @@ local function identify(self)
     end
   end
   if sid and who then return who, sid end
-  local text = store.read("seats/" .. self.options.from:gsub("^block:", "") .. ".json")
-  local seat = text and rex.json.decode(text)
-  if seat then
-    local here, _, pid = kinds.present(self.options.from)
-    if here == seat.agent and pid == seat.pid then return seat.agent, seat.sid end
+  local path = seat(self)
+  local at = files[path]
+  if not at then return end
+  if not c.seat or c.seat.mark ~= at.mark then
+    local text = fetch(path)
+    if not text then return false end
+    c.seat = { mark = at.mark, told = rex.json.decode(text) or {} }
   end
+  local s = c.seat.told
+  local here, _, pid = kinds.present(self.options.from)
+  if here and here == s.agent and pid == s.pid then return s.agent, s.sid end
 end
 
 -- 对这家 agent 生效的设置。还没认出是哪家时，只显示工作目录
@@ -195,7 +233,7 @@ end
 
 -- 以前算过的用量：大纲和底栏每次算完都存一份，回到那场对话时先拿来写
 local function saved(who, sid)
-  local text = who and sid and store.read("usage/" .. who .. "-" .. sid .. ".json")
+  local text = who and sid and fetch(store.dir() .. "/usage/" .. who .. "-" .. sid .. ".json")
   local got = text and rex.json.decode(text)
   local u = got and got.status
   return u and u.input and u.spend and got or nil
@@ -211,12 +249,12 @@ end
 
 local measure
 
--- 换成另一场对话，提问待读；sid 为 nil 就是空白对话。画面只变这一次：算过的直接写上，没算过的从零开始，随即去算
-local function turn_to(self, who, sid)
+-- 换成另一场对话，提问待读；sid 为 nil 就是空白对话。画面只变这一次：算过的（old）直接写上，没算过的从零开始，随即去算
+local function turn_to(self, who, sid, old)
   local c = self.cache
   c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
   c.again, c.reading, c.top, c.free, c.open, c.anchor = 0, 0, nil, nil, nil, nil
-  local u, old = c.usage, saved(who, sid)
+  local u = c.usage
   c.meter, c.measuring, c.due = old and { state = old.state, watch = old.watch or {}, at = 0 }, nil, 0
   if old then
     c.usage = old.status
@@ -227,20 +265,32 @@ local function turn_to(self, who, sid)
 end
 
 -- 对话换了或记录变长了，就重读提问
-local function refresh(self)
-  local c, now = self.cache, rex.time.monotonic()
+local function refresh(self, fresh)
+  local c = self.cache
   entitle(self)
-  local who, sid = identify(self)
-  if c.left then
-    if sid == c.left.sid then return end      -- 画面已是新对话，报上来的还是旧的那场
+  local files = look(self, fresh)
+  if not files then return end
+  local who, sid = identify(self, files)
+  if who == false then return end
+  local l = c.left
+  if l then      -- 画面已是新对话，报上来的还是旧的那场
+    local at = l.path and files[l.path]
+    if at and not l.size then l.size = at.size end
+    -- 迟迟没报新编号，画面又不像新对话了，或原来那场还在往下写（如撤回到开头重说），就是没换
+    local wrong = rex.time.monotonic() - l.at > DOUBT and (not c.fresh or at and at.size ~= l.size)
+    if sid == l.sid and not wrong then return end
     c.left = nil
   end
-  if sid ~= c.sid then turn_to(self, who, sid) end
+  if sid ~= c.sid then
+    local was, old = c.sid, saved(who, sid)
+    if c.sid ~= was then return end      -- 等的工夫里又换了，下一轮再看
+    turn_to(self, who, sid, old)
+  end
   if not sid then return end
-  local size = size_of(c.path)
-  if (c.path and size == c.size) or now < c.again or now < c.reading then return end
+  local at, now = c.path and files[c.path], rex.time.monotonic()
+  if c.path and (at == nil or (at and at.size) == c.size) or now < c.again or now < c.reading then return end
   c.reading = now + 20      -- 上一次还没读完就不再读
-  local r, err = rex.exec({ PYTHON, "-I", store.script("collect.py") or "collect.py", who, sid }, { timeout = 15 })
+  local r, err = rex.exec({ PYTHON, "-I", COLLECT, who, sid }, { timeout = 15 })
   if sid ~= c.sid then return end      -- 读的工夫里换了对话
   local took = rex.time.monotonic() - now
   c.reading = 0
@@ -263,7 +313,11 @@ function measure(self)
   if now < (c.measuring or 0) or now < (c.due or 0) then return end
   local m, before = c.meter, nil
   if m then
-    before = trace(m.watch)
+    local files = look(self)
+    now = rex.time.monotonic()
+    if not files or m ~= c.meter or now < (c.measuring or 0) then return end
+    before = trace(files, m.watch)
+    if not before then return end
     if before == m.trace and now < m.at + IDLE and (not c.path or m.path) then return end      -- 上次算的时候还没有记录，现在有了，也要算
   end
   c.measuring = now + 20
@@ -274,7 +328,7 @@ function measure(self)
   local set = own(self)
   local show, command = set.show, set.quota_command
   if c.kind and status.wanted(show) then
-    local r = rex.exec({ PYTHON, "-I", store.script("usage.py") or "usage.py", c.kind, sid or "-" },
+    local r = rex.exec({ PYTHON, "-I", USAGE, c.kind, sid or "-" },
       { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices, cwd = c.cwd,
         quota = show.five_hour or show.week or command and show.balance, command = command, every = set.quota_every } })
     if sid ~= c.sid then return end
@@ -301,7 +355,7 @@ local function tone(self)
   local dark = status.dark(got and got.content)
   if dark == nil or dark == self.cache.dark then return end
   self.cache.dark = dark
-  store.write("tone", dark and "dark" or "light")
+  store.later("tone", dark and "dark" or "light")
 end
 
 -- 凭画面认出刚开了新对话。会话编号要晚一阵才报上来（Codex 最慢），不等它，先把大纲清空
@@ -313,8 +367,12 @@ local function notice(self, lines)
   if c.left then
     if #seek.visible(lines, old.keys, old.who) > 0 then c.left = nil end      -- 又看到原来的提问，看错了
   elseif c.fresh and before == false and c.sid and #c.keys > 0 and c.state ~= "working" and now > (c.hold or 0) then
-    c.left = { sid = c.sid, who = c.who, keys = c.keys, at = now, path = c.path, size = size_of(c.path) }
+    local l = { sid = c.sid, who = c.who, keys = c.keys, at = now, path = c.path }
+    c.left = l
     turn_to(self, nil, nil)
+    local files = look(self, true)      -- 记下这时多大，往后变了就是还在往下写
+    local at = files and l.path and files[l.path]
+    l.size = l.size or at and at.size or nil
   end
 end
 
@@ -334,9 +392,6 @@ local function follow(self)
     notice(self, lines)
     c.at = seek.reading(lines, c.keys or {}, c.who, c.at)
   end
-  -- 迟迟没报新编号，画面又不像新对话了，或原来那场还在往下写（如撤回到开头重说），就是没换
-  local l = c.left
-  if l and rex.time.monotonic() - l.at > DOUBT and (not c.fresh or size_of(l.path) ~= l.size) then c.left = nil end
 end
 
 -- 自己在标签里的处境：对话还在不在旁边、平铺着几个别的窗格、分界在哪
@@ -409,7 +464,7 @@ local function hurry(self)
     self:after(delay, function(me)
       if me.cache.hurry ~= turn then return end
       follow(me)
-      refresh(me)
+      refresh(me, true)
     end)
   end
 end
@@ -463,7 +518,7 @@ local function heard(self)
     end
   elseif now - news.since >= HEARD and not news.kept then
     news.kept = true
-    store.remove("news")
+    store.later("news", "")
   end
 end
 
@@ -487,7 +542,7 @@ function List:create()
       if (r.id or "") == "" then me.cache.state = me.cache.state or r.state end
     end
     me:every(LOOK, follow)
-    me:every(CHECK, refresh)
+    me:every(CHECK, function(m) refresh(m) end)
     me:every(ALIVE, device)
     if me.options.hidden then
       return me:every(SPARE / 5, function(m)
@@ -629,7 +684,7 @@ end
 local function click_again(self)
   local hit = self.cache.hit
   if hit and rex.time.monotonic() - hit < 0.08 then return end      -- 从别的程序点进来时 App 会放行，不用补
-  local path = SET.single_click ~= false and store.script("click.py")
+  local path = SET.single_click ~= false and CLICK
   local size = path and self.cache.frame and agent(self, "size")
   if not (size and size.cell_width_px) then return end
   local got = rex.exec({ PYTHON, "-I", path, tostring(self.cache.frame.w), tostring(self.cache.frame.h),
@@ -915,7 +970,7 @@ rex.after(2, function()
   if left and left ~= "" and #(got.restored or {}) == 0 then table.insert(said, 1, left) end      -- 又还原了，前面的就不用说了
   if #said == 0 then return end
   news = { text = table.concat(said, "；") }
-  store.write("news", news.text)
+  store.later("news", news.text)
 end)
 rex.after(3, tell)      -- 重新载入后，上次没收尾的不算数
 if always then always.start() end

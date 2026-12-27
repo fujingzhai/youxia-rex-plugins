@@ -105,7 +105,7 @@ for seed = first, first + runs - 1 do
       },
     }
     package.loaded["rex-agent-dash.names"], package.loaded["rex-agent-dash.store"] = names, {
-      read = function() return disk end, write = function(file, t)
+      read = function() return disk end, later = function(file, t)
         if file == "columns.json" then columns = t else disk = t end
       end }
     assert(loadfile(root .. "/titles.lua"))("rex-agent-dash.titles").start(function(id) return id:find("^outline") and windows[tonumber(id:sub(-1))].blocks[1].block_id or nil end)
