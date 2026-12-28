@@ -16,15 +16,16 @@ local function fake(prompts, opt)
       at[i] = #doc + 1
       for k, l in ipairs(opt.wrap and opt.wrap[i] or { p }) do doc[#doc + 1] = (k == 1 and opt.mark or "  ") .. l end
     end
-    for n = 1, (opt.gap or 60) + i % 7 do doc[#doc + 1] = n % 5 == 0 and "" or ("  回答 %d 的第 %d 行"):format(i, n) end
+    for n = 1, opt.box and i == #prompts and 0 or (opt.gap or 60) + i % 7 do doc[#doc + 1] = n % 5 == 0 and "" or ("  回答 %d 的第 %d 行"):format(i, n) end
   end
-  local view = HEIGHT - FOOT
+  local view = HEIGHT - (opt.box and #opt.box + 1 or FOOT)      -- box：输入框紧贴着对话，中间只有一行转圈提示
   local last = math.max(0, #doc - view)
   local pos, clock, loaded = last, 0, opt.chunk and last - opt.chunk or 0
   local io = {}
   function io.now() return clock end
   function io.sleep(s) clock = clock + s end
   function io.wheel(up, n)
+    if up ~= io.way then io.way, io.turns = up, (io.turns or 0) + 1 end
     if n > 80 then opt.stuck = true end      -- 一次写入太多会卡死
     if opt.stuck then return end
     n = math.min(n, opt.burst or n)
@@ -44,6 +45,10 @@ local function fake(prompts, opt)
     end
     if opt.rail then for i = 1, view do s[i] = s[i] .. "   " .. (i % 4 == 0 and "━━" or "─") end end
     for i = view + 1, HEIGHT do s[i] = i == HEIGHT and loaded > 0 and "Earlier messages available" or "" end
+    if opt.box then
+      s[view + 1] = "⣾ Working..."
+      for i, l in ipairs(opt.box) do s[view + 1 + i] = l end
+    end
     if opt.hint and pos < last then s[view + 1] = opt.hint end
     if opt.live and pos == last then s[3] = "正在输出 " .. clock end      -- 在底部时画面一直在动
     return s
@@ -141,6 +146,29 @@ for _, a in ipairs{ "claude", "codex", "pi", "antigravity", "claude 有提示", 
   local before = frow(16)
   fio.wheel(false, 40)
   check(a .. " 滚到底部", done and frow(16) == before and fio.now() - t < 5, frow(16) - before)
+end
+
+-- Antigravity 刚发出、还没回答的提问紧贴输入框，上一条的回答又超过一屏：要一次走到，不来回翻
+do
+  local rule = ("─"):rep(80)
+  for name, box in pairs{ ["没有底栏"] = { rule, "> ", rule }, ["有底栏"] = { rule, "> ", rule, "Gemini Neon  ↑0 ↓0" },
+    ["有草稿"] = { rule, "> " .. many[3], "  第二行", rule } } do
+    local opt = { mark = "> ", sticky = true, rows = 3, burst = 5, box = box, hint = "⣾ Working...   ↓ 30 lines · 1 turn" }
+    local fio, frow = fake(many, opt)
+    local view = HEIGHT - #box - 1
+    local got = seek.reading(fio.screen(), keys, "antigravity")
+    check("刚发出的提问认得出 " .. name, frow(16) == view and got.seen and got.from == 16 and got.to == 16 and got.bottom, got.from .. "-" .. got.to)
+    for _, w in ipairs{ 15, 16, 15, 17, 14, 16 } do
+      fio.way, fio.turns = nil, 0
+      local ok, why = seek.run(fio, keys, w, "antigravity", 25)
+      local r = frow(math.min(w, 16))
+      check(("刚发出时去第 %d 条 %s"):format(w, name), ok and r >= 1 and r <= view and (w < 16 or r == view and fio.turns <= 1),
+        ("%s %s 行%s 掉头%d"):format(tostring(ok), tostring(why), r, fio.turns))
+    end
+  end
+  local s = blank()
+  s[HEIGHT - 9], s[HEIGHT - 3], s[HEIGHT - 1] = "──────", "> " .. many[3], rule
+  check("两条横线不一样长就不当输入框", #seek.visible(s, keys, "antigravity") == 0)
 end
 
 local folded = blank()

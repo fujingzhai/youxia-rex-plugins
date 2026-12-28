@@ -17,7 +17,7 @@ local MORE = { codex = "Earlier messages available" }
 -- 右缘可能画着滚动条或刻度轨，会粘在提问行末
 local RAIL = { "─", "━", "▲", "▼", "│", "┃", "█", "▐", "▕", "▓", "░" }
 
-local FOOT = 6      -- 屏幕底部留给输入框的行数，里面的草稿不算提问
+local FOOT = 6      -- 屏幕底部留给输入框的行数，里面的草稿不算提问；Antigravity 另算，见 foot
 local STICKY = 2    -- 顶上这几行可能是吸顶条：只说明正读到哪条，不是原处
 M.TOP = STICKY + 6   -- 跳过去以后，提问停在这几行以内（各家一格滚的行数不同，停得不一样准）
 local LONG = 24     -- 字节数；半句至少这么长才敢按开头比对
@@ -68,10 +68,25 @@ local function body(line, agent)
   return M.canon(line)
 end
 
+-- 屏幕底部有几行是输入框，里面的草稿不算提问。Antigravity 刚发出的提问紧贴着输入框，照固定行数会连它一起略过，
+-- 所以找框上下那两条一样长的横线（下面还可能有几行底栏）；没找到（如开着对话框）仍按固定行数
+local function foot(lines, agent)
+  if agent ~= "antigravity" then return FOOT end
+  local low
+  for i = #lines, math.max(1, #lines - 20), -1 do
+    local rule = lines[i]:gsub("%s+$", "")
+    if rule ~= "" and rule:gsub("─", "") == "" then
+      if low then return rule == low and #lines - i + 1 or FOOT end
+      low = rule
+    elseif not low and #lines - i >= 4 then return FOOT end
+  end
+  return FOOT
+end
+
 -- 屏幕上每一行可能是哪几条提问：{ {row=, cands={序号…}}, … }
 function M.visible(lines, keys, agent)
-  local out = {}
-  for row = 1, #lines - FOOT do
+  local out, last = {}, #lines - foot(lines, agent)
+  for row = 1, last do
     local text = body(lines[row], agent)
     if text and text ~= "" then
       local cands = {}
@@ -84,7 +99,7 @@ function M.visible(lines, keys, agent)
       -- 中英混排的长句会在空格处提前折行，首行太短认不出，接上后两行再比
       if #cands == 0 and #text < LONG and row > 1 then
         local long = text
-        for k = row + 1, math.min(row + 2, #lines - FOOT) do long = long .. M.canon(trim(lines[k])) end
+        for k = row + 1, math.min(row + 2, last) do long = long .. M.canon(trim(lines[k])) end
         if #long >= LONG then match(long) end
       end
       if #cands > 0 then out[#out + 1] = { row = row, cands = cands } end
