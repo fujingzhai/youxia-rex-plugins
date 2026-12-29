@@ -406,7 +406,7 @@ local function around(self)
   local function border(node)      -- 直接把自己分出来的那条分界
     local cut = node and node.split
     if not cut then return nil end
-    if cut.before and cut.after and (cut.before.block_id == self.id or cut.after.block_id == self.id) then return cut end
+    if cut.before and cut.after and (cut.before.block_id == self.id or cut.after.block_id == self.id) then return node end
     return border(cut.before) or border(cut.after)
   end
   for _, w in ipairs(view and view.windows or {}) do
@@ -416,22 +416,26 @@ local function around(self)
         if b.block_id == self.id then mine = true
         else
           if b.block_id == self.options.from then at.from = true end
-          if layer.kind == "tiled" then at.panes = at.panes + 1 end
+          if layer.kind == "tiled" then
+            at.panes = at.panes + 1
+            at.file = at.file or dock.file(layer, b)
+          end
         end
       end
-      if layer.kind == "tiled" then at.cut = border(layer.layout) end
+      if layer.kind == "tiled" then at.parent = border(layer.layout) end
     end
     if mine then
-      at.hidden = w.zoomed_block_id == self.options.from or w.tiled_zoomed_block_id == self.options.from      -- 对话正放大着
+      at.zoom = w.tiled_zoomed_block_id or w.zoomed_block_id
+      at.hidden = at.zoom == self.options.from
       return at
     end
   end
 end
 
 -- 用户拖动了分界就记住新的宽度，停手半秒后存下。恰好对半的是 Rex 均分出来的，不算
-local function remember(self, share)
+local function remember(self, share, ratio)
   local c, old = self.cache, self.state.share or self.options.share
-  if math.abs(share - old) < 0.002 or math.abs(share - 0.5) < 0.0005 then return end
+  if math.abs(share - old) < 0.002 or math.abs(ratio - 0.5) < 0.0005 then return end
   self.state.share = share
   c.drag = (c.drag or 0) + 1
   local turn = c.drag
@@ -441,24 +445,61 @@ local function remember(self, share)
   end)
 end
 
--- 布局一变就看看自己还该不该在：对话关了或挪走了、标签又分了栏，都立刻收起
-local function settle(self)
-  local at, share = around(self), self.options.share
+-- 拖动文件分隔线时，Rex 会同时改变对话和大纲的列数。等布局和终端尺寸都更新再判断。
+local settle
+local function delayed(self)
+  local c = self.cache
+  c.layout_turn = (c.layout_turn or 0) + 1
+  local turn = c.layout_turn
+  self:after(0.25, function(me)
+    if me.cache.layout_turn == turn then settle(me, true) end
+  end)
+end
+
+function settle(self, stable)
+  local at = around(self)
   if not at then return end
-  if not at.from or self.options.side and at.panes > 1 then return leave(self) end
+  if not at.from then return leave(self) end
+  if not self.options.side then return end
+  if at.panes > 1 and not (at.panes == 2 and at.file) then return leave(self) end
   if self.state.settled then self.cache.hidden = at.hidden; tell() end      -- 刚打开时的放大是自己做的，不算
-  local cut = at.cut
-  if not share or not cut or not cut.ratio then return end
-  -- 按实际布局换算，重新载入配置后，已开的大纲可能还在原来那侧
-  local left = cut.before.block_id == self.id
-  if self.state.settled then return remember(self, left and cut.ratio or 1 - cut.ratio) end
-  -- 刚打开时比例若被 Rex 的“自动均分窗格”改掉，就调回来；之后听凭用户自己拖
-  local ratio = left and share or 1 - share
-  if math.abs(cut.ratio - ratio) > 0.02 then
-    rex.session.resize_pane{
-      direction = "horizontal", before_block_id = cut.before.block_id, after_block_id = cut.after.block_id, ratio = ratio,
-    }
+  if at.zoom then return end
+  local parent = at.parent
+  local cut = parent and parent.split
+  if not cut or not cut.ratio or not self.options.share then return end
+  local span = parent.rect and parent.rect[3] or 1
+  local was = self.state.span or self.options.span or 1
+  local changed = math.abs(span - was) > 0.00001
+  self.cache.with_file = at.file ~= nil
+  if (at.file or changed) and not stable then return delayed(self) end
+  local limits = own(self).with_files
+  if at.file and not (self.cache.kind or self.cache.who) then
+    local who = kinds.present(self.options.from)
+    if who and SET.agents[who] then limits = SET.agents[who].with_files end
   end
+  if at.file and not dock.fits(limits, at.file, true) then return leave(self) end
+
+  -- 文件栏开关或变宽时，保持大纲占整个标签的比例。只有单独拖动大纲才记新宽度。
+  local left = cut.before.block_id == self.id
+  local actual = left and cut.ratio or 1 - cut.ratio
+  local share = self.state.share or self.options.share
+  if share >= span then return leave(self) end
+  self.state.span = span
+  local ratio = left and share / span or 1 - share / span
+  local balanced = not self.state.settled and math.abs(actual - 0.5) < 0.0005
+  if (changed or balanced) and math.abs(cut.ratio - ratio) > 0.001 then
+    rex.session.resize_pane{
+      direction = "horizontal", before_block_id = left and self.id or self.options.from,
+      after_block_id = left and self.options.from or self.id, ratio = ratio,
+    }
+    if at.file then delayed(self) end
+    return
+  end
+  if at.file and not self.cache.phone then
+    local size = agent(self, "size")
+    if size and size.columns < limits.min_agent_cols - 1 then return leave(self) end
+  end
+  remember(self, span * actual, actual)
 end
 
 -- 旁边的 agent 有了动静（换对话、开工、停工），马上看几眼：画面和标题会比消息晚一点到
@@ -538,6 +579,7 @@ function List:create()
   if always and self.options.side then always.opened(self.id, self.options.from, self.options.auto) end
   if self.options.title then self:set_title(self.options.title) end
   self:after(1.5, function(me) me.state.settled, me.cache.sized = true, true end)
+  if self.options.side then delayed(self) end
   self:after(0.01, function(me)
     device(me)
     refresh(me)
@@ -712,8 +754,9 @@ end
 
 List.on.resize = function(self)
   self.cache.sized, self.cache.hold = true, rex.time.monotonic() + HOLD
+  if self.cache.with_file then delayed(self) end
 end
-List.on.session_view_changed = settle
+List.on.session_view_changed = function(self) settle(self) end
 List.on.block_closed = function(self, e)
   if e.block_id == self.options.from then leave(self) end
 end

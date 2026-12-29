@@ -138,7 +138,7 @@ local function world(seed)
       elseif name == "program_status" then return { records = { { app = W.codex and "codex" or "claude-code", state = W.state, owner = { pid = 7 } } } }
       elseif name == "process" then return { foreground = { pid = 7, cwd = "/x/AI-Space" } }
       elseif name == "title" then return { title = W.title or "标题" }
-      elseif name == "size" then return { columns = 100, rows = 40, cell_width_px = 16, cell_height_px = 34 }
+      elseif name == "size" then return { columns = W.columns or 100, rows = 40, cell_width_px = 16, cell_height_px = 34 }
       elseif name == "format" then return { content = args.format == "vt" and "" or screen() }
       elseif name == "write" then
         if args.data:find("\27[<64;", 1, true) then W.up = (W.up or 0) + 1 end
@@ -481,6 +481,41 @@ for _, left in ipairs{ true, false } do
   check("只记大纲自身宽度", not resized and tonumber(told["width-codex"]) == 0.27, told["width-codex"])
 end
 
+-- 先有大纲，再把文件栏包在最外层。拖动文件栏不能覆盖用户的大纲宽度。
+for _, reason in ipairs{ "wide", "narrow", "split", "off" } do
+  local W, self, _, run, pass = world(1)
+  W.codex = true
+  local a, b = { block_id = "agent" }, { block_id = "me" }
+  local f = { block_id = "file", flavor = "com.superlogical.viewer.file", rect = { 0, 0, 0.2, 1 } }
+  local cut = { before = a, after = b, ratio = 0.8, direction = "horizontal" }
+  local pair = { split = cut, rect = { 0.2, 0, 0.8, 1 } }
+  local layer = { kind = "tiled", blocks = { f, a, b }, layout = { split = { before = f, after = pair } } }
+  W.view = { windows = { { layers = { layer } } } }
+  rex.session.resize_pane = function(args) cut.ratio = args.ratio end
+  run("create", function() self:create() end)
+  pass(2)
+  check("文件栏打开，大纲占整页两成", math.abs(cut.ratio - 0.75) < 0.0001)
+  told["width-codex"] = nil
+  local function change(n, wait)
+    f.rect[3], pair.rect[1], pair.rect[3] = n, n, 1-n
+    self.on.session_view_changed(self)
+    pass(wait or 0.7)
+  end
+  change(0.4, 0.05)
+  change(0.15)
+  check("拖动经过超宽区不闪退", not W.closed and not told["width-codex"] and math.abs((1-cut.ratio)*0.85 - 0.2) < 0.0001)
+  cut.ratio = 1 - 0.24 / 0.85
+  change(0.15, 1)
+  check("记住相对整个标签的宽度", tonumber(told["width-codex"]) == 0.24, told["width-codex"])
+  change(0.20)
+  check("文件变宽，保持手调比例", math.abs(cut.ratio - 0.7) < 0.0001)
+  if reason == "wide" then change(0.29)
+  elseif reason == "narrow" then W.columns = 65; self.on.resize(self); pass(0.7)
+  elseif reason == "split" then table.insert(layer.blocks, { block_id = "third" }); change(0.20)
+  else W.set.codex.with_files = false; change(0.20) end
+  check("条件不合就收起 " .. reason, W.closed)
+end
+
 -- 所有大纲共用一次定时更新。磁盘慢时仍能开关大纲，旧状态不能盖掉新状态。
 do
   local W, self, types, run, pass = world(4)
@@ -672,7 +707,7 @@ for seed = 1, 12 do
   local app = { info = { kind = "app", name = "Rex" } }
   local clients = { { info = { kind = "other", name = "Lua plugin agent-dash" } } }
   rex.call = function(name) if name == "session.list_clients" then return { clients = clients } end end
-  W.view = { session_id = "s", active_window_id = "别的", windows = { { window_id = "这个", layers = { { blocks = { { block_id = "me" } } } } } } }
+  W.view = { session_id = "s", active_window_id = "别的", windows = { { window_id = "这个", layers = { { kind = "tiled", blocks = { { block_id = "agent" }, { block_id = "me" } } } } } } }
   rex.after = function(s, f) tasks[#tasks + 1] = { s, f } end
   rex.exec = function(argv, opts)
     if argv[4] ~= "auto" then return exec(argv, opts) end

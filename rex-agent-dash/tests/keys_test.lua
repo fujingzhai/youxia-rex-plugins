@@ -41,7 +41,7 @@ local function world(options)
       if name == "program_status" then return { records = app and { { app = app, owner = { pid = 5 } } } or {} }
       elseif name == "process" then return { foreground = { pid = 5 } }
       elseif name == "format" then return { content = W.screen[args.block_id] or "" }
-      elseif name == "size" then return { columns = 200, rows = 50 }
+      elseif name == "size" then return { columns = W.cols or 200, rows = 50 }
       elseif name == "title" then return { title = "标题" }
       elseif name == "input" then W.passed[#W.passed + 1] = args.block_id .. " " .. args.parts[1].key end
       return {}
@@ -177,6 +177,36 @@ split({ side = "left", width = 0.27, always_open = false }, "b", "before", 0.27)
 split({ side = "left", agents = { codex = { side = "right", width = 0.31 } } }, "b", "after", 0.69)
 split({ agents = { claude = { side = "left" } } }, "a", "before", 0.2)
 split({ side = "left" }, "sh", "before", 0.2)
+
+-- 文件在外侧，Dash 始终从对话旁边分出，实际宽度相对整个标签。
+local function files(opts, fraction, right, flavor, cols, height)
+  local w = world(opts)
+  w.panes, w.info.f, w.cols = { b = "codex", f = false }, { flavor = flavor or "com.superlogical.fs.browser" }, cols
+  local b = { block_id = "b", rect = { right and 0 or fraction, 0, 1-fraction, 1 } }
+  local f = { block_id = "f", rect = { right and 1-fraction or 0, 0, fraction, height or 1 } }
+  w.layout = { split = { before = right and b or f, after = right and f or b } }
+  w.press("", "b")
+  return w
+end
+for _, right in ipairs{ false, true } do
+  for _, side in ipairs{ "left", "right" } do
+    local w = files({ side = side }, 0.2, right)
+    local a = w.split
+    check("20/60/20", a and a.anchor_id == "b" and a.ratio == (side == "left" and 0.25 or 0.75)
+      and a.layout.options.share == 0.2 and a.layout.options.span == 0.8 and not w.asked.f)
+  end
+end
+local custom = { with_files = { max_width = 0.3 }, agents = { codex = { width = 0.14, with_files = { min_agent_cols = 60 } } } }
+local open = files(custom, 0.3, true, "com.superlogical.viewer.file", 75)
+check("继承全局上限，单设列数和大纲宽度", open.split and math.abs(open.split.ratio - 0.8) < 0.0001)
+check("列数不足则浮出", files(custom, 0.3, false, nil, 74).bounds)
+check("关掉兼容后浮出", files({ with_files = false }, 0.2).bounds)
+check("文件超宽则浮出", files({ with_files = true }, 0.21).bounds)
+check("上下分栏不能常驻", files({}, 0.2, false, nil, 200, 0.5).bounds)
+check("普通插件不能冒充文件", files({}, 0.2, false, "com.example.other").bounds)
+for _, invalid in ipairs{ 1, { max_width = 0 }, { max_width = 1 }, { min_agent_cols = -1 }, { min_agent_cols = 2.5 }, { bad = true } } do
+  check("拒绝无效的 with_files", not pcall(world, { with_files = invalid }))
+end
 W = world{ side = "left" }
 W.press("", "b")
 check("左侧设置不改变浮出位置", not W.split and W.bounds[1] == (1 - 38 / 200) / 2)

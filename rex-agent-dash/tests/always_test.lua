@@ -175,11 +175,11 @@ local function world(seed)
         for _, w in ipairs(W.windows) do
           if w.id == a.window_id then
             local _, b = W.find(w.focus)
-            if a.zoomed then w.zoomed = W.now end
+            if a.zoom then w.zoomed = W.now end
             local _, held = W.panes(w)
             if held and held.ios and W.now - held.handed > 0.5 then W.jumped = true end
-            if W.trace then print(("%.2f"):format(W.now), "放大", a.zoomed, w.id, w.focus) end
-            w.zoom = a.zoomed and not b.float and w.focus or nil      -- 焦点在浮动窗格上时，放大的是它
+            if W.trace then print(("%.2f"):format(W.now), "放大", a.zoom, w.id, w.focus) end
+            w.zoom = a.zoom and not b.float and w.focus or nil      -- 焦点在浮动窗格上时，放大的是它
             W.changed()
           end
         end

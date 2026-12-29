@@ -1,4 +1,4 @@
--- 常驻：标签里只有一个 agent 窗格时，自动在旁边开着大纲。always_open = false 时不载入。
+-- 常驻：一个本机 agent 可带一个文件边栏。always_open = false 时不载入。
 -- 随插件进程一直运行，靠 Rex 的事件得知变化，不定时查询
 local ROOT = (... or "rex-agent-dash.always"):match("^(.*)%.")
 local dock = require(ROOT .. ".dock")
@@ -65,7 +65,7 @@ end
 
 -- 看一个标签，该开就开、该收就收。动过手就返回 true，手上的视图已经旧了
 local function look_at(session_id, w)
-  local pane, panes, outline = nil, 0, nil
+  local pane, file, outline
   for _, layer in ipairs(w.layers or {}) do
     local tiled = layer.kind == "tiled"
     for _, b in ipairs(layer.blocks or {}) do
@@ -73,13 +73,16 @@ local function look_at(session_id, w)
         if not tiled then return end      -- 已经浮出了一个
         outline = b.block_id
       elseif tiled then
-        if not dock.local_shell(b) then return end
-        pane, panes = b.block_id, panes + 1
+        if dock.local_shell(b) and not pane then pane = b.block_id
+        elseif not file then
+          file = dock.file(layer, b)
+          if not file then return end
+        else return end
       end
     end
   end
   if outline and closed[outline] then return true end      -- 视图比消息旧，重看
-  if panes ~= 1 then return end
+  if not pane then return end
   if outline then owner[outline] = pane
   elseif hidden[pane] then return
   else      -- 刚关或刚开，消息还没到；到了会再来看
@@ -95,7 +98,8 @@ local function look_at(session_id, w)
     local now = rex.time.monotonic()
     local columns = here and away[pane] and returned(session_id, pane)
     if columns then away[pane] = nil end
-    if columns and columns < dock.MAIN then      -- 电脑的窗口放不下
+    local minimum = file and own and own.with_files and own.with_files.min_agent_cols or dock.MAIN
+    if columns and columns < minimum then      -- 电脑的窗口放不下
       leaving[outline] = true
       rex.call("block.close", { session_id = session_id, block_id = outline })
       return true
@@ -119,15 +123,16 @@ local function look_at(session_id, w)
   if not here then agents[pane] = nil; return end
   if not wanted then return end
   -- 焦点在浮动窗格上，或标签正放大着，都先不动；情况一变会再来看
-  if w.focused_block_id ~= pane or w.zoomed_block_id or w.tiled_zoomed_block_id then return end
+  if w.focused_block_id ~= pane and not (file and w.focused_block_id == file.id) then return end
+  if w.zoomed_block_id or w.tiled_zoomed_block_id then return end
   local size = terminal(session_id, pane, "size")
   if not size then return end
   local ios = on_ios(size)
   local phone = ios and size.columns < PHONE
-  local share = dock.share(size.columns, here, own.width, phone)
+  local share, span = dock.share(size.columns, here, own.width, phone, file, own.with_files)
   if not share then return end
   away[pane] = phone or nil
-  if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, own.side, rex.sleep, true, ios) then hidden[pane] = true end
+  if too_often(pane) or not dock.open(session_id, w.window_id, pane, share, own.side, rex.sleep, true, ios, span) then hidden[pane] = true end
   return true
 end
 

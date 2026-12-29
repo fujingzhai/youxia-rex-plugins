@@ -110,8 +110,28 @@ local function command(v, _, where)
   return v
 end
 
+local FILES = { max_width = 0.2, min_agent_cols = 80 }
+local function with_files(v, old, where)
+  if v == false then return false end
+  if v == true then return FILES end
+  if type(v) ~= "table" then fail(where, "要写 true、false 或表") end
+  local out = {}
+  for k, value in pairs(old or FILES) do out[k] = value end
+  for k, value in pairs(v) do
+    if not FILES[k] then fail(where, "里不认识 " .. tostring(k)) end
+    if k == "max_width" then
+      if type(value) ~= "number" or not (value > 0 and value < 1) then fail(where .. ".max_width", "要写大于 0、小于 1 的比例") end
+    elseif type(value) ~= "number" or value % 1 ~= 0 or value < 1 then
+      fail(where .. ".min_agent_cols", "要写正整数")
+    end
+    out[k] = value
+  end
+  return out
+end
+
 -- 每一项：默认值、怎么读
 local OPTIONS = {
+  with_files = { FILES, with_files },
   always_open = { true, flag }, footer = { true, one_of(true, false, "keep") },
   side = { "right", one_of("left", "right") },
   width = { 0.2, function(v, _, where)

@@ -29,7 +29,10 @@ local function look(session_id, block_id)
         if b.block_id == block_id then found.here = b end
         local creator = dock.creator(b)
         if creator then found.open, found.creator = b.block_id, creator
-        elseif layer.kind == "tiled" then found.panes = found.panes + 1 end
+        elseif layer.kind == "tiled" then
+          found.panes = found.panes + 1
+          found.file = found.file or dock.file(layer, b)
+        end
       end
       if layer.kind == "tiled" then found.rect = rect_of(layer.layout, block_id) end
     end
@@ -125,9 +128,9 @@ function M.setup(options)
       if own == false then return end      -- 设成了对这家不起作用
       local size = rex.block.call("com.superlogical.terminal", "size", { block_id = ctx.block_id })
       local cols = size and size.columns or 80
-      local share = dock.share(cols, who, own.width)
-      if at.panes == 1 and at.rect and share then
-        local _, err = dock.open(ctx.session_id, at.window_id, ctx.block_id, share, own.side, rex.sleep)
+      local share, span = dock.share(cols, who, own.width, nil, at.file, own.with_files)
+      if (at.panes == 1 or at.panes == 2 and at.file) and at.rect and share then
+        local _, err = dock.open(ctx.session_id, at.window_id, ctx.block_id, share, own.side, rex.sleep, nil, nil, span)
         if err then error(err, 0) end
         return
       end

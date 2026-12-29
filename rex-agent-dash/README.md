@@ -59,7 +59,7 @@ bottom = "ctrl+alt+right",
 - 屏幕上看得到的提问都高亮；一条都看不到时，高亮正在读的那一条。
 - 每条提问右下方是发送时间：第一条写全年月日，之后只写时刻，换了一天再带上日期。时间取自会话记录，恢复以前的对话也看得到。
 - 有新提问就加进来；开了新对话，大纲随即清空，等着列新的。
-- 关掉对话，或在这个标签里再分栏，大纲自动收起。
+- 关掉对话或再开一个终端，大纲自动收起。旁边可以留一栏文件。
 
 ### 大纲在左还是在右
 
@@ -73,7 +73,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ side = "left" }
 
 ### 浮出显示
 
-标签里已经分了栏，或窗口太窄、放下大纲后对话不足 80 列时，大纲改为浮在 agent 窗格正中，跳转后自动收起。浮出时只列提问，用量在[底栏](#底栏)里；`footer` 设成 `false` 的那家没有底栏，用量仍写在大纲下方。这时也可以用键盘：↑ ↓、Home、End 选择，↵ 跳转，Esc 关闭。
+布局或宽度不适合常驻时，按 ⌥⌘O 可让大纲浮在 agent 窗格正中，跳转后自动收起。浮出时只列提问，用量在[底栏](#底栏)里；`footer` 设成 `false` 的那家没有底栏，用量仍写在大纲下方。这时也可以用键盘：↑ ↓、Home、End 选择，↵ 跳转，Esc 关闭。
 
 ### 常驻显示
 
@@ -83,9 +83,22 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ side = "left" }
 require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 ```
 
-- 只在标签里没有分栏、窗口也够宽时常驻。分栏后大纲收起，分栏关掉后自动回来；分栏期间按 ⌥⌘O 仍可浮出。
+- 单独使用一个终端时，打开大纲需给对话留出 80 列。旁边可以保留一个文件窗格，条件见下文。
 - 自动打开时，键盘焦点和当前标签都不变。
 - 按 ⌥⌘O 或直接关掉大纲后，这个窗格不再自动打开，直到你再按 ⌥⌘O。重新载入 Rex 配置后恢复自动。
+
+### 和文件窗格并排
+
+在标签页最左或最右打开一个占满高度的 Rex 文件管理器或预览器，大纲仍可常驻。默认文件最多占 20%，对话至少留 80 列。文件太宽、窗口太窄，或再开一个平铺窗格时，大纲自动收起，用量回到底栏。恢复到合适的布局后，大纲会自动回来。
+
+文件和大纲的宽度都按整个标签页算。大纲紧挨对话，`side` 决定左右，`width` 是初始宽度，拖动后记住各家自己的宽度。例如文件在左占 30%、大纲在右占 15%，中间的对话占 55%。在现有的 `setup` 中可以这样设置：
+
+```lua
+width = 0.15,
+with_files = { max_width = 0.30, min_agent_cols = 60 },
+```
+
+`max_width` 是允许的文件宽度上限（大于 0、小于 1），不会替你调整文件窗格。`min_agent_cols` 是有文件栏时留给对话的最少列数（正整数）。两项都可省略，也可按 agent 单独指定。`with_files = true` 使用默认值，`false` 恢复一分栏就收起的行为。
 
 ### 在 iPhone 和 iPad 上看
 
@@ -201,7 +214,7 @@ agents = {
 
 ## 底栏
 
-大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。标签分了栏、窗口太窄、大纲被你收起，或 `always_open` 设成了 `false`，都算没开着；正在 iPhone 或 iPad 上看这场对话时，底栏也照常写。
+大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。大纲浮出时，或在 iPhone、iPad 上看这场对话时，底栏也照常写。
 
 如果安装了 [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 或更新的版本，Codex 底栏还会显示本会话待确认的路由告警。即使大纲开着，告警也保留在底栏。无需开启 Canary 的独立底栏。
 
@@ -354,6 +367,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
   bottom = "alt+right",
 
   -- 大纲
+  with_files = { max_width = 0.20, min_agent_cols = 80 },  -- 文件宽度上限和对话最少列数
   always_open = true,      -- 启动 agent 时自动打开，见“常驻显示”
   footer = true,           -- 接管 agent 的底栏；"keep" 保留自己的，false 不接管，见“底栏”
   side = "right",          -- 大纲位置，"left" 或 "right"
@@ -544,7 +558,7 @@ The outline follows the conversation:
 - Every prompt visible on screen is highlighted; when none is, the one you are reading is.
 - The time each prompt was sent appears at its lower right: the first one shows the full date, later ones just the time, and the date again whenever the day changes. It comes from the conversation file, so resumed conversations show it too.
 - New prompts are added as you send them. When you start a new conversation, the outline clears right away and waits for new prompts.
-- It closes by itself when you close the conversation or split the tab again.
+- It closes when you close the conversation or add another terminal. One file pane can stay alongside it.
 
 #### Choosing a side
 
@@ -558,7 +572,7 @@ Run `rex config reload`, then close and reopen any existing outline. Both sides 
 
 #### Floating mode
 
-If the tab is already split, or the window is too narrow to leave the conversation 80 columns, the outline floats in the middle of the agent pane and closes after a jump. A floating outline lists only the prompts, since the usage figures are in the [status line](#status-line); for an agent with `footer = false`, which has none, they stay below the outline. You can also use the keyboard there: ↑ ↓, Home and End to select, ↵ to jump, Esc to close.
+When the layout or window size leaves no room for a docked outline, press ⌥⌘O to float it over the agent pane. It closes after a jump. A floating outline lists only the prompts, since the usage figures are in the [status line](#status-line); for an agent with `footer = false`, which has none, they stay below the outline. You can also use the keyboard there: ↑ ↓, Home and End to select, ↵ to jump, Esc to close.
 
 #### Always open
 
@@ -568,9 +582,22 @@ The outline appears when you start an agent and closes when the agent exits. To 
 require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
 ```
 
-- It stays open only while the tab is not split and the window is wide enough. Splitting the tab closes it, and closing the split brings it back. You can still press ⌥⌘O in a split tab to float it.
+- In a tab with a single terminal, opening the outline requires 80 columns for the conversation. You can also keep one file pane as described below.
 - Opening automatically never changes the keyboard focus or the current tab.
 - If you press ⌥⌘O or close the outline yourself, it no longer opens automatically in that pane until you press ⌥⌘O again. Reloading Rex's config also resets this.
+
+#### Alongside a file pane
+
+The outline can stay open with one full-height Rex file browser or viewer on either edge of the tab. By default the file pane may occupy up to 20% of the tab and the conversation needs at least 80 columns. If the file pane grows too wide, the window gets too narrow or you add another tiled pane, the outline closes and usage moves to the status line. The outline comes back when the layout fits again.
+
+Both widths are fractions of the whole tab. The outline sits next to the conversation on the side specified by `side`. The initial size comes from `width`. Dragging the divider sets a remembered width for that agent. For example, 30% for files on the left and 15% for the outline on the right leave 55% for the conversation. In your existing `setup` table, use:
+
+```lua
+width = 0.15,
+with_files = { max_width = 0.30, min_agent_cols = 60 },
+```
+
+`max_width` sets the upper limit for the file pane (between 0 and 1, exclusive) without resizing it. `min_agent_cols` sets the minimum number of conversation columns (a positive integer) when a file pane is present. Both fields are optional and can be overridden per agent. Set `with_files = true` for the defaults or `false` to close the outline on every split.
 
 #### On iPhone and iPad
 
@@ -686,7 +713,7 @@ The command runs only while an outline is open or the status line shows the figu
 
 ### Status line
 
-While the outline is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The outline counts as not open when the tab is split, the window is too narrow, you closed it, or `always_open` is `false`. The figures also stay in the status line while you are viewing the conversation on an iPhone or iPad.
+While the outline is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The figures stay in the status line while the outline floats or you are viewing the conversation on an iPhone or iPad.
 
 With [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 or later installed, the Codex status line also shows pending routing alerts for this conversation, even when the outline is open. Leave Canary’s standalone status line off.
 
@@ -839,6 +866,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
   bottom = "alt+right",
 
   -- Outline
+  with_files = { max_width = 0.20, min_agent_cols = 80 },  -- file width limit and minimum conversation columns
   always_open = true,      -- open when an agent starts, see "Always open"
   footer = true,           -- take over the agent's status line; "keep" keeps your own, false opts out, see "Status line"
   side = "right",          -- outline position, "left" or "right"
