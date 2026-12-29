@@ -8,7 +8,7 @@ M.LIST = { "claude", "codex", "antigravity", "pi" }
 local APPS = { ["claude-code"] = "claude", codex = "codex", antigravity = "antigravity", pi = "pi" }      -- Rex 里的叫法
 
 -- 只能整体设的几项
-local GLOBAL = { key = true, prev = true, next = true, float = true, single_click = true, prices = true, python = true, agents = true }
+local GLOBAL = { key = true, prev = true, next = true, first = true, bottom = true, float = true, single_click = true, prices = true, python = true, agents = true }
 
 local function fail(where, want) error("rex-agent-dash：" .. where .. " " .. want, 0) end
 
@@ -160,7 +160,7 @@ function M.resolve(options)
   for name in pairs(options) do
     if not GLOBAL[name] and not OPTIONS[name] then fail("不认识的设置", tostring(name) .. "，名称见 README 的「设置」") end
   end
-  for _, name in ipairs{ "key", "prev", "next" } do
+  for _, name in ipairs{ "key", "prev", "next", "first", "bottom" } do
     local key = options[name]
     if key ~= nil and key ~= false and type(key) ~= "string" then fail(name, "要写成快捷键，如 \"alt+cmd+o\"，或写 false") end
   end

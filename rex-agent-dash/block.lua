@@ -3,6 +3,7 @@
 
 local SET = rex.settings or {}
 local NAME = SET.module or "rex-agent-dash"
+local dock = require(NAME .. ".dock")
 local fold = require(NAME .. ".fold")
 local seek = require(NAME .. ".seek")
 local names = require(NAME .. ".names")
@@ -127,8 +128,13 @@ rex.every(ALIVE, function()
   if not told then tell() end
 end)
 
+local legacy = rex.block_type({
+  name = dock.OLD_FLAVOR,
+  title = "对话大纲（旧版兼容）",
+  description = "用于恢复升级前已打开的对话大纲。",
+})
 local List = rex.block_type({
-  name = "com.youxia.outline.list",
+  name = dock.FLAVOR,
   title = "对话大纲",
   description = "当前这场对话的提问，点一条就滚到原处。",
 })
@@ -935,7 +941,10 @@ function List:draw(frame)
   for i, l in ipairs(foot) do frame:print(2, h - #foot + i, l) end
 end
 
--- 插件改名后，用旧名字开着的大纲已经失效，留着只是一块空白。隔一会儿看两次都这样才收掉，常驻的会再开出来
+-- 旧窗格沿用同一套方法和事件，保留原来的 ID、状态和位置。
+for k, v in pairs(List) do legacy[k] = v end
+
+-- 更早改过插件名的版本可能留下失效窗格。隔一会儿看两次都失效才收掉。
 local function sweep(before)
   local dead = {}
   local got = rex.call("session.list", {})
@@ -944,9 +953,10 @@ local function sweep(before)
     for _, w in ipairs(view and view.windows or {}) do
       for _, layer in ipairs(w.layers or {}) do
         for _, b in ipairs(layer.blocks or {}) do
-          if not b.host and b.flavor == "com.youxia.outline.list" then
+          local creator = dock.creator(b)
+          if creator then
             local at = { session_id = s.session_id, block_id = b.block_id }
-            local ok, err = rex.block.call("com.youxia.outline", "about", at)
+            local ok, err = rex.block.call(creator, "about", at)
             if not ok and tostring(type(err) == "table" and err.message or err):find("plugin was removed", 1, true) then
               dead[b.block_id] = true
               if before and before[b.block_id] then

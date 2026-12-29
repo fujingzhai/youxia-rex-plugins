@@ -1,4 +1,4 @@
--- 用假的 Rex 测按键归谁管：⌥↑⌥↓ 和打开大纲。luajit tests/keys_test.lua
+-- 用假的 Rex 测按键归谁管：四个方向键和打开大纲。luajit tests/keys_test.lua
 local root = arg[0]:match("^(.*)/tests/") or "."
 local NAME = "rex-agent-dash"
 local fails, count = 0, 0
@@ -28,7 +28,8 @@ local function world(options)
     call = function(name, args) if name == "block.close" then W.outlines[args.block_id] = nil end return {} end,
     block = { call = function(creator, name, args)
       local o = W.outlines[args.block_id]
-      if creator == "com.youxia.outline" then
+      if creator == "com.youxia.agent-dash" or creator == "com.youxia.outline" then
+        check("按窗格所在版本调用方法", creator == (o and o.legacy and "com.youxia.outline" or "com.youxia.agent-dash"))
         if not o then return nil, "没有了" end
         if name == "about" then return { from = o.from, who = W.kind } end
         W.calls[#W.calls + 1] = name .. " " .. o.from .. (o.hidden and " 隐形" or "")
@@ -53,10 +54,11 @@ local function world(options)
           local info = W.info[id] or {}
           blocks[#blocks + 1] = { block_id = id, flavor = info.flavor or "com.superlogical.terminal.shell", host = info.host }
         end
-        for id, o in pairs(W.outlines) do if not o.hidden then blocks[#blocks + 1] = { block_id = id, flavor = "com.youxia.outline.list" } end end
+        for id, o in pairs(W.outlines) do if not o.hidden then blocks[#blocks + 1] = { block_id = id, flavor = o.legacy and "com.youxia.outline.list" or "com.youxia.agent-dash.list" } end end
         return { windows = { { window_id = "w", layers = { { kind = "tiled", blocks = blocks, layout = W.layout } } } } }
       end,
       new_block = function(a)
+        check("后台用新类型", a.flavor == "com.youxia.agent-dash.list")
         W.made = W.made + 1
         if W.during then local f = W.during; W.during = nil; f() end
         return { block_id = made(a.options) }
@@ -67,7 +69,7 @@ local function world(options)
   }
   assert(loadfile(root .. "/init.lua"))(NAME).setup(options)
   function W.press(name, block) W.calls, W.passed = {}, {}; actions["agent_dash" .. name]({ session_id = "s", block_id = block }) end
-  function W.key(key, block) return W.bindings[key]({ session_id = "s", block_id = block }) end
+  function W.key(key, block, action) return W.bindings[key]({ session_id = "s", block_id = block }, { action = action }) end
   function W.got() return table.concat(W.calls, ",") .. "|" .. table.concat(W.passed, ",") end
   W.made_outline = made
   return W
@@ -93,6 +95,24 @@ check("关掉的 agent 不开大纲", next(W.outlines) ~= nil and W.bounds == ni
 check("自定义模式使用具名动作", world{ prev = "nav/k" }.bindings["nav/k"] == "agent_dash_prev")
 
 W = world{}
+check("首尾共用后台大纲", W.key("alt+left", "b") and W.key("alt+right", "b") and W.made == 1 and W.got() == "first b 隐形,bottom b 隐形|", W.got())
+check("长按不反复跳转", W.key("alt+left", "b", "repeat") and #W.calls == 2)
+check("普通终端保留左右键", not W.key("alt+left", "sh") and not W.key("alt+right", "sh", "repeat"))
+W = world{ first = "ctrl+alt+left", bottom = false }
+check("首尾分别改键或关闭", not W.bindings["alt+left"] and not W.bindings["alt+right"] and W.key("ctrl+alt+left", "a"))
+W.press("_bottom", "a")
+check("关闭绑定仍可用命令", W.got() == "bottom a 隐形|", W.got())
+check("首尾只允许快捷键或 false", not pcall(world, { first = 1 }) and not pcall(world, { bottom = true }))
+for _, legacy in ipairs{ true, false } do
+  W = world{}
+  local id = W.made_outline{ from = "a", legacy = legacy }
+  check("从对话和侧栏跳转", W.key("alt+left", "a") and W.key("alt+right", id) and W.got() == "first a,bottom a|", W.got())
+  check("不同对话用自己的后台大纲", W.key("alt+left", "b") and W.calls[3] == "first b 隐形")
+  W.press("", "a")
+  check("收起新旧大纲", not W.outlines[id])
+end
+
+W = world{}
 W.during = function() W.press("_prev", "a") end      -- 第一下还没起好，第二下又来了
 W.press("_prev", "a")
 check("连按不会起两个", W.made == 1, W.made)
@@ -106,6 +126,7 @@ for _, id in ipairs{ "b", "c", "d" } do
   W.press("", id)
   check("不动已有大纲 " .. id, W.outlines[o] and not W.bounds)
   check("跨主机和文件块保留按键 " .. id, W.key("alt+up", id) == false and W.key("alt+down", id) == false)
+  check("跨主机和文件块保留左右键 " .. id, not W.key("alt+left", id) and not W.key("alt+right", id))
   check("不查该窗格的本机会话 " .. id, not W.asked[id] and not next(W.calls) and not next(W.passed) and W.made == 0)
 end
 check("大纲和本机终端响应按键", W.key("alt+up", o) and W.key("alt+down", "a") and W.got() == "prev a,next a|", W.got())
@@ -145,6 +166,7 @@ local function split(options, id, side, ratio)
   w.press("", id)
   local a = w.split
   check("手动打开 " .. id .. " " .. side, a and a.side == side and math.abs(a.ratio - ratio) < 1e-9)
+  check("分栏用新类型", a and a.layout.flavor == "com.youxia.agent-dash.list")
   check("分栏保留焦点和来源", a and a.focus == false and a.anchor_id == id and a.layout.options.from == id)
   check("用内置定时等待还原分栏", w.nap == 0.15)
   w.press("", id)

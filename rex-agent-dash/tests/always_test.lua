@@ -2,7 +2,7 @@
 -- luajit tests/always_test.lua [起始种子] [场数]
 local root = arg[0]:match("^(.*)/tests/") or "."
 local first, runs = tonumber(arg[1]) or 1, tonumber(arg[2]) or 300
-local OUTLINE, SHELL = "com.youxia.outline.list", "com.superlogical.terminal.shell"
+local OUTLINE, SHELL = "com.youxia.agent-dash.list", "com.superlogical.terminal.shell"
 local fails, count, shown = 0, 0, {}
 local WIDE, KIND = { claude = 0.4, codex = 0.25, pi = 0.15 }, { ["claude-code"] = "claude", codex = "codex", antigravity = "antigravity", pi = "pi" }
 local docked, handed, folded = 0, 0, 0      -- 开过几次、在手机上开过几次、回到电脑后收起几次

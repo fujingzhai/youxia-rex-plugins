@@ -69,7 +69,7 @@ for seed = first, first + runs - 1 do
       titles[id] = "zsh"
       widths[id] = 80
     end
-    windows[i].blocks[#windows[i].blocks + 1] = { block_id = "outline" .. i, label = "大纲", flavor = "com.youxia.outline.list", creator_name = "com.youxia.outline" }
+    windows[i].blocks[#windows[i].blocks + 1] = { block_id = "outline" .. i, label = "大纲", flavor = "com.youxia.agent-dash.list", creator_name = "com.youxia.agent-dash" }
     windows[i].focused_block_id = windows[i].blocks[1].block_id
   end
   local function find(id) for _, w in ipairs(windows) do for _, b in ipairs(w.blocks) do if b.block_id == id then return b end end end end

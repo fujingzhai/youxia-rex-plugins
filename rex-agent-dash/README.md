@@ -38,19 +38,20 @@ rex config check && rex config reload
 | 点一条提问 | 对话滚到那里，键盘仍留在对话 |
 | 右键点一条提问 | 原地展开全文（最多 1200 字），再右键收起 |
 | ⌥↑、⌥↓，或点 ▲、▼ | 跳到上一条、下一条；已在最后一条时，⌥↓ 滚到最底部。大纲没开着、标签分了栏时，这两个键照样能用 |
+| ⌥←、⌥→ | 跳到第一条提问、回到对话底部。大纲收起或标签分栏时也能用 |
 | 滚轮 | 翻看列表 |
 | 拖动大纲与对话的分界 | 调整宽度，以后打开时沿用。各家 agent 分别记住 |
 
 大纲读取本机的会话记录。用 `rex split -H` 把远程终端放在同一标签时，只有本机终端能打开本机大纲。文件管理器和预览器保留各自的按键。
 
-Rex Server 1.1.0-preview.4 起，可以给大纲单独绑键。下面两行可选，写入 `init.lua` 后只在焦点位于大纲时生效。也可以把动作换成 `com.youxia.outline.prev` 或 `com.youxia.outline.next`。
+要保留 ⌥←、⌥→ 逐词移动光标的习惯，可以在现有的 `setup` 里改键。任一项设为 `false` 即可关闭对应快捷键。
 
 ```lua
-rex.bind("alt+home", "com.youxia.outline.first")
-rex.bind("alt+end", "com.youxia.outline.bottom")
+first = "ctrl+alt+left",
+bottom = "ctrl+alt+right",
 ```
 
-脚本可用 `rex block call -b "$outline" first` 跳到第一条提问，用 `rex block call -b "$outline" bottom` 回到对话底部。`$outline` 是 `rex block list` 里 `com.youxia.outline.list` 的窗格编号。
+脚本可用 `rex block call -b "$id" first` 跳到第一条提问，用 `rex block call -b "$id" bottom` 回到对话底部。`$id` 是 `rex block list` 中大纲的窗格编号。新窗格类型为 `com.youxia.agent-dash.list`。Rex Server 1.1.0-preview.4 起也支持单独给大纲绑定动作，例如 `rex.bind("ctrl+alt+f", "com.youxia.agent-dash.first")`。
 
 大纲会跟着对话走：
 
@@ -339,16 +340,18 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
 
 这里 Antigravity 完全不受影响；Pi 要按 ⌥⌘O 才打开大纲，也不显示工作目录；Codex 不显示金额，额度用进度格；其余照默认，额度都写已用。
 
-除了 `key`、`prev`、`next`、`float`、`single_click`、`prices` 和 `python`，其他设置都可以按 agent 分别写。
+除了 `key`、`prev`、`next`、`first`、`bottom`、`float`、`single_click`、`prices` 和 `python`，其他设置都可以按 agent 分别写。
 
 ### 全部设置与默认值
 
 ```lua
 require("youxia-rex-plugins.rex-agent-dash").setup{
-  -- 快捷键。设为 false 则不绑定，可自行绑定动作 agent_dash、agent_dash_prev、agent_dash_next
+  -- 快捷键。设为 false 则不绑定，可自行绑定动作 agent_dash、agent_dash_prev、agent_dash_next、agent_dash_first、agent_dash_bottom
   key = "alt+cmd+o",
   prev = "alt+up",
   next = "alt+down",
+  first = "alt+left",
+  bottom = "alt+right",
 
   -- 大纲
   always_open = true,      -- 启动 agent 时自动打开，见“常驻显示”
@@ -450,7 +453,7 @@ Rex 会吞掉用来切换窗格焦点的那一下点击，所以本来要点两�
 - **窗格布局**：Rex 的 Autobalance Splits 会把新分栏改成对半，但不动正在放大的标签。所以打开大纲时先把标签放大，约 0.2 秒后还原，Rex 的设置不受影响。
 - **Rex 事件**：监听 agent 的状态、标题和续接命令的变化，好及时更新大纲；常驻时还监听窗格的开关和大小变化，用来判断何时打开和收起。
 - **标签和窗格的名字**：标题里带着 Codex 会话编号的，起一个去掉编号的名字，见[怎么认出是哪场对话](#怎么认出是哪场对话)。
-- **不显示的窗格**：大纲没开着时按 ⌥↑、⌥↓，会在后台建一个不放进窗口的大纲来跳转，5 分钟没再按就关掉。
+- **不显示的窗格**：大纲没开着时按任一跳转快捷键，会在后台建一个不放进窗口的大纲来跳转，5 分钟没再按就关掉。
 - **磁盘**：只写 `~/.local/state/rex-agent-dash/`，里面是记住的宽度、给标签和窗格起的名字、各窗格里是哪场对话、最近一次的额度、算好的用量（一个月没变过的会清掉）、Claude Code 每场对话的总额（半年没变过的会清掉），写给底栏看的设置和状态，以及接管底栏前的配置备份。
 - **agent 的配置**：只为接管底栏而改，改哪些见[底栏](#底栏)；`footer = false` 就不改。接管之后，每场对话里有一个 Python 进程或命令负责底栏，随 agent 退出。
 - **你设的命令**：设了 `quota_command` 才会运行，除此之外插件不执行别的外部脚本。
@@ -520,19 +523,20 @@ See the [collection README](../README.md#update) for updating and [Restoring and
 | Click a prompt | Scroll the conversation to it; the keyboard stays with the conversation |
 | Right-click a prompt | Expand its full text in place (up to 1,200 characters); right-click again to collapse |
 | ⌥↑ / ⌥↓, or click ▲ / ▼ | Go to the previous / next prompt; on the last one, ⌥↓ scrolls to the very bottom. Both keys also work when no outline is open and when the tab is split |
+| ⌥← / ⌥→ | Jump to the first prompt or the bottom of the conversation, even with the outline closed or the tab split |
 | Scroll wheel | Scroll the list |
 | Drag the divider | Resize the outline; the width is remembered for each agent |
 
 The outline reads local conversation files. In a tab with remote terminals created by `rex split -H`, only local terminals can open a local outline. The file browser and viewer keep their own keys.
 
-With Rex Server 1.1.0-preview.4 or later, you can bind keys just for the outline. These optional lines in `init.lua` take effect while the outline has focus. You can also bind `com.youxia.outline.prev` or `com.youxia.outline.next`.
+To keep ⌥← and ⌥→ for moving the cursor by word, change the shortcuts in your existing `setup` table. Set either option to `false` to disable that shortcut.
 
 ```lua
-rex.bind("alt+home", "com.youxia.outline.first")
-rex.bind("alt+end", "com.youxia.outline.bottom")
+first = "ctrl+alt+left",
+bottom = "ctrl+alt+right",
 ```
 
-Scripts can run `rex block call -b "$outline" first` to jump to the first prompt and `rex block call -b "$outline" bottom` to return to the bottom of the conversation. Use the block ID for `com.youxia.outline.list` in `rex block list` as `$outline`.
+Use `rex block call -b "$id" first` to jump to the first prompt and `rex block call -b "$id" bottom` to return to the bottom. Find the pane ID with `rex block list`. New panes use `com.youxia.agent-dash.list`. Rex Server 1.1.0-preview.4 and later also support bindings specific to the outline, such as `rex.bind("ctrl+alt+f", "com.youxia.agent-dash.first")`.
 
 The outline follows the conversation:
 
@@ -821,16 +825,18 @@ require("youxia-rex-plugins.rex-agent-dash").setup{
 
 Here Antigravity is left alone; Pi opens the outline only when you press ⌥⌘O and does not show the working directory; Codex hides the cost and draws the limits as cells; everything else is the default, with limits shown as used.
 
-Every setting can be set for each agent except `key`, `prev`, `next`, `float`, `single_click`, `prices` and `python`.
+Every setting can be set for each agent except `key`, `prev`, `next`, `first`, `bottom`, `float`, `single_click`, `prices` and `python`.
 
 #### All settings and their defaults
 
 ```lua
 require("youxia-rex-plugins.rex-agent-dash").setup{
-  -- Shortcuts. false binds nothing; you can bind the actions agent_dash, agent_dash_prev and agent_dash_next yourself
+  -- Shortcuts. Set a key to false to disable its binding. Actions are agent_dash, agent_dash_prev, agent_dash_next, agent_dash_first and agent_dash_bottom
   key = "alt+cmd+o",
   prev = "alt+up",
   next = "alt+down",
+  first = "alt+left",
+  bottom = "alt+right",
 
   -- Outline
   always_open = true,      -- open when an agent starts, see "Always open"
@@ -932,7 +938,7 @@ This requires Rex to have the Accessibility permission (System Settings → Priv
 - **Pane layout**: Rex's Autobalance Splits would resize the new split to half, but it leaves a zoomed tab alone. So the tab is zoomed while the outline opens and restored about 0.2 seconds later. Your Rex settings are not touched.
 - **Rex events**: it listens for changes in the agent's status, title and resume command to update the outline promptly. With `always_open` on, it also listens for panes opening, closing and resizing, to decide when to open and close.
 - **Names of tabs and panes**: those whose title carries a Codex conversation ID get a name without it, see [How a conversation is recognized](#how-a-conversation-is-recognized).
-- **A pane you do not see**: when you press ⌥↑ or ⌥↓ with no outline open, an outline that is not placed in any window is created in the background to do the jump. It closes after 5 minutes without another press.
+- **A pane you do not see**: when you use a jump shortcut with no outline open, an outline that is not placed in any window is created in the background to do the jump. It closes after 5 minutes without another press.
 - **Disk**: it writes only to `~/.local/state/rex-agent-dash/`: the remembered widths, the names given to tabs and panes, which conversation each pane holds, the latest limits, the calculated usage (removed after a month without changes), the total cost of each Claude Code conversation (removed after half a year without changes), the settings and state that the status line reads, and backups of the agents' settings from before the takeover.
 - **Agent settings**: they are changed only to take over the status line, see [Status line](#status-line) for what changes, and not at all with `footer = false`. After that, a Python process or command in each conversation takes care of the status line and ends with the agent.
 - **Your command**: it runs only if you set `quota_command`; the plugin runs no other outside scripts.

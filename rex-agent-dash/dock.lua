@@ -3,10 +3,19 @@ local ROOT = (... or "rex-agent-dash.dock"):match("^(.*)%.")
 local names = require(ROOT .. ".names")
 local width = require(ROOT .. ".width")
 
-local M = { FLAVOR = "com.youxia.outline.list" }
+local M = { CREATOR = "com.youxia.agent-dash", LEGACY = "com.youxia.outline" }
+M.FLAVOR = M.CREATOR .. ".list"
+M.OLD_FLAVOR = M.LEGACY .. ".list"
 local MAIN = 80            -- 分出窄栏后，对话至少要留这么多列
 M.MAIN = MAIN
 local SHARE = 0.2          -- 收窄时，窄栏至少留标签宽度的这么多
+
+-- Rex 按原类型恢复窗格，调用旧窗格的方法时也要用它原来的名字。
+function M.creator(b)
+  if b.host then return end
+  if b.flavor == M.FLAVOR then return M.CREATOR end
+  if b.flavor == M.OLD_FLAVOR then return M.LEGACY end
+end
 
 -- 会话记录和底栏状态都在本机。-H 的远端窗格另有文件系统。
 function M.local_shell(b)

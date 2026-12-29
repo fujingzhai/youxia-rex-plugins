@@ -9,7 +9,7 @@ local store = {
   script = function(name) return name end,
 }
 package.preload["rex-agent-dash.store"] = function() return store end
-for _, name in ipairs{ "fold", "seek", "names", "titles", "width", "status", "agents", "panel" } do
+for _, name in ipairs{ "fold", "seek", "names", "titles", "width", "status", "agents", "panel", "dock" } do
   package.preload["rex-agent-dash." .. name] = function() return assert(loadfile(root .. "/" .. name .. ".lua"))("rex-agent-dash." .. name) end
 end
 local agents, status = require("rex-agent-dash.agents"), require("rex-agent-dash.status")
@@ -82,7 +82,12 @@ local function world(seed)
     text = { width = wide, wrap = function(s, w) return dofile(root .. "/fold.lua").fold(s, w, 9, wide) end },
     time = { monotonic = function() return W.now end }, sleep = nap,
     json = { decode = function(x) return x end, encode = function(x) return x end },
-    block_type = function() types = { methods = {}, on = {} }; return types end,
+    block_type = function(options)
+      types = { methods = {}, on = {} }
+      W.types = W.types or {}
+      W.types[options.name] = types
+      return types
+    end,
     layout = {}, client = {}, after = function() end,
     every = function(s, f)
       spawn(W.now + s, function() while true do f(); coroutine.yield(s) end end)
@@ -402,6 +407,8 @@ end
 -- 对话首尾跳转保留大纲，不改变浮出列表原有的 Home、End 选中行为。
 for _, seed in ipairs{ 3, 4 } do
   local W, self, List, run, pass = world(seed)
+  local old = W.types["com.youxia.outline.list"]
+  check("新旧窗格共用事件和跳转", old and W.types["com.youxia.agent-dash.list"] == List and old.methods.first == List.methods.first and old.on.mouse == List.on.mouse and old.create == List.create)
   W.prompts = {}
   for i = 1, 16 do W.prompts[i] = "第 " .. i .. " 件事" end
   run("create", function() self:create() end)

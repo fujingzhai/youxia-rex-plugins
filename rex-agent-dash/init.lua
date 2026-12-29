@@ -27,7 +27,8 @@ local function look(session_id, block_id)
     for _, layer in ipairs(w.layers or {}) do
       for _, b in ipairs(layer.blocks or {}) do
         if b.block_id == block_id then found.here = b end
-        if not b.host and b.flavor == dock.FLAVOR then found.open = b.block_id
+        local creator = dock.creator(b)
+        if creator then found.open, found.creator = b.block_id, creator
         elseif layer.kind == "tiled" then found.panes = found.panes + 1 end
       end
       if layer.kind == "tiled" then found.rect = rect_of(layer.layout, block_id) end
@@ -41,8 +42,8 @@ local function look(session_id, block_id)
 end
 
 -- 大纲对着哪个窗格、那里是哪家 agent
-local function target(outline)
-  local about = rex.block.call("com.youxia.outline", "about", { block_id = outline }) or {}
+local function target(at)
+  local about = rex.block.call(at.creator, "about", { block_id = at.open }) or {}
   return about.from, about.who
 end
 
@@ -50,7 +51,7 @@ end
 local spare, making = {}, {}      -- agent 窗格 → 替它跳转的大纲
 local function stand_in(session_id, from)
   local id = spare[from]
-  if id and rex.block.call("com.youxia.outline", "about", { session_id = session_id, block_id = id }) then return id end
+  if id and rex.block.call(dock.CREATOR, "about", { session_id = session_id, block_id = id }) then return id end
   if making[from] then return nil end      -- 连按时上一下还没起好
   making[from] = true
   local got = rex.session.new_block{
@@ -59,26 +60,29 @@ local function stand_in(session_id, from)
   return spare[from]
 end
 
--- 上一条、下一条，大纲开没开着都行。返回 false 表示这个键不归大纲管：不是 agent、设成了不起作用，或 agent 自己正要用
-local function step(ctx, name, each)
+-- 逐条和首尾跳转共用同一套目标选择。返回 false 时按键留给原程序。
+local function step(ctx, name, each, ev)
   local at = look(ctx.session_id, ctx.block_id)
   if not at then return false end
   local from, outline, known = ctx.block_id, nil, nil
   if at.open then
-    local beside, kind = target(at.open)
+    local beside, kind = target(at)
     if at.open == ctx.block_id then from = beside end
     if from == beside then outline, known = at.open, kind end
   end
   local who = from and agents.present(from, ctx.session_id)
   if not outline and not (who and each[who]) then return false end
   who = who or known
-  if seek.wary(who) then
+  if name == "first" or name == "bottom" then
+    if ev and ev.action == "repeat" then return true end
+  elseif seek.wary(who) then
     local got = rex.block.call("com.superlogical.terminal", "format", {
       block_id = from, format = "text", area = { from = { tag = "active", x = 0, y = 0 } } })
     if seek.claims(got and got.content, who, name) then return false end
   end
+  local creator = outline and at.creator or dock.CREATOR
   outline = outline or stand_in(ctx.session_id, from)
-  if outline then rex.block.call("com.youxia.outline", name, { session_id = ctx.session_id, block_id = outline }) end
+  if outline then rex.block.call(creator, name, { session_id = ctx.session_id, block_id = outline }) end
   return true
 end
 
@@ -106,7 +110,7 @@ function M.setup(options)
       local at = look(ctx.session_id, ctx.block_id)
       if not at then return end
       if at.open then
-        local from = target(at.open)
+        local from = target(at)
         rex.call("block.close", { session_id = ctx.session_id, block_id = at.open })
         if at.open == ctx.block_id or from == ctx.block_id then
           if from and at.open == ctx.block_id then
@@ -137,11 +141,15 @@ function M.setup(options)
     end,
   }
   if options.key ~= false then rex.bind(options.key or "alt+cmd+o", "agent_dash") end
-  for name, title in pairs{ prev = "上一条提问", next = "下一条提问" } do
+  local jumps = {
+    prev = { "上一条提问", "alt+up" }, next = { "下一条提问", "alt+down" },
+    first = { "第一条提问", "alt+left" }, bottom = { "回到对话底部", "alt+right" },
+  }
+  for name, spec in pairs(jumps) do
     local key = options[name]
-    if key == nil then key = name == "prev" and "alt+up" or "alt+down" end
+    if key == nil then key = spec[2] end
     rex.action{
-      name = "agent_dash_" .. name, title = "对话大纲：" .. title, category = "Agents", repeats = true,
+      name = "agent_dash_" .. name, title = "对话大纲：" .. spec[1], category = "Agents", repeats = name == "prev" or name == "next",
       run = function(ctx)
         if not step(ctx, name, each) and key then      -- 不归大纲管，就把键原样交给窗格里的程序
           rex.block.call("com.superlogical.terminal", "input", { block_id = ctx.block_id, parts = { { key = key } } })
@@ -151,7 +159,7 @@ function M.setup(options)
     -- 普通快捷键交由 Rex 分发。返回 false 时保留原始按键，包括非终端块自己的绑定。
     -- 模式内只允许绑具名动作。
     if key and key:find("/", 1, true) then rex.bind(key, "agent_dash_" .. name)
-    elseif key then rex.bind(key, function(ctx) return step(ctx, name, each) end) end
+    elseif key then rex.bind(key, function(ctx, ev) return step(ctx, name, each, ev) end) end
   end
 end
 
