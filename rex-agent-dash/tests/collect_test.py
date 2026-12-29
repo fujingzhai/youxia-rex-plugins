@@ -12,19 +12,23 @@ TS = "2026-01-02T03:04:05.000Z"
 
 
 class Collect(unittest.TestCase):
-    def run_one(self, agent, relative, rows, sid=SID):
+    def run_one(self, agent, relative, rows, sid=SID, extra=None):
         with tempfile.TemporaryDirectory() as home:
+            files = dict(extra or {})
             if relative:
-                path = os.path.join(home, relative)
-                os.makedirs(os.path.dirname(path))
+                files[relative] = rows
+            for name, entries in files.items():
+                path = os.path.join(home, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8") as f:
-                    f.write("坏行\n" + "".join(json.dumps(r) + "\n" for r in rows))
+                    f.write("坏行\n" + "".join(json.dumps(r) + "\n" for r in entries))
             env = {k: v for k, v in os.environ.items()
                    if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")}
             env.update(HOME=home, TZ="Asia/Shanghai")
             r = subprocess.run([sys.executable, "-I", SCRIPT, agent, sid], env=env,
                                capture_output=True, text=True, check=True)
         got = json.loads(r.stdout)
+        self.sources = {os.path.basename(k): v for k, v in got.get("sources", {}).items()}
         if "error" not in got:
             self.times = [p["time"] for p in got["prompts"]]
         return got if "error" in got else [p["line"] for p in got["prompts"]]
@@ -68,6 +72,38 @@ class Collect(unittest.TestCase):
         self.assertEqual(self.run_one("claude", ".claude/projects/-x/%s.jsonl" % SID, rows),
                          ["第一问", "第二问", "第三问", "第四问", "第五问"])
 
+    def test_claude_background(self):
+        path = ".claude/projects/-x/%s.jsonl"
+        b, c = "b" * 8 + SID[8:], "c" * 8 + SID[8:]
+
+        def ask(uid, parent, text):
+            return dict(type="user", uuid=uid, parentUuid=parent, message={"content": text}, timestamp=TS)
+
+        def link(a, b):
+            return dict(type="continued-in", sessionId=a, continuedInSessionId=b)
+
+        def source(a, b, via="fork"):
+            return dict(type="derived-from", sessionId=b, sessions=[dict(id=a, via=via)])
+
+        first = [ask("1", None, "开头"), ask("2", "1", "继续")]
+        base = first + [link(SID, b)]
+        self.assertEqual(self.run_one("claude", path % SID, base), ["开头", "继续"])
+        self.assertEqual(self.sources[b + ".jsonl"], -1)
+        # 新文件只带走最后一问，第二次转后台又换编号。中途撤回的一问不保留。
+        middle = [source(SID, b), first[-1], ask("3", "2", "撤回"), ask("4", "2", "继续"), link(b, c)]
+        last = [source(b, c), ask("5", None, "新问题")]
+        more = {path % b: middle, path % c: last}
+        for sid in (SID, b, c):
+            self.assertEqual(self.run_one("claude", path % SID, base, sid, more), ["开头", "继续", "继续", "新问题"])
+            self.assertEqual(len(self.sources), 3)
+        # 不能凭来源串进普通分叉，更不能让记录内容指向任意路径。
+        self.assertEqual(self.run_one("claude", path % SID, first, b, more), ["继续", "继续", "新问题"])
+        self.assertEqual(self.run_one("claude", path % SID, base + [ask("6", "2", "原处续问")], extra=more),
+                         ["开头", "继续", "原处续问"])
+        for target in (SID, "../bad", None):
+            self.assertEqual(self.run_one("claude", path % SID, first + [link(SID, target)]), ["开头", "继续"])
+            self.assertEqual(len(self.sources), 1)
+
     def test_codex(self):
         def user(*texts):
             return {"type": "response_item", "timestamp": TS, "payload": {
@@ -91,6 +127,12 @@ class Collect(unittest.TestCase):
         self.assertEqual(self.run_one(
             "antigravity", ".gemini/antigravity-cli/brain/%s/.system_generated/logs/transcript_full.jsonl" % SID, rows),
             ["第一问"])
+        base = ".gemini/antigravity-cli/brain/%s/.system_generated/logs/" % SID
+        self.assertEqual(self.run_one("antigravity", base + "transcript.jsonl", rows), ["第一问"])
+        self.assertEqual(self.sources["transcript_full.jsonl"], -1)
+        full = rows + [dict(type="USER_INPUT", content="第二问", created_at=TS)]
+        self.assertEqual(self.run_one("antigravity", base + "transcript.jsonl", rows,
+                                      extra={base + "transcript_full.jsonl": full}), ["第一问", "第二问"])
 
     def test_pi(self):
         def entry(uid, parent, role, text):
@@ -98,6 +140,17 @@ class Collect(unittest.TestCase):
                     "message": {"role": role, "content": [{"type": "text", "text": text}]}}
         rows = [{"type": "session", "id": SID}, entry("a", None, "user", "第一问"), entry("b", "a", "user", "走过的岔路"),
                 entry("c", "a", "assistant", "回答"), entry("d", "c", "user", "第二问")]
+        self.assertEqual(self.run_one("pi", ".pi/agent/sessions/--x--/t_%s.jsonl" % SID, rows), ["第一问", "第二问"])
+
+    def test_pi_background(self):
+        rows = [
+            dict(type="session", id=SID),
+            dict(type="message", id="a", message=dict(role="user", content="第一问")),
+            dict(type="message", id="b", parentId="a", message=dict(role="toolResult", toolName="bg_run", content="任务")),
+            dict(type="custom_message", id="c", parentId="b", content="完成"),
+            dict(type="message", id="d", parentId="c", message=dict(role="assistant", content="答")),
+            dict(type="message", id="e", parentId="d", message=dict(role="user", content="第二问")),
+        ]
         self.assertEqual(self.run_one("pi", ".pi/agent/sessions/--x--/t_%s.jsonl" % SID, rows), ["第一问", "第二问"])
 
     def test_broken_emoji(self):

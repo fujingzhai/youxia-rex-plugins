@@ -3,6 +3,7 @@
 
 用法：collect.py claude|codex|antigravity|pi 会话ID
 输出：{"path": 记录文件, "size": 字节数, "prompts": [{"text": 全文, "line": 首行, "time": 发送时间}]}，找不到给 {"error": 原因}
+需要同时跟踪几份记录时，另给 sources（路径 → 字节数，-1 表示还没有文件）。
 """
 import glob
 import json
@@ -100,13 +101,93 @@ def claude_prompt(d):
     return "" if text.startswith(CLAUDE_SKIP) else text
 
 
-def claude(sid):
+CLAUDE_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def claude_links(path):
+    """转后台时，新记录开头记来源，原记录末尾记去向。查用量时也只需读这两小段。"""
+    limit = 65536
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            head = tail = f.read(limit)
+            if size > limit:
+                f.seek(size - limit)
+                tail = f.read(limit)
+    except FileNotFoundError:
+        return -1, None, None
+
+    sid = os.path.basename(path)[:-6]
+
+    def entries(chunk, needle):
+        if needle not in chunk:
+            return
+        for line in chunk.splitlines():
+            if needle in line:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and d.get("sessionId", sid) == sid:
+                    yield d
+
+    parent = child = None
+    for d in entries(head, b'"derived-from"'):
+        if d.get("type") == "derived-from" and isinstance(d.get("sessions"), list):
+            for source in reversed(d["sessions"]):
+                if isinstance(source, dict) and source.get("via") in ("fork", "clear"):
+                    if source["via"] == "fork":
+                        parent = source.get("id")
+                    break
+            break
+    if b'"continued-in"' in tail:
+        for d in entries(tail, b'"type"'):
+            if d.get("type") == "continued-in":
+                child = d.get("continuedInSessionId")
+            elif d.get("type") in ("user", "assistant") and not d.get("isSidechain"):
+                child = None      # 原会话重新开始独立对话，不再跟着后台走
+    return size, parent, child
+
+
+def claude_chain(sid):
+    """Rex 可能登记转后台前或后的编号。只沿明确的 continued-in 合并，普通分叉和 /clear 各算各的。"""
     base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
-    path = newest(glob.glob(os.path.join(base, "projects", "*", sid + ".jsonl")))
+    path = newest(glob.glob(os.path.join(glob.escape(base), "projects", "*", glob.escape(sid) + ".jsonl"))) if sid else None
     if not path:
-        return None
+        return [], {}
+    size, parent, child = claude_links(path)
+    paths, sizes = [path], {path: size}
+
+    def sibling(other):
+        if isinstance(other, str) and CLAUDE_ID.fullmatch(other):
+            return os.path.join(os.path.dirname(path), other + ".jsonl")
+
+    current = sid
+    while len(paths) < 32:
+        before = sibling(parent)
+        if not before or before in sizes:
+            break
+        size, earlier, target = claude_links(before)
+        if target != current:      # 仅有 via:fork 不能证明是同一场
+            break
+        paths.insert(0, before)
+        sizes[before] = size
+        current, parent = parent, earlier
+    while len(paths) < 32:
+        after = sibling(child)
+        if not after or after in sizes:
+            break
+        size, _, child = claude_links(after)
+        sizes[after] = size
+        if size < 0:      # 旧记录先写了去向，新文件还没建。也盯着它，建好就再读
+            break
+        paths.append(after)
+    return paths, sizes
+
+
+def claude_entries(path):
     parents, ends, found, leaf = {}, [], [], None
-    for d in records(path):
+    for d in records(path, '"uuid"', '"user"', '"attachment"'):
         uid = d.get("uuid")
         if d.get("isSidechain") or uid in parents:      # 压缩时会把保留的几条重写一遍，链不完整，以先写的为准
             continue
@@ -121,7 +202,21 @@ def claude(sid):
         if text:
             found.append((uid, (text, d.get("timestamp"))))
     live = set().union(*(branch(parents, end) for end in ends + [leaf]))
-    return path, [t for u, t in found if u in live] or [t for _, t in found]
+    return [(u, t) for u, t in found if u in live] or found
+
+
+def claude(sid):
+    paths, sizes = claude_chain(sid)
+    if not paths:
+        return None
+    # 各段分别判定有效分支。后台会复制最近一次压缩后的记录，按 UUID 去重，重复问同一句仍算两问。
+    seen, prompts = set(), []
+    for path in paths:
+        for uid, prompt in claude_entries(path):
+            if not uid or uid not in seen:
+                prompts.append(prompt)
+                seen.add(uid)
+    return paths[-1], prompts, sizes
 
 
 def codex_prompt(d):
@@ -154,9 +249,13 @@ def codex(sid):
 
 def antigravity(sid):
     base = os.path.join(HOME, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs")
-    path = next((p for p in (os.path.join(base, n) for n in ("transcript_full.jsonl", "transcript.jsonl"))
-                 if os.path.isfile(p) and os.path.getsize(p)), None)
-    if not path:
+    sources = {}
+    for name in ("transcript_full.jsonl", "transcript.jsonl"):
+        path = os.path.join(base, name)
+        sources[path] = os.path.getsize(path) if os.path.isfile(path) else -1
+        if sources[path] > 0:
+            break
+    else:
         return None
     out = []
     for d in records(path, "USER_INPUT"):
@@ -167,7 +266,7 @@ def antigravity(sid):
         text = AGY_META.sub("", m.group(1) if m else raw).strip()
         if text:
             out.append((text, d.get("created_at")))
-    return path, out
+    return path, out, sources      # 暂用简版时，也等着完整版写出来
 
 
 def pi(sid):
@@ -199,12 +298,16 @@ def main():
     if got is None:
         out = {"error": "找不到这场对话的记录"}
     else:
-        path, prompts = got
+        path, prompts = got[:2]
         out = {"path": path, "size": records.size, "prompts": [
             {"text": t[:TEXT_MAX] + ("…" if len(t) > TEXT_MAX else ""),
              "line": next(l for l in t.splitlines() if l.strip()).strip()[:LINE_MAX],
              "time": local(when)}
             for t, when in prompts]}
+        if len(got) > 2:
+            out["sources"] = got[2]
+        if agent == "claude":
+            out["active"] = os.path.basename(path)[:-6]
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")      # 记录里可能有残缺的表情符号
     json.dump(out, sys.stdout, ensure_ascii=False)
 

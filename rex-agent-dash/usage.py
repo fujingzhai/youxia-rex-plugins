@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)      # 用 python3 -I 运行时不会自己找这里
 sys.dont_write_bytecode = True
-from collect import claude_prompt, codex_prompt      # 什么算一条提问，与大纲用同一套判断
+from collect import claude_chain, claude_prompt, codex_prompt
 HOME = os.path.expanduser("~")
 VERSION = 7      # 重新计算旧记录中带 Gemini 变体后缀的请求
 SPEED_MIN = 100      # 输出太少时，耗时几乎全是等首字，不计入速度
@@ -192,6 +192,7 @@ class Prices:
 # ---- 累计 ----
 
 class Tally:
+    active = None      # 登记的会话转到后台后，实际在用的编号
     variant = None      # 最近一次请求的变体标记，只用于显示
     ask, cwd, provider, key = False, "", "", ""      # 准不准请 Codex 查额度；窗格的工作目录，记录里没有时用；模型是哪个提供商的；速度记在哪个名下
 
@@ -495,17 +496,21 @@ def claude_window(scopes, model, size, used, version):
 
 def claude(sid, tally, now):
     base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
-    paths = glob.glob(os.path.join(base, "projects", "*", sid + ".jsonl")) if sid else []
-    s, watch = tally.s, []
+    paths, sources = claude_chain(sid)
+    s, watch = tally.s, list(sources)
+    if s["files"] and s.get("chain") != paths:
+        raise Restart      # 增加或撤掉一段，旧进度里的去重范围也变了
+    s["chain"] = paths
     if paths:
-        path = max(paths, key=os.path.getmtime)
-        subs = glob.glob(os.path.join(glob.escape(path[:-6]), "**", "*.jsonl"), recursive=True)
-        watch = [path]
-        for one in [path] + sorted(subs):
+        # 接续记录会复制先前的回复和压缩点。跨文件去重，文件内仍以同一回复的最后一行为准。
+        previous = set()
+        subs = [p for path in paths for p in glob.glob(os.path.join(glob.escape(path[:-6]), "**", "*.jsonl"), recursive=True)]
+        for one in paths + sorted(subs):
+            main = one in paths
             for d, mine in tally.lines(one, (b'"usage"', b'"user"', b'"queued_command"', b'"compact_boundary"')):
-                if d.get("cwd") and one == path:      # 开场时所在的目录；之后 cd 到哪里不算
+                if d.get("cwd") and main:      # 开场时所在的目录；之后 cd 到哪里不算
                     s.setdefault("cwd", d["cwd"])
-                side = one != path or bool(d.get("isSidechain"))
+                side = not main or bool(d.get("isSidechain"))
                 if not side and claude_prompt(d):
                     tally.prompt(stamp(d.get("timestamp")))
                 if d.get("type") == "user":      # 提问或工具结果写进来，就是下一次请求发出
@@ -514,7 +519,7 @@ def claude(sid, tally, now):
                     continue
                 if d.get("subtype") == "compact_boundary" and not side:
                     code = zlib.crc32((d.get("uuid") or "").encode())
-                    if code not in mine.setdefault("ids", []):
+                    if code not in previous and code not in mine.setdefault("ids", []):
                         close(tally, mine)
                         mine["ids"].append(code)
                         tally.fold()
@@ -525,6 +530,8 @@ def claude(sid, tally, now):
                     continue
                 # 一条回复拆成几行写，用量每行都重复，以最后一行为准：先把上次记的退掉
                 code = zlib.crc32((m.get("id") or d.get("uuid") or "").encode())
+                if main and code in previous:
+                    continue
                 made = u.get("cache_creation") or {}
                 hour = number(made.get("ephemeral_1h_input_tokens"))
                 write = max(0, number(u.get("cache_creation_input_tokens")) - hour)
@@ -544,13 +551,19 @@ def claude(sid, tally, now):
                     s["model"], s["effort"] = m.get("model"), d.get("effort") or s.get("effort")
                     s["version"] = d.get("version") or s.get("version")
                     s["used"] = row[2] + row[3] + row[4] + row[5]
+            if main and one != paths[-1]:
+                done = s["files"][one]
+                close(tally, done)
+                previous.update(done.get("ids", []))
     # 每个文件最后那条还没定稿，算进这次的结果，不算进进度
     result = Tally(sid, json.loads(json.dumps(s)), tally.prices)
     for mine in result.s["files"].values():
         close(result, mine)
     # 压缩对话、网页搜索等请求不在记录里，以 Claude Code 自己累计的总额为准（quota.py 存的）。
     # 刚回复完它会慢一拍，那时记录算出的可能更大。别家的模型它不知道单价，用户自定了单价的也不能用它
-    told = (load(cost_file(sid)) if sid else None) or {}
+    active = os.path.basename(paths[-1])[:-6] if paths else sid      # 后台上报的是含之前各段的累计金额，不相加
+    tally.active = active
+    told = (load(cost_file(active)) if active else None) or {}
     total = number(told.get("usd"))
     if total and all("claude" in (m or "").lower() and not tally.prices.custom(m) for m in result.s["models"]):
         result.s["cost"]["USD"] = total if result.s["borrowed"] else max(total, result.s["cost"].get("USD", 0))
@@ -576,7 +589,7 @@ def claude(sid, tally, now):
     version = tuple(int(n) for n in re.findall(r"\d+", s.get("version") or "")[:3]) or AUTO_SINCE
     size = claude_window(scopes, model, size, s.get("used", 0), version) if model else 0
     efforts = ((catalog.get(model) or {}).get("runtime") or {}).get("effort_levels") or EFFORTS
-    return result, watch + files + [quota_file("claude"), cost_file(sid)], claude_name(model, catalog), size, saved_quotas("claude", None, now), efforts
+    return result, watch + files + [quota_file("claude"), cost_file(active)], claude_name(model, catalog), size, saved_quotas("claude", None, now), efforts
 
 
 def close(tally, mine):
@@ -691,7 +704,8 @@ def codex(sid, tally, now):
     if paths:
         path = max(paths, key=os.path.getmtime)
         sid = os.path.basename(path)[-42:-6]
-        for one in [path] + codex_children(base, sid):
+        paths = [path] + codex_children(base, sid)
+        for one in paths:
             side = one != path
             for d, mine in tally.lines(one, (b'"session_meta"', b'"turn_context"', b'"token_usage_record"', b'"token_count"',
                                             b'"task_started"', b'"thread_settings_applied"', b'"item_completed"', b'"compacted"', b'"user"')):
@@ -706,7 +720,7 @@ def codex(sid, tally, now):
             newest = got
     newest = codex_latest(base, newest, now, tally.ask)
     quotas = codex_quota(newest[1], now) if newest and now - newest[0] < WEEK else []
-    conf, watch = os.path.join(base, "config.toml"), paths[:1] + [quota_file("codex")]
+    conf, watch = os.path.join(base, "config.toml"), paths + [quota_file("codex")]
     if s.get("guess") or not s.get("model"):      # 还没提问：用配置里的默认模型，配置改了就跟着改
         s["guess"], got = True, {}
         try:
@@ -1069,7 +1083,7 @@ def measure(agent, sid, state, own, now=None, ask=False, cwd="", command=None, e
             continue
     s, balance = result.s, None
     if ask and command:
-        who = {"AGENT": agent, "PROVIDER": tally.provider, "MODEL": s.get("model") or "", "SESSION": sid, "CWD": s.get("cwd") or cwd}
+        who = {"AGENT": agent, "PROVIDER": tally.provider, "MODEL": s.get("model") or "", "SESSION": tally.active or sid, "CWD": s.get("cwd") or cwd}
         quotas, balance, path = custom_quotas(command, every, who, now)
         watch = watch + [path]
     speed, effort = s["speed"].get(tally.key or s.get("model") or ""), s.get("effort") if efforts else None

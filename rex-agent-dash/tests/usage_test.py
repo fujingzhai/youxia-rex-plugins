@@ -79,6 +79,36 @@ class Claude(Case):
         self.assertEqual(s["cost"], [["USD", round((20 * 4 + 2000 * 8 + 18000 * .2 + 500 * 20) / 1e6, 4)]])
         self.assertEqual((s["workspace"], s["model"], s["effort"], s["level"], s["used"], s["size"]), ("project", "Opus 5.6", "high", [3, 5], 10010, 200000))
 
+    def test_background(self):
+        other = "b" * 8 + SID[8:]
+        after = self.PATH.replace(SID, other)
+        split = {"type": "system", "subtype": "compact_boundary", "uuid": "x"}
+        original = [self.user(0), self.reply(1, 2, 200), split, self.user(3), self.reply(2, 5, 300)]
+        root = self.write(self.PATH, original)
+        before = self.ask("claude")
+        self.write(self.PATH, [dict(type="continued-in", sessionId=SID, continuedInSessionId=other)], "a")
+        self.assertEqual(self.ask("claude", state=self.state), before)
+        self.assertIn(os.path.join(self.home, after), self.watch)
+
+        header = dict(type="derived-from", sessionId=other, sessions=[dict(via="fork", id=SID)])
+        new = self.write(after, [header] + original[2:] + [self.user(6), self.reply(3, 7, 100)])
+        progress = self.ask("claude", state=self.state)
+        self.assertEqual((progress["input"], progress["output"], progress["folded"]), (3030, 600, 1))
+        self.assertIn(root, self.watch)
+        self.assertIn(new, self.watch)
+        self.write(after, [self.reply(3, 8, 400)], "a")      # 同一回复的最后一段才是准确用量
+        saved = ".local/state/rex-agent-dash/cost/%s.json"
+        self.write(saved % SID, json.dumps({"usd": 1.25}))
+        latest = self.write(saved % other, json.dumps({"usd": 1.5}))
+        updated = self.ask("claude", state=self.state)
+        self.assertIn(latest, self.watch)
+        self.assertEqual((updated["input"], updated["output"], updated["cost"]), (3030, 900, [["USD", 1.5]]))
+        self.assertEqual(updated, self.ask("claude"))
+        self.assertEqual(updated, self.ask("claude", other))
+        self.assertEqual(updated, self.ask("claude", other, state=self.state))
+        self.write(self.PATH, [self.user(10, sessionId=SID), self.reply(4, 12, 500)], "a")
+        self.assertEqual(self.ask("claude")["output"], 1000)
+
     def test_subagents_cost_only(self):
         self.write(self.PATH, [self.user(0), self.reply(1, 2, 200)])
         alone = self.ask("claude")
@@ -271,6 +301,23 @@ class Codex(Case):
         head = self.rows()[:3]
         self.write(self.PATH % SID, head + [said(1, "# AGENTS.md instructions"), said(2, "x"), used(1, 3), used(2, 4), said(5, "y"), used(3, 6)])
         self.assertEqual([len(x) for x in self.ask("codex")["spend"]], [2, 1])
+
+    def test_background_child(self):
+        child = "c" * 8 + SID[8:]
+        self.write(self.PATH % SID, self.rows())
+        path = self.write(self.PATH % child, self.rows()[:3])
+        with sqlite3.connect(os.path.join(self.home, ".codex/state_1.sqlite")) as db:
+            db.execute("CREATE TABLE thread_spawn_edges (parent_thread_id, child_thread_id)")
+            db.execute("CREATE TABLE threads (id, rollout_path)")
+            db.execute("INSERT INTO thread_spawn_edges VALUES (?,?)", (SID, child))
+            db.execute("INSERT INTO threads VALUES (?,?)", (child, path))
+        first = self.ask("codex", SID[:29])
+        self.assertIn(path, self.watch)
+        self.write(self.PATH % child, self.rows()[3:], "a")
+        later = self.ask("codex", SID[:29], state=self.state)
+        self.assertEqual((later["input"], later["output"]), (first["input"], first["output"]))
+        self.assertGreater(later["cost"][0][1], first["cost"][0][1])
+        self.assertEqual(later, self.ask("codex"))
 
     def test_old_records(self):      # 旧版没有逐次用量，从累计里取，重复报的不重算
         rows = [r for r in self.rows() if r["type"] != "token_usage_record"]

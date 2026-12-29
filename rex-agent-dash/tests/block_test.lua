@@ -275,6 +275,34 @@ for _, racing in ipairs{ false, true } do
   check("没有变化还在算用量", runs == before, runs - before)
 end
 
+-- 先收到后台编号，稍后才有文件。Rex 登记一直指向原会话，后续只有后台文件变长。
+do
+  local W, self, _, run, pass = world(4)
+  local exec, reads = rex.exec, 0
+  W.W, W.H, W.prompts, W.size = 30, 40, { "转后台前" }, 1
+  rex.exec = function(argv, opts)
+    if argv[3] ~= "collect.py" then return exec(argv, opts) end
+    reads = reads + 1
+    local n, prompts = told["后台记录"], {}
+    for i, line in ipairs(W.prompts) do prompts[i] = { text = line, line = line } end
+    return { ok = true, stdout = { path = n and "后台记录" or "假记录", size = n or W.size, prompts = prompts,
+      sources = { ["假记录"] = W.size, ["后台记录"] = n or -1 }, active = n and "后台编号" or argv[5] } }
+  end
+  run("转后台", function() self:create() end)
+  pass(12)
+  local sid = self.cache.sid
+  check("接续文件还没创建，不反复读", reads == 1 and #self.cache.prompts == 1, reads)
+  for i = 2, 3 do
+    W.prompts[i], told["后台记录"] = "以后第" .. i .. "问", i
+    pass(6)
+    check("只写后台记录也能跟上 " .. i, self.cache.sid == sid and #self.cache.prompts == i, #self.cache.prompts)
+    check("底栏知道后台编号", told["open.json"]:find("后台编号", 1, true))
+  end
+  W.size, W.prompts, told["后台记录"] = 2, { "回到原处" }, nil
+  pass(6)
+  check("原记录变化后重新判断", #self.cache.prompts == 1 and self.cache.active == sid)
+end
+
 -- 换对话时大纲要多快清空：会话编号迟迟不报，也不等它
 local function talk(seed)      -- 开着大纲、列出了提问的一场对话
   local W, self, _, run, pass = world(seed * 3 + 1)      -- 取侧栏

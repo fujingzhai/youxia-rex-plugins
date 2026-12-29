@@ -57,6 +57,7 @@ local function seat(self) return store.dir() .. "/seats/" .. self.options.from:g
 local function watched(self)
   local c, list = self.cache, { seat(self) }
   list[#list + 1] = c.path
+  for path in pairs(c.sources or {}) do list[#list + 1] = path end
   list[#list + 1] = c.left and c.left.path
   for _, path in ipairs(c.meter and c.meter.watch or {}) do list[#list + 1] = path end
   return list
@@ -107,7 +108,7 @@ local function tell()
   local panes = {}
   for _, me in pairs(outlines) do
     local c = me.cache
-    if me.options.side and not c.hidden and not c.away and not (c.frame and c.frame.h < LOW) then panes[me.options.from] = c.sid or "" end
+    if me.options.side and not c.hidden and not c.away and not (c.frame and c.frame.h < LOW) then panes[me.options.from] = c.active or c.sid or "" end
   end
   local list = {}
   for from, sid in pairs(panes) do list[#list + 1] = ("%q:%q"):format(from, sid) end
@@ -258,6 +259,7 @@ local measure
 -- 换成另一场对话，提问待读；sid 为 nil 就是空白对话。画面只变这一次：算过的（old）直接写上，没算过的从零开始，随即去算
 local function turn_to(self, who, sid, old)
   local c = self.cache
+  c.sources, c.active = nil, nil
   c.who, c.sid, c.path, c.size, c.prompts, c.keys, c.at, c.pick, c.landed = who, sid, nil, nil, {}, {}, nil, nil, nil
   c.again, c.reading, c.top, c.free, c.open, c.anchor = 0, 0, nil, nil, nil, nil
   local u = c.usage
@@ -268,6 +270,20 @@ local function turn_to(self, who, sid, old)
   else c.usage = u and blank(u) end
   tell()
   if not self.options.hidden then self:after(0, measure) end
+end
+
+-- Claude 转后台后登记的编号可能没变，原记录和接续记录都要看。-1 表示尚未创建。
+local function unchanged(c, files)
+  if not c.path then return false end
+  if c.sources then
+    for path, size in pairs(c.sources) do
+      local at = files[path]
+      if at ~= nil and (at and at.size or -1) ~= size then return false end
+    end
+    return true
+  end
+  local at = files[c.path]
+  return at == nil or (at and at.size) == c.size
 end
 
 -- 对话换了或记录变长了，就重读提问
@@ -293,8 +309,8 @@ local function refresh(self, fresh)
     turn_to(self, who, sid, old)
   end
   if not sid then return end
-  local at, now = c.path and files[c.path], rex.time.monotonic()
-  if c.path and (at == nil or (at and at.size) == c.size) or now < c.again or now < c.reading then return end
+  local now = rex.time.monotonic()
+  if unchanged(c, files) or now < c.again or now < c.reading then return end
   c.reading = now + 20      -- 上一次还没读完就不再读
   local r, err = rex.exec({ PYTHON, "-I", COLLECT, who, sid }, { timeout = 15 })
   if sid ~= c.sid then return end      -- 读的工夫里换了对话
@@ -305,7 +321,8 @@ local function refresh(self, fresh)
   c.failed = nil
   local got = rex.json.decode(r.stdout) or {}
   if got.error then return end
-  c.path, c.size, c.prompts, c.keys = got.path, got.size, got.prompts, {}
+  c.path, c.size, c.sources, c.prompts, c.keys = got.path, got.size, got.sources, got.prompts, {}
+  if c.active ~= got.active then c.active = got.active; tell() end
   for i, q in ipairs(c.prompts) do c.keys[i] = seek.canon(q.line) end
   c.seen = nil
   local n = #c.prompts      -- 在 agent 里撤回过提问，条数会变少
