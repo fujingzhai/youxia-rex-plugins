@@ -93,6 +93,30 @@ sweep("压缩掉开头", "claude", many, { mark = "❯ ", missing = { true, true
 local io = fake(many, { mark = "❯ ", stuck = true })
 local keys = {}
 for i, p in ipairs(many) do keys[i] = seek.canon(p) end
+-- 模拟重绘时暂时不读输入。按写入大小分批仍会在同一帧积压好几千字节。
+do
+  local fio, row = fake(many, { mark = "› ", rows = 1.5, hint = "↓ Back to bottom · esc" })
+  local pending, peak, due, up = 0, 0
+  local slow = { sleep = fio.sleep, now = fio.now }
+  function slow.wheel(direction, n)
+    if pending == 0 then due, up = fio.now() + 0.09, direction end
+    pending = pending + n
+    peak = math.max(peak, pending)
+  end
+  function slow.screen()
+    if pending > 0 and fio.now() >= due then
+      fio.wheel(up, pending)
+      pending = 0
+    end
+    return fio.screen()
+  end
+  local last = row(#keys)
+  local first = seek.run(slow, keys, 1, "codex")
+  check("Codex 慢重绘能到第一条", first and row(1) >= 1 and row(1) <= seek.TOP, row(1))
+  local bottom = seek.run(slow, keys, #keys + 1, "codex")
+  check("Codex 慢重绘能回底", bottom and row(#keys) == last and pending == 0, row(#keys))
+  check("Codex 两帧之间只发一小批滚轮", peak <= 32, peak)
+end
 local ok, why = seek.run(io, keys, 3, "claude", 25)
 check("滚不动时说明原因", not ok and why:find("滚不动"), why)
 ok, why = seek.run({ screen = function() end, now = os.clock, sleep = function() end, wheel = function() end }, keys, 3, "claude", 25)

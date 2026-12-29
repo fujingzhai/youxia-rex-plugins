@@ -8,9 +8,12 @@ local M = {}
 -- 各家在提问行首画的记号；没列出的（Pi）不画记号
 local MARK = { claude = "❯", codex = "›", antigravity = ">" }
 -- 滚轮一格走几行、一次最多认几格；没列出的按一格一行、一次 BURST 格。
--- 一次写入别超过 1 KB（约 80 格）：再多 Codex 的输入会卡死，之后滚轮键盘都可能失灵
 local BURST = 40
-local PACE = { antigravity = { rows = 3, burst = 5, quiet = 0.05 }, codex = { rows = 1.5 } }
+-- Codex 重绘时可能暂停读输入。只限制单次写入还会积压，必须等画面跟上再发下一批。
+local PACE = {
+  antigravity = { rows = 3, burst = 5, quiet = 0.05 },
+  codex = { rows = 1.5, per_frame = 32, settle = 0.016 },
+}
 -- Codex 恢复的长对话分段载入，底部有这句时上面还有；撞到顶它就不载了，要退几行再翻
 local MORE = { codex = "Earlier messages available" }
 
@@ -256,6 +259,7 @@ function M.run(io, keys, want, agent, limit)
   -- 拨 rows 行，等画面停稳；返回有没有动
   -- calm：等画面真停稳了再返回。赶路时不必，收尾时才要
   local function step(up, rows, calm)
+    if pace.per_frame then rows = math.min(rows, pace.per_frame * pace.rows) end
     local before, left = s, math.max(1, math.floor(rows / pace.rows))
     while left > 0 do
       local n = math.min(left, pace.burst or BURST)
@@ -271,7 +275,7 @@ function M.run(io, keys, want, agent, limit)
       if not new then s = nil; return false end
       moved = moved or changed(before, new)
       if changed(last, new) then still = io.now()
-      elseif moved and io.now() - still >= (calm and pace.quiet or 0) then last = new; break end
+      elseif moved and io.now() - still >= (calm and pace.quiet or pace.settle or 0) then last = new; break end
       last = new
     end
     s, budged = last, budged or moved

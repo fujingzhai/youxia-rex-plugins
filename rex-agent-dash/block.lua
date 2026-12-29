@@ -572,20 +572,39 @@ local function jump(self, n, stay)
   local c = self.cache
   if c.busy or not n or #c.prompts == 0 then return end
   c.busy, c.note, c.pick, c.open, c.free = n, nil, nil, nil, nil
-  self:after(0.01, function(me)
-    local size = agent(me, "size") or {}
-    local x, y = math.floor((size.columns or 80) / 2), math.floor((size.rows or 24) / 3)
-    local done, why = seek.run({
-      screen = function() return (screen(me)) end,
-      wheel = function(up, k)
-        agent(me, "write", { data = ("\27[<%d;%d;%dM"):format(up and 64 or 65, x, y):rep(k) })
-      end,
-      sleep = rex.sleep,
-      now = rex.time.monotonic,
+  -- rex.sleep 会把整个插件堵到跳转结束。等画面时交还控制权，让新按键能改道。
+  local sid, now = c.sid
+  local size = agent(self, "size") or {}
+  local x, y = math.floor((size.columns or 80) / 2), math.floor((size.rows or 24) / 3)
+  -- Rex 只准在回调里调 API。协程只做定位，读屏、写滚轮和计时都交给 advance。
+  local task = coroutine.create(function()
+    return seek.run({
+      screen = function() return coroutine.yield("screen") end,
+      wheel = function(up, k) coroutine.yield("wheel", up, k) end,
+      sleep = coroutine.yield,
+      now = function() return now end,
     }, c.keys, n, c.who)
-    local more = c.next
+  end)
+  local function advance(me)
+    if c.sid ~= sid or c.next and c.next ~= n then
+      local more = c.next
+      c.busy, c.seen, c.next = nil, nil, nil
+      if c.sid == sid then jump(me, more, stay) end
+      return
+    end
+    now = rex.time.monotonic()
+    local ok, action, arg, count = coroutine.resume(task)
+    while ok and coroutine.status(task) == "suspended" do
+      local lines
+      if action == "screen" then lines = screen(me)
+      elseif action == "wheel" then
+        agent(me, "write", { data = ("\27[<%d;%d;%dM"):format(arg and 64 or 65, x, y):rep(count) })
+      else return me:after(action, advance) end
+      ok, action, arg, count = coroutine.resume(task, lines)
+    end
     c.busy, c.seen, c.next = nil, nil, nil
-    if done and more and more ~= n then return jump(me, more, stay) end
+    if not ok then error(action, 0) end
+    local done, why = action, arg
     c.landed = nil
     if done then
       if n <= #c.prompts then
@@ -601,7 +620,8 @@ local function jump(self, n, stay)
     end
     follow(me)
     if done and n <= #c.prompts and c.at then c.landed = { n = n, from = c.at.from, to = c.at.to, row = c.at.row } end
-  end)
+  end
+  self:after(0.01, advance)
 end
 
 -- 刚跳到的那条；对话又滚动过就不算了
@@ -630,7 +650,7 @@ local function neighbor(self, delta)
   return i
 end
 
--- 跳转途中又按了，就记下最终要去的那条，跳完接着走；提问还没读进来，也先记着
+-- 跳转途中又按了，就记下最终要去的那条，下次读屏时改道；提问还没读进来，也先记着
 local function step(self, delta)
   local c = self.cache
   c.asked = rex.time.monotonic()

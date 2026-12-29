@@ -141,6 +141,7 @@ local function world(seed)
       elseif name == "size" then return { columns = 100, rows = 40, cell_width_px = 16, cell_height_px = 34 }
       elseif name == "format" then return { content = args.format == "vt" and "" or screen() }
       elseif name == "write" then
+        if args.data:find("\27[<64;", 1, true) then W.up = (W.up or 0) + 1 end
         for b in args.data:gmatch("\27%[<(%d+);") do W.off = W.off + (b == "64" and 1 or -1) end
         W.off = math.max(0, W.off)
         screen()
@@ -422,9 +423,15 @@ for _, seed in ipairs{ 3, 4 } do
   run("回到底部", function() List.methods.bottom.run(self) end)
   pass(8)
   check("底部保留大纲", W.off == 0 and not W.closed, W.off)
+  W.up = 0
   run("首尾连按", function() List.methods.first.run(self); List.methods.bottom.run(self) end)
   pass(8)
-  check("连按取最后一个目标", W.off == 0 and not self.cache.busy and not W.closed, W.off)
+  check("连按取最后一个目标，不先跑完上一趟", W.up == 0 and W.off == 0 and not self.cache.busy and not W.closed, W.up)
+  run("开始往上翻", function() List.methods.first.run(self) end)
+  pass(0.012)
+  run("翻到一半改回底部", function() List.methods.bottom.run(self) end)
+  pass(2)
+  check("改道后不再往上翻", W.up == 1 and W.off == 0 and not self.cache.busy, W.up)
 end
 -- 不显示、只管跳转的那种：提问还没读进来就按，也要跳到；没人按就自己关掉
 for seed = 1, 20 do
