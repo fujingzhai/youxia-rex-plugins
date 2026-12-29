@@ -69,10 +69,13 @@ local function look_at(session_id, w)
   for _, layer in ipairs(w.layers or {}) do
     local tiled = layer.kind == "tiled"
     for _, b in ipairs(layer.blocks or {}) do
-      if b.flavor == dock.FLAVOR then
+      if not b.host and b.flavor == dock.FLAVOR then
         if not tiled then return end      -- 已经浮出了一个
         outline = b.block_id
-      elseif tiled then pane, panes = b.block_id, panes + 1 end
+      elseif tiled then
+        if not dock.local_shell(b) then return end
+        pane, panes = b.block_id, panes + 1
+      end
     end
   end
   if outline and closed[outline] then return true end      -- 视图比消息旧，重看

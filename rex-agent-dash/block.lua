@@ -633,16 +633,28 @@ local function step(self, delta)
   else jump(self, neighbor(self, delta), true) end
 end
 
+-- 点到首尾时，以最后一次指定的位置为准。加载和跳转过程中也接收指令。
+local function edge(self, where)
+  local c = self.cache
+  c.asked = rex.time.monotonic()
+  if not c.ready then c.edge, c.pending = where, nil; return end
+  local n = where == "first" and 1 or #c.prompts + 1
+  if c.busy then c.next = n else jump(self, n, true) end
+end
+
 function ready(self)
   local c = self.cache
-  local n = c.pending or 0
-  c.ready, c.pending = true, nil
+  local n, where = c.pending or 0, c.edge
+  c.ready, c.pending, c.edge = true, nil, nil
+  if where then edge(self, where) end
   for _ = 1, math.abs(n) do step(self, n > 0 and 1 or -1) end
 end
 
 List.methods.about = { run = function(self) return { from = self.options.from, who = self.cache.who, busy = self.cache.busy ~= nil, click = self.cache.click } end }
-List.methods.prev = { run = function(self) step(self, -1); return {} end }
-List.methods.next = { run = function(self) step(self, 1); return {} end }
+List.methods.prev = { title = "上一条提问", run = function(self) step(self, -1); return {} end }
+List.methods.next = { title = "下一条提问", run = function(self) step(self, 1); return {} end }
+List.methods.first = { title = "第一条提问", run = function(self) edge(self, "first"); return {} end }
+List.methods.bottom = { title = "回到对话底部", run = function(self) edge(self, "bottom"); return {} end }
 
 local function pick(self, i)
   local c = self.cache
@@ -932,7 +944,7 @@ local function sweep(before)
     for _, w in ipairs(view and view.windows or {}) do
       for _, layer in ipairs(w.layers or {}) do
         for _, b in ipairs(layer.blocks or {}) do
-          if b.flavor == "com.youxia.outline.list" then
+          if not b.host and b.flavor == "com.youxia.outline.list" then
             local at = { session_id = s.session_id, block_id = b.block_id }
             local ok, err = rex.block.call("com.youxia.outline", "about", at)
             if not ok and tostring(type(err) == "table" and err.message or err):find("plugin was removed", 1, true) then

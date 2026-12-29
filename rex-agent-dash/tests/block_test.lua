@@ -399,6 +399,26 @@ for seed = 1, 20 do
   check("Rex 有登记的以登记为准 " .. seed, self.cache.sid and #self.cache.sid == 36, self.cache.sid)
   told["seats/agent.json"] = nil
 end
+-- 对话首尾跳转保留大纲，不改变浮出列表原有的 Home、End 选中行为。
+for _, seed in ipairs{ 3, 4 } do
+  local W, self, List, run, pass = world(seed)
+  W.prompts = {}
+  for i = 1, 16 do W.prompts[i] = "第 " .. i .. " 件事" end
+  run("create", function() self:create() end)
+  if seed == 4 then pass(8) end
+  for _, name in ipairs{ "prev", "next", "first", "bottom" } do
+    check("动作可绑定 " .. name, List.methods[name].title)
+  end
+  run("跳到第一条", function() List.methods.first.run(self) end)
+  pass(8)
+  check("第一条在屏上", W.off > 0 and self.cache.landed and self.cache.landed.n == 1 and not W.closed, W.off)
+  run("回到底部", function() List.methods.bottom.run(self) end)
+  pass(8)
+  check("底部保留大纲", W.off == 0 and not W.closed, W.off)
+  run("首尾连按", function() List.methods.first.run(self); List.methods.bottom.run(self) end)
+  pass(8)
+  check("连按取最后一个目标", W.off == 0 and not self.cache.busy and not W.closed, W.off)
+end
 -- 不显示、只管跳转的那种：提问还没读进来就按，也要跳到；没人按就自己关掉
 for seed = 1, 20 do
   local W, self, List, run, pass = world(seed * 3 + 1)

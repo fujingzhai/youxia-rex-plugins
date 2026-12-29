@@ -8,6 +8,11 @@ local MAIN = 80            -- 分出窄栏后，对话至少要留这么多列
 M.MAIN = MAIN
 local SHARE = 0.2          -- 收窄时，窄栏至少留标签宽度的这么多
 
+-- 会话记录和底栏状态都在本机。-H 的远端窗格另有文件系统。
+function M.local_shell(b)
+  return not b.host and b.flavor == "com.superlogical.terminal.shell"
+end
+
 function M.layout(session_id, from, share, auto)
   local got = rex.block.call("com.superlogical.terminal", "title", { session_id = session_id, block_id = from })
   local title = names.of(got and got.title)

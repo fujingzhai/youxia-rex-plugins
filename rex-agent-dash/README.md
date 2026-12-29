@@ -41,6 +41,17 @@ rex config check && rex config reload
 | 滚轮 | 翻看列表 |
 | 拖动大纲与对话的分界 | 调整宽度，以后打开时沿用。各家 agent 分别记住 |
 
+大纲读取本机的会话记录。用 `rex split -H` 把远程终端放在同一标签时，只有本机终端能打开本机大纲。文件管理器和预览器保留各自的按键。
+
+Rex Server 1.1.0-preview.4 起，可以给大纲单独绑键。下面两行可选，写入 `init.lua` 后只在焦点位于大纲时生效。也可以把动作换成 `com.youxia.outline.prev` 或 `com.youxia.outline.next`。
+
+```lua
+rex.bind("alt+home", "com.youxia.outline.first")
+rex.bind("alt+end", "com.youxia.outline.bottom")
+```
+
+脚本可用 `rex block call -b "$outline" first` 跳到第一条提问，用 `rex block call -b "$outline" bottom` 回到对话底部。`$outline` 是 `rex block list` 里 `com.youxia.outline.list` 的窗格编号。
+
 大纲会跟着对话走：
 
 - 最上面一行左边是工作目录，右边是 ▲ ▼、当前条次和总条数。
@@ -511,6 +522,17 @@ See the [collection README](../README.md#update) for updating and [Restoring and
 | ⌥↑ / ⌥↓, or click ▲ / ▼ | Go to the previous / next prompt; on the last one, ⌥↓ scrolls to the very bottom. Both keys also work when no outline is open and when the tab is split |
 | Scroll wheel | Scroll the list |
 | Drag the divider | Resize the outline; the width is remembered for each agent |
+
+The outline reads local conversation files. In a tab with remote terminals created by `rex split -H`, only local terminals can open a local outline. The file browser and viewer keep their own keys.
+
+With Rex Server 1.1.0-preview.4 or later, you can bind keys just for the outline. These optional lines in `init.lua` take effect while the outline has focus. You can also bind `com.youxia.outline.prev` or `com.youxia.outline.next`.
+
+```lua
+rex.bind("alt+home", "com.youxia.outline.first")
+rex.bind("alt+end", "com.youxia.outline.bottom")
+```
+
+Scripts can run `rex block call -b "$outline" first` to jump to the first prompt and `rex block call -b "$outline" bottom` to return to the bottom of the conversation. Use the block ID for `com.youxia.outline.list` in `rex block list` as `$outline`.
 
 The outline follows the conversation:
 

@@ -162,7 +162,7 @@ local function world(seed)
         for i, w in ipairs(W.windows) do
           local tiled, layers = {}, {}
           for _, b in ipairs(w.blocks) do
-            local t = { block_id = b.id, flavor = b.outline and OUTLINE or SHELL }
+            local t = { block_id = b.id, host = b.host, flavor = b.outline and OUTLINE or b.flavor or SHELL }
             if b.float then layers[#layers + 1] = { kind = "floating", blocks = { t } } else tiled[#tiled + 1] = t end
           end
           table.insert(layers, 1, { kind = "tiled", blocks = tiled })
@@ -216,6 +216,23 @@ local function world(seed)
   rex.settings.agents = require("rex-agent-dash.agents").resolve{ side = seed % 2 == 0 and "left" or nil, agents = seed % 3 == 0 and { pi = { always_open = false }, antigravity = false } or nil }
   W.always = require("rex-agent-dash.always")
   return W, R, sized
+end
+
+do
+  local W = world(1)
+  local remote, browser, viewer = W.window(), W.window(), W.window()
+  remote.blocks[1].host = "host:other"
+  browser.blocks[1].flavor = "com.superlogical.fs.browser"
+  viewer.blocks[1].flavor = "com.superlogical.viewer.file"
+  for _, w in ipairs(W.windows) do
+    local b = w.blocks[1]
+    b.agent, b.app, b.pid, w.cols = true, "codex", 77, 200
+  end
+  W.always.start()
+  W.pass(3)
+  for _, w in ipairs(W.windows) do
+    check("非本机终端不查询状态也不开常驻", not w.blocks[1].told and not W.outline(w))
+  end
 end
 
 local APPS = { "claude-code", "codex", "antigravity", "pi" }

@@ -16,12 +16,14 @@ local function world(options)
   package.loaded[NAME .. ".store"] = { write = function(name, data) if name == "settings.json" then told = data end end }
   local W = { panes = { a = "claude-code", b = "codex", c = "pi", d = "antigravity", sh = false }, screen = {}, outlines = {}, made = 0, calls = {}, passed = {}, ids = 0 }
   local actions = {}
+  W.bindings, W.info, W.asked = {}, {}, {}
   local function made(o) W.ids = W.ids + 1; local id = "o" .. W.ids; W.outlines[id] = o; return id end
   rex = {
     json = { encode = function(x) return x end },
     plugin = function(p) W.settings = p.settings end,
     action = function(a) actions[a.name] = a.run end,
-    bind = function() end, exec = function() return { ok = true } end,
+    bind = function(key, action) W.bindings[key] = action end,
+    sleep = function(seconds) W.nap = seconds end,
     layout = { block = function(t) return t end },
     call = function(name, args) if name == "block.close" then W.outlines[args.block_id] = nil end return {} end,
     block = { call = function(creator, name, args)
@@ -32,6 +34,7 @@ local function world(options)
         W.calls[#W.calls + 1] = name .. " " .. o.from .. (o.hidden and " 隐形" or "")
         return {}
       end
+      W.asked[args.block_id] = true
       local app = W.panes[args.block_id]
       if app == nil then return nil, "没有这个窗格" end
       if name == "program_status" then return { records = app and { { app = app, owner = { pid = 5 } } } or {} }
@@ -46,7 +49,10 @@ local function world(options)
       focus_block = function() end, zoom_block = function() end,
       view = function()
         local blocks = {}
-        for id in pairs(W.panes) do blocks[#blocks + 1] = { block_id = id } end
+        for id in pairs(W.panes) do
+          local info = W.info[id] or {}
+          blocks[#blocks + 1] = { block_id = id, flavor = info.flavor or "com.superlogical.terminal.shell", host = info.host }
+        end
         for id, o in pairs(W.outlines) do if not o.hidden then blocks[#blocks + 1] = { block_id = id, flavor = "com.youxia.outline.list" } end end
         return { windows = { { window_id = "w", layers = { { kind = "tiled", blocks = blocks, layout = W.layout } } } } }
       end,
@@ -61,6 +67,7 @@ local function world(options)
   }
   assert(loadfile(root .. "/init.lua"))(NAME).setup(options)
   function W.press(name, block) W.calls, W.passed = {}, {}; actions["agent_dash" .. name]({ session_id = "s", block_id = block }) end
+  function W.key(key, block) return W.bindings[key]({ session_id = "s", block_id = block }) end
   function W.got() return table.concat(W.calls, ",") .. "|" .. table.concat(W.passed, ",") end
   W.made_outline = made
   return W
@@ -78,10 +85,12 @@ W.press("_prev", "a")
 check("闲置关掉以后重新起", W.got() == "prev a 隐形|" and W.made == 3, W.got() .. W.made)
 W.press("_prev", "sh")
 check("普通窗格原样放行", W.got() == "|sh alt+up", W.got())
+check("普通终端由 Rex 原样分发", W.key("alt+up", "sh") == false and W.got() == "|sh alt+up")
 W.press("_next", "d")
 check("关掉的 agent 原样放行", W.got() == "|d alt+down", W.got())
 W.press("", "d")
 check("关掉的 agent 不开大纲", next(W.outlines) ~= nil and W.bounds == nil)
+check("自定义模式使用具名动作", world{ prev = "nav/k" }.bindings["nav/k"] == "agent_dash_prev")
 
 W = world{}
 W.during = function() W.press("_prev", "a") end      -- 第一下还没起好，第二下又来了
@@ -90,6 +99,17 @@ check("连按不会起两个", W.made == 1, W.made)
 
 W = world{}
 local o = W.made_outline{ from = "a" }
+W.info.b = { host = "host:other" }
+W.info.c = { flavor = "com.superlogical.fs.browser" }
+W.info.d = { flavor = "com.superlogical.viewer.file" }
+for _, id in ipairs{ "b", "c", "d" } do
+  W.press("", id)
+  check("不动已有大纲 " .. id, W.outlines[o] and not W.bounds)
+  check("跨主机和文件块保留按键 " .. id, W.key("alt+up", id) == false and W.key("alt+down", id) == false)
+  check("不查该窗格的本机会话 " .. id, not W.asked[id] and not next(W.calls) and not next(W.passed) and W.made == 0)
+end
+check("大纲和本机终端响应按键", W.key("alt+up", o) and W.key("alt+down", "a") and W.got() == "prev a,next a|", W.got())
+W.info = {}
 W.press("_prev", "a"); check("开着大纲就用它", W.got() == "prev a|" and W.made == 0, W.got())
 W.press("_prev", o); check("焦点在大纲上", W.got() == "prev a|", W.got())
 W.press("_prev", "b"); check("大纲对着别的窗格", W.got() == "prev b 隐形|", W.got())
@@ -126,6 +146,7 @@ local function split(options, id, side, ratio)
   local a = w.split
   check("手动打开 " .. id .. " " .. side, a and a.side == side and math.abs(a.ratio - ratio) < 1e-9)
   check("分栏保留焦点和来源", a and a.focus == false and a.anchor_id == id and a.layout.options.from == id)
+  check("用内置定时等待还原分栏", w.nap == 0.15)
   w.press("", id)
   check("再按一次能收起", next(w.outlines) == nil)
 end

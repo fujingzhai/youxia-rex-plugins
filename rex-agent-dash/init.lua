@@ -26,13 +26,17 @@ local function look(session_id, block_id)
     local found = { panes = 0 }
     for _, layer in ipairs(w.layers or {}) do
       for _, b in ipairs(layer.blocks or {}) do
-        if b.block_id == block_id then found.here = true end
-        if b.flavor == dock.FLAVOR then found.open = b.block_id
+        if b.block_id == block_id then found.here = b end
+        if not b.host and b.flavor == dock.FLAVOR then found.open = b.block_id
         elseif layer.kind == "tiled" then found.panes = found.panes + 1 end
       end
       if layer.kind == "tiled" then found.rect = rect_of(layer.layout, block_id) end
     end
-    if found.here then found.window_id = w.window_id; return found end
+    if found.here then
+      if found.open ~= block_id and not dock.local_shell(found.here) then return end
+      found.window_id = w.window_id
+      return found
+    end
   end
 end
 
@@ -78,8 +82,6 @@ local function step(ctx, name, each)
   return true
 end
 
-local function nap(seconds) rex.exec({ "/bin/sleep", tostring(seconds) }, { timeout = 2 }) end
-
 function M.setup(options)
   options = options or {}
   local each = agents.resolve(options)
@@ -121,7 +123,7 @@ function M.setup(options)
       local cols = size and size.columns or 80
       local share = dock.share(cols, who, own.width)
       if at.panes == 1 and at.rect and share then
-        local _, err = dock.open(ctx.session_id, at.window_id, ctx.block_id, share, own.side, nap)
+        local _, err = dock.open(ctx.session_id, at.window_id, ctx.block_id, share, own.side, rex.sleep)
         if err then error(err, 0) end
         return
       end
@@ -146,7 +148,10 @@ function M.setup(options)
         end
       end,
     }
-    if key then rex.bind(key, "agent_dash_" .. name) end
+    -- 普通快捷键交由 Rex 分发。返回 false 时保留原始按键，包括非终端块自己的绑定。
+    -- 模式内只允许绑具名动作。
+    if key and key:find("/", 1, true) then rex.bind(key, "agent_dash_" .. name)
+    elseif key then rex.bind(key, function(ctx) return step(ctx, name, each) end) end
   end
 end
 

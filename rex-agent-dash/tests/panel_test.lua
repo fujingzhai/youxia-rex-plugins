@@ -455,12 +455,19 @@ do
     return true
   end
   local f = assert(io.open(root .. "/README.md"))
-  local readme, whole, load = f:read("*a"), 0, loadstring or load
+  local readme, whole, bindings, load = f:read("*a"), 0, 0, loadstring or load
   f:close()
   for code in readme:gmatch("```lua\n(.-)```") do
     local got
-    local body = code:match("%.setup(%b{})") or not code:find("require", 1, true) and "{" .. code .. "}"
-    if body then got = assert(load("return " .. body))() end
+    if code:match("^rex%.bind%(") then
+      local keys = {}
+      assert(load("local rex = ...\n" .. code))({ bind = function(key, name) keys[key] = name end })
+      check("大纲首尾的绑定示例", keys["alt+home"] == "com.youxia.outline.first" and keys["alt+end"] == "com.youxia.outline.bottom")
+      bindings = bindings + 1
+    else
+      local body = code:match("%.setup(%b{})") or not code:find("require", 1, true) and "{" .. code .. "}"
+      if body then got = assert(load("return " .. body))() end
+    end
     if got then
       local ok, each = pcall(agents.resolve, got)
       check("说明里的例子", ok, tostring(each) .. "\n" .. code)
@@ -474,6 +481,7 @@ do
     end
   end
   check("中英文各列一遍", whole == 2, whole)
+  check("中英文各有一个快捷键示例", bindings == 2, bindings)
 end
 
 -- 进度格与文字
