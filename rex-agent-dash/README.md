@@ -261,6 +261,8 @@ agents = {
 
 Claude Code 把对话转到后台时可能换一个会话编号。只要本机保留着前后两份记录和明确的接续关系，大纲和用量就会接着算，复制到新记录里的部分只算一次。普通分叉和 `/clear` 后的新对话各自独立。
 
+转到后台后，窗格里显示的是一个后台任务。在任务里用 `/clear`（`/new`），或从任务列表改看、新建别的任务，大纲和用量都换成眼前那场对话。标题跟着 Claude Code 走：后台任务用 `/clear` 后仍沿用原来的任务名，用 `/rename` 才会改。停在任务列表时大纲收起，打开任务再出现。
+
 Codex 两样都靠不住：它不向 Rex 登记，底栏程序又由各窗格共用的后台服务启动，不知道自己在哪个窗格。所以接管时让它把会话编号写进窗格标题，大纲从标题里读。编号不会显示出来：插件给这样的标签和窗格起一个去掉编号的名字，跟着 Codex 的标题变，退出 Codex 就还原；你自己起过名字的不动。在 Rex 以外的终端里用 Codex，标题末尾会看到这串编号。
 
 没有让插件接管底栏的，大纲可能列不出提问：
@@ -761,6 +763,8 @@ Older versions are left alone; after upgrading the agent, reload Rex's config.
 To list the prompts, the outline has to know which conversation a pane holds. It first looks at what the agent has registered with Rex for resuming; if there is nothing, the status line program tells it.
 
 Claude Code may assign a new session ID when a conversation moves to the background. When both local transcripts are available and Claude Code explicitly links them as a continuation, the dashboard follows the conversation across both IDs and counts copied prompts and usage only once. Ordinary forks and new conversations after `/clear` stay separate.
+
+Once a conversation is in the background, the pane shows a background task. When you use `/clear` (`/new`) inside the task, or open or start another task from the list, the prompts and usage switch to the conversation in front of you. The title follows Claude Code: a background task keeps its name after `/clear` until you use `/rename`. The outline closes while you are in the task list and returns when you open a task.
 
 Neither works for Codex: it does not register with Rex, and its status line program is started by a background service that all panes share, so it does not know which pane it is in. The takeover therefore makes Codex write the conversation ID into the pane title, where the outline reads it. You will not see the ID: the plugin gives such tabs and panes a name without it, which follows Codex's title and is undone when Codex exits. Names you have set yourself are left alone. In terminals other than Rex, you will see the ID at the end of Codex's title.
 

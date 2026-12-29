@@ -110,6 +110,11 @@ local function world(seed)
         nap(0.002)
         return { ok = text ~= nil, stdout = text or "" }
       end
+      if argv[3] == "attached.py" then
+        W.attached = (W.attached or 0) + 1
+        nap(0.03)
+        return { ok = true, stdout = W.viewer and W.viewer(argv) or { titled = false, watch = { "进程登记" } } }
+      end
       if argv[3] == "renew.py" then return { code = told["open.json"] == opts.stdin and 0 or 3 } end
       if tostring(argv[3]):find("click.py", 1, true) then W.clicked = true; nap(0.05); return { ok = true, stdout = "stale\n" } end
       local list, size, sid = W.prompts, W.size, W.told or W.sid
@@ -134,7 +139,7 @@ local function world(seed)
       if W.gone then return nil, "没了" end
       if name == "program_resume_records" then
         if W.codex or W.silent then return { records = {} } end
-        return { records = { { chosen = true, command = { "claude", "--resume", ("%08x-0000-0000-0000-000000000000"):format(W.told or W.sid) } } } }
+        return { records = { { chosen = true, owner = { pid = 7 }, command = { "claude", "--resume", ("%08x-0000-0000-0000-000000000000"):format(W.told or W.sid) } } } }
       elseif name == "program_status" then return { records = { { app = W.codex and "codex" or "claude-code", state = W.state, owner = { pid = 7 } } } }
       elseif name == "process" then return { foreground = { pid = 7, cwd = "/x/AI-Space" } }
       elseif name == "title" then return { title = W.title or "标题" }
@@ -301,6 +306,55 @@ do
   W.size, W.prompts, told["后台记录"] = 2, { "回到原处" }, nil
   pass(6)
   check("原记录变化后重新判断", #self.cache.prompts == 1 and self.cache.active == sid)
+end
+
+-- 转到后台后，Rex 登记的编号不再变，要自己认：任务里 /clear、改看别的任务都跟上，没有变化就不反复认
+do
+  local W, self, _, run, pass = world(4)
+  W.W, W.H, W.prompts, W.size, W.title = 30, 40, { "第一问" }, 1, "✳ 任务甲"
+  local now, live, last = nil, nil, nil
+  W.viewer = function(argv)
+    last = argv
+    return { sid = now, live = live, job = now and "任务" .. now, titled = now ~= nil, watch = { "进程登记", now and "任务登记" } }
+  end
+  told["进程登记"] = "1"
+  run("后台任务", function() self:create() end)
+  pass(12)
+  check("没转后台时照登记的编号", self.cache.sid:find("^00000001") and #self.cache.prompts == 1, self.cache.sid)
+  local before = W.attached
+  for i = 1, 20 do W.title = (i % 2 == 0 and "◐" or "◑") .. " 新标题" .. i; pass(1.2) end
+  check("没转后台时标题变了也不重认", W.attached == before, W.attached - before)
+  live, told["进程登记"] = "甲的新编号", "333"      -- 刚转过去还没说话：提问照旧，底栏认的是新编号
+  pass(4)
+  check("刚转后台提问照旧", self.cache.sid:find("^00000001") and #self.cache.prompts == 1, self.cache.sid)
+  check("刚转后台底栏也让位", told["open.json"]:find("甲的新编号", 1, true), told["open.json"])
+  live = nil
+  now, told["进程登记"], told["任务登记"], W.title, W.prompts, W.size = "甲", "22", "1", "✳ 任务甲", { "甲一", "甲二" }, 2
+  pass(150)
+  check("转后台后按任务认", self.cache.sid == "甲" and #self.cache.prompts == 2, self.cache.sid)
+  before = W.attached
+  for i = 1, 20 do W.title = (i % 2 == 0 and "◐" or "◑") .. " 任务甲"; pass(1.2) end
+  check("只有图标在动不重认", W.attached == before, W.attached - before)
+  now, told["任务登记"], W.prompts, W.size = "甲新", "22", {}, 1      -- 任务里 /clear：标题不变，登记变了
+  pass(3)
+  check("后台 /clear 后清空", self.cache.sid == "甲新" and #self.cache.prompts == 0, self.cache.sid .. " " .. #self.cache.prompts)
+  W.prompts, W.size = { "新的一问" }, 2
+  pass(150)
+  check("后台 /clear 后列新提问", #self.cache.prompts == 1 and self.cache.prompts[1].text == "新的一问")
+  check("底栏知道现在是哪场", told["open.json"]:find("甲新", 1, true))
+  now, W.title, W.prompts, W.size = "乙", "任务乙", { "乙一", "乙二", "乙三" }, 3      -- 改看别的任务：标题变了
+  pass(150)
+  check("改看别的任务跟着换", self.cache.sid == "乙" and #self.cache.prompts == 3, self.cache.sid)
+  check("认的时候带上次的任务", last[6] == "任务甲新" and last[5] == "任务乙" and last[4] == "7", table.concat(last, " "))
+  W.silent, W.title, now = true, "任务丙", "丙"      -- 直接开的任务列表，Rex 没有登记
+  pass(150)
+  check("没有登记也认得出", self.cache.sid == "丙", self.cache.sid)
+  live, told["进程登记"] = "丙的编号", "4444"
+  pass(4)
+  W.codex, W.title = true, "修登录 | 01a29f69-cc77-77a0-bbd8-46a60"      -- 退出 Claude，原处开了 Codex
+  pass(150)
+  check("换成别家不留着旧编号", not self.cache.viewer and not told["open.json"]:find("丙的编号", 1, true), told["open.json"])
+  told["进程登记"], told["任务登记"] = nil, nil
 end
 
 -- 换对话时大纲要多快清空：会话编号迟迟不报，也不等它

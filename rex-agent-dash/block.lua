@@ -18,6 +18,7 @@ local always = SET.always_open and require(NAME .. ".always") or nil
 local PYTHON = SET.python or "python3"
 local COLLECT, USAGE = store.script("collect.py") or "collect.py", store.script("usage.py") or "usage.py"
 local RENEW, CLICK = store.script("renew.py"), store.script("click.py")
+local ATTACHED = store.script("attached.py") or "attached.py"
 local LOOK = 0.35        -- 多久看一眼对话滚到了哪里
 local CHECK = 1.2        -- 多久查一次有没有换对话、有没有新提问
 local FRESH = 0.6        -- 这么短的时间里刚看过文件，就不再看
@@ -60,6 +61,7 @@ local function watched(self)
   for path in pairs(c.sources or {}) do list[#list + 1] = path end
   list[#list + 1] = c.left and c.left.path
   for _, path in ipairs(c.meter and c.meter.watch or {}) do list[#list + 1] = path end
+  for _, path in ipairs(c.viewer and c.viewer.watch or {}) do list[#list + 1] = path end
   return list
 end
 
@@ -108,7 +110,7 @@ local function tell()
   local panes = {}
   for _, me in pairs(outlines) do
     local c = me.cache
-    if me.options.side and not c.hidden and not c.away and not (c.frame and c.frame.h < LOW) then panes[me.options.from] = c.active or c.sid or "" end
+    if me.options.side and not c.hidden and not c.away and not (c.frame and c.frame.h < LOW) then panes[me.options.from] = c.viewer and c.viewer.live or c.active or c.sid or "" end
   end
   local list = {}
   for from, sid in pairs(panes) do list[#list + 1] = ("%q:%q"):format(from, sid) end
@@ -180,6 +182,24 @@ local function screen(self)
   return lines, got.content
 end
 
+-- Claude 转到后台后，窗格里的进程只管转播，登记的编号不再变；实际在看哪场由 attached.py 认。
+-- 相关的登记和标题都没变就不重认。对话没转到后台、或认不出时返回 nil
+local function viewing(self, pid, title, files)
+  local v = self.cache.viewer
+  if v and v.pid ~= pid then v = nil end
+  title = title:gsub("^[\194-\244][\128-\191]*%s+", "")      -- 工作时图标一直在换，不算标题变了
+  local now = v and trace(files, v.watch)
+  if now and now == v.trace and (v.title == title or not v.titled) then return v.sid end
+  local r = rex.exec({ PYTHON, "-I", ATTACHED, tostring(pid), title, v and v.job or "" }, { timeout = 5 })
+  local got = r and r.ok and rex.json.decode(r.stdout)
+  if not got then return v and v.sid end
+  local same = v and table.concat(v.watch, "\n") == table.concat(got.watch, "\n")      -- 要盯的文件换了，下一轮再认一次才算数
+  local live = v and v.live
+  self.cache.viewer = { pid = pid, title = title, sid = got.sid, live = got.live, job = got.job, titled = got.titled, watch = got.watch, trace = same and now or nil }
+  if live ~= got.live then tell() end
+  return got.sid
+end
+
 -- 是哪家的哪场对话。Codex 的写在窗格标题里，只有前面一段，也够用了；别家看窗格上报给 Rex 的续接命令，没报的看底栏写来的。
 -- 底栏写来的没读成，返回 false
 local function identify(self, files)
@@ -202,7 +222,16 @@ local function identify(self, files)
       if not who and (name:find("^" .. p[1] .. "$") or name:find("^" .. p[1] .. "[%-%.]")) then who = p[2] end
     end
   end
-  if sid and who then return who, sid end
+  title = title and title.title or ""
+  if sid and who then
+    local pid = who == "claude" and best.owner and best.owner.pid
+    return who, pid and viewing(self, pid, title, files) or sid
+  end
+  local here, _, pid = kinds.present(self.options.from)
+  if here == "claude" then      -- 直接开的任务列表（claude agents、claude attach）没有续接登记
+    sid = viewing(self, pid, title, files)
+    if sid then return here, sid end
+  end
   local path = seat(self)
   local at = files[path]
   if not at then return end
@@ -212,7 +241,6 @@ local function identify(self, files)
     c.seat = { mark = at.mark, told = rex.json.decode(text) or {} }
   end
   local s = c.seat.told
-  local here, _, pid = kinds.present(self.options.from)
   if here and here == s.agent and pid == s.pid then return s.agent, s.sid end
 end
 
@@ -294,6 +322,7 @@ local function refresh(self, fresh)
   if not files then return end
   local who, sid = identify(self, files)
   if who == false then return end
+  if who ~= "claude" then c.viewer = nil end
   local l = c.left
   if l then      -- 画面已是新对话，报上来的还是旧的那场
     local at = l.path and files[l.path]

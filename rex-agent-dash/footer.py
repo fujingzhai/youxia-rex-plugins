@@ -30,6 +30,7 @@ import usage
 TICK = 0.2          # 秒。多久看一眼大纲开没开、记录变没变
 IDLE = 60           # 记录没变时，隔这么久也重算一次：别的对话会用掉同一份额度
 BORN = 1            # 新对话还没有记录时，隔这么久看一次有没有了
+SETTLE = 1          # Claude 的后台任务换了对话，大纲要晚一点才认出来；这么多秒内先不写，免得底栏闪一下
 STALE = 60          # open.json 这么久没人更新，就当大纲那边已经不在了
 KEEP = 30           # 天。算好的用量、写给大纲的对话编号这么久没动过就清掉
 TONE = 300          # 多久看一次主题换没换深浅
@@ -364,12 +365,18 @@ def within(pid, above):
     return False
 
 
+def background(agent):
+    return agent == "claude" and bool(os.environ.get("CLAUDE_JOB_DIR"))
+
+
 class Feed:
     """一场对话的底栏该写什么。"""
 
     def __init__(self, agent, sid, cwd="", block=None):
         self.agent, self.sid, self.cwd = agent, sid, cwd
-        self.block = os.environ.get("REX_BLOCK") or "" if block is None else block      # 空的是不知道在哪个窗格
+        if block is None:      # 空的是不知道在哪个窗格。Claude 的后台任务继承的是后台服务启动时的窗格，不作数
+            block = "" if background(agent) else os.environ.get("REX_BLOCK") or ""
+        self.block = block
         self.file = path("usage", "%s-%s.json" % (agent, sid or "new"))
         self.got = usage.load(self.file) or {}
         self.trace, self.due, self.at, self.dark, self.toned = None, 0, 0, True, 0
@@ -473,10 +480,13 @@ def clean():
 def watch(agent, sid, cwd):
     """跟着 agent 一起运行，它退出就退出。先把上次算好的写出去，再去算新的。"""
     parent, last, feed = os.getppid(), None, Feed(agent, sid, cwd)
+    begin = time.monotonic() + (SETTLE if background(agent) else 0)
     clean()
     while os.getppid() == parent:
-        view = json.dumps(feed.view(), ensure_ascii=False)
-        if view != last:
+        view = feed.view()
+        early = view["show"] and time.monotonic() < begin
+        view = json.dumps(view, ensure_ascii=False)
+        if view != last and not early:
             print(view, flush=True)
             last = view
         if feed.covered() or not feed.refresh():

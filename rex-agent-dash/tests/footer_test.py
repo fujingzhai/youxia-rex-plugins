@@ -183,7 +183,7 @@ class Home(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)      # 先登记的后做，那时进程都停了
         self.home = home.name
-        self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "REX_BLOCK")}
+        self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "REX_BLOCK", "CLAUDE_JOB_DIR")}
         self.env["HOME"] = self.home
         head = subprocess.run([LUA, os.path.join(ROOT, "tests", "items.lua")], input=lua({"settings": {}}) + "\n", capture_output=True, text=True, check=True).stdout
         self.settings = json.loads(head)
@@ -279,6 +279,21 @@ class Watch(Home):
         self.beside(other=SID)
         view = self.until(p, lambda v: v["show"])
         self.assertIn("↑3.0k", text(view["sizes"][0]["rows"])[0])
+
+    def test_background(self):
+        """后台任务继承的窗格编号不作数：只看自己这场对话旁边有没有大纲，也不替那个窗格登记。"""
+        p = self.spawn("watch", "claude", SID, env=dict(self.env, REX_BLOCK="b", CLAUDE_JOB_DIR="/x/jobs/abcdef01"))
+        self.until(p, lambda v: v["show"])
+        self.beside(other=SID)
+        self.until(p, lambda v: not v["show"])
+        self.beside(b="另一场")
+        self.until(p, lambda v: v["show"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".local/state/rex-agent-dash/seats/b.json")))
+        # 刚换了对话，大纲晚一点才认出来：第一份就该是让位的，不闪
+        p = self.spawn("watch", "claude", SID, env=dict(self.env, CLAUDE_JOB_DIR="/x/jobs/abcdef01"))
+        time.sleep(0.4)
+        self.beside(b=SID)
+        self.assertEqual(self.until(p, lambda v: True), {"show": False})
 
     def test_off(self):
         """设置里关掉、或大纲那边早就不在了。"""
