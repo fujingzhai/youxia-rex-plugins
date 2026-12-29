@@ -463,15 +463,17 @@ function settle(self, stable)
   if not self.options.side then return end
   if at.panes > 1 and not (at.panes == 2 and at.file) then return leave(self) end
   if self.state.settled then self.cache.hidden = at.hidden; tell() end      -- 刚打开时的放大是自己做的，不算
-  if at.zoom then return end
   local parent = at.parent
   local cut = parent and parent.split
   if not cut or not cut.ratio or not self.options.share then return end
   local span = parent.rect and parent.rect[3] or 1
   local was = self.state.span or self.options.span or 1
   local changed = math.abs(span - was) > 0.00001
+  -- 开关文件栏时立即换算整页宽度，临时放大期间也要在恢复显示前调好。
+  local toggled = changed and (span == 1 or was == 1)
+  if at.zoom and not toggled then return end
   self.cache.with_file = at.file ~= nil
-  if (at.file or changed) and not stable then return delayed(self) end
+  if not toggled and (at.file or changed) and not stable then return delayed(self) end
   local limits = own(self).with_files
   if at.file and not (self.cache.kind or self.cache.who) then
     local who = kinds.present(self.options.from)
@@ -487,11 +489,14 @@ function settle(self, stable)
   self.state.span = span
   local ratio = left and share / span or 1 - share / span
   local balanced = not self.state.settled and math.abs(actual - 0.5) < 0.0005
-  if (changed or balanced) and math.abs(cut.ratio - ratio) > 0.001 then
+  local adjust = (changed or balanced) and math.abs(cut.ratio - ratio) > 0.001
+  if adjust then
     rex.session.resize_pane{
       direction = "horizontal", before_block_id = left and self.id or self.options.from,
       after_block_id = left and self.options.from or self.id, ratio = ratio,
     }
+  end
+  if toggled or adjust then
     if at.file then delayed(self) end
     return
   end

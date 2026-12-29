@@ -481,6 +481,43 @@ for _, left in ipairs{ true, false } do
   check("只记大纲自身宽度", not resized and tonumber(told["width-codex"]) == 0.27, told["width-codex"])
 end
 
+-- 第一次通知时就保持手调宽度，不能等解除放大或拖动计时器到期才调回来。
+for _, left in ipairs{ true, false } do
+  local W, self, _, run, pass = world(1)
+  W.codex = true
+  local a, b = { block_id = "agent" }, { block_id = "me" }
+  local f = { block_id = "file", flavor = left and "com.superlogical.viewer.file" or "com.superlogical.fs.browser",
+    rect = { left and 0.8 or 0, 0, 0.2, 1 } }
+  local cut = { before = left and b or a, after = left and a or b, ratio = left and 0.2 or 0.8, direction = "horizontal" }
+  local pair = { split = cut, rect = { 0, 0, 1, 1 } }
+  local layer = { kind = "tiled", blocks = { a, b }, layout = pair }
+  local win = { layers = { layer } }
+  W.view = { windows = { win } }
+  local calls = 0
+  rex.session.resize_pane = function(args) cut.ratio, calls = args.ratio, calls + 1 end
+  run("create", function() self:create() end)
+  pass(2)
+  cut.ratio = left and 0.27 or 0.73
+  self.on.session_view_changed(self)
+  pass(0.6)
+  told["width-codex"] = nil
+  win.tiled_zoomed_block_id = "agent"
+  pair.rect = { left and 0 or 0.2, 0, 0.8, 1 }
+  layer.blocks = { f, a, b }
+  layer.layout = { split = { before = left and pair or f, after = left and f or pair } }
+  self.on.session_view_changed(self)
+  check("开文件栏立即恢复整页宽度", calls == 1 and math.abs((left and cut.ratio or 1-cut.ratio)*0.8 - 0.27) < 1e-9)
+  win.tiled_zoomed_block_id = nil
+  self.on.session_view_changed(self)
+  pass(0.6)
+  check("解除放大不再调宽", calls == 1 and not W.closed)
+  layer.blocks, layer.layout, pair.rect = { a, b }, pair, { 0, 0, 1, 1 }
+  self.on.session_view_changed(self)
+  check("关文件栏立即恢复整页宽度", calls == 2 and math.abs(cut.ratio - (left and 0.27 or 0.73)) < 1e-9)
+  pass(0.6)
+  check("开关文件栏不改写手调宽度", not W.closed and not told["width-codex"] and calls == 2)
+end
+
 -- 先有大纲，再把文件栏包在最外层。拖动文件栏不能覆盖用户的大纲宽度。
 for _, reason in ipairs{ "wide", "narrow", "split", "off" } do
   local W, self, _, run, pass = world(1)
