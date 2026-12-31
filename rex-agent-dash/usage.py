@@ -10,6 +10,7 @@
 usage.py codex-quota：请 Codex 查一次额度，存进 quota-codex.json。
 usage.py quota-command：运行用户自定的命令，存下它给出的额度。这两种由上面的用法在后台启动。
 """
+import fcntl
 import fnmatch
 import glob
 import json
@@ -314,10 +315,9 @@ def number(v):
 # ---- 额度 ----
 
 def window(left, resets_at, minutes, now):
-    """过了重置时刻就是满额、还没开始计时。"""
-    live = resets_at and resets_at > now
-    return {"left": max(0, min(100, round(left))) if live or not resets_at else 100,
-            "resets_at": resets_at if live else None, "minutes": minutes}
+    """过期保留原时刻，等新数。来源没给时刻的照常显示。"""
+    value = None if resets_at and resets_at <= now else max(0, min(100, round(left)))
+    return {"left": value, "resets_at": resets_at or None, "minutes": minutes}
 
 
 def place(cwd):
@@ -336,8 +336,26 @@ def save(path, data):
         with open(part, "w", encoding="utf-8") as f:
             json.dump(data, f)
         os.replace(part, path)
+        return True
     except OSError:
-        pass
+        return False
+
+
+def crossed(windows, at, asked, now):
+    """上次成功以后刚过了重置时刻。查过、正在查或失败退避中，都等常规刷新。"""
+    return asked <= at and any(at < number(w.get("resets_at")) <= now for w in windows if isinstance(w, dict))
+
+
+def claim_query(path, saved, now):
+    """多个窗格同时到点，共用一次查询。只在核对、登记时加锁。"""
+    try:
+        folder = os.path.dirname(path)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "quota.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return (load(path) or {}) == saved and save(path, dict(saved, asked=now))
+    except OSError:
+        return False
 
 
 def cost_file(sid):
@@ -376,16 +394,21 @@ def custom_quotas(command, every, who, now):
     """返回 (额度, 余额, 存在哪个文件)。旧了就在后台再查一次。"""
     path = quota_file("%s-%08x" % (who["AGENT"], zlib.crc32(json.dumps([command, who["PROVIDER"], who["MODEL"]]).encode())))
     saved = load(path) or {}
-    at = number(saved.get("at"))
-    if now - max(at, number(saved.get("asked"))) >= max(every, PATIENCE + 5):
-        save(path, dict(saved, asked=now))
+    at, asked = number(saved.get("at")), number(saved.get("asked"))
+    limits = saved.get("limits") or []
+    due = now - max(at, asked) >= max(every, PATIENCE + 5)
+    if (due or crossed(limits, at, asked, now)) and claim_query(path, saved, now):
         p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "quota-command"], stdin=subprocess.PIPE,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         with p.stdin:
             p.stdin.write(json.dumps({"command": command, "path": path, "who": who}).encode())
     if now - at >= WEEK:
         return [], None, path
-    return [dict(window(w["left"], w["resets_at"], w["minutes"], now), label=w["label"], balance=w.get("balance")) for w in saved.get("limits") or []], saved.get("balance"), path
+    out = []
+    for w in limits:
+        q = window(w["left"], w["resets_at"], w["minutes"], now)
+        out.append(dict(q, label=w["label"], balance=w.get("balance") if q["left"] is not None else None))
+    return out, saved.get("balance"), path
 
 
 def custom_run(asked):
@@ -689,8 +712,8 @@ def codex_latest(base, newest, now, ask):
         login = 0      # 登录信息也可能存在钥匙串里
     known = newest[0] if newest else 0
     due = now - known >= ASK and now - asked >= (ASK if at >= asked else 3 * ASK)      # 上次没查成，隔久一点
-    if ask and (due or login > max(known, asked)):
-        save(path, dict(saved, asked=now))
+    reset = newest and crossed((newest[1].get(k) for k in ("primary", "secondary")), at, asked, now)
+    if ask and (due or reset or login > max(known, asked)) and claim_query(path, saved, now):
         subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "codex-quota"], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return newest

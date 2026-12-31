@@ -149,12 +149,14 @@ def groups(u, own, rules, dark, now):
         name = "five_hour" if q["minutes"] <= 1440 else "week"
         if not show[name]:
             continue
-        live = not q.get("resets_at") or q["resets_at"] > now
-        left, label = q["left"] if live else 100, q.get("label") or labels[name]
+        left, label = q.get("left"), q.get("label") or labels[name]
         if not q.get("label") and label and q["minutes"] not in (300, 10080):
             label = "%.0fh" % (q["minutes"] / 60) if q["minutes"] < 1440 else "%.0fd" % (q["minutes"] / 1440)
-        note = remain(q["resets_at"] - now) if live and q.get("resets_at") else ""
-        if live and show["balance"] and q.get("balance"):
+        if left is None or (q.get("resets_at") and q["resets_at"] <= now):
+            gauges.append((label, None, dim, ""))
+            continue
+        note = remain(q["resets_at"] - now) if q.get("resets_at") else ""
+        if show["balance"] and q.get("balance"):
             note += "(%s)" % amount(q["balance"])
         gauges.append((label, 100 - left if own["quota"] == "used" else left, tier("quota", left), note))
 
@@ -379,7 +381,7 @@ class Feed:
         self.block = block
         self.file = path("usage", "%s-%s.json" % (agent, sid or "new"))
         self.got = usage.load(self.file) or {}
-        self.trace, self.due, self.at, self.dark, self.toned = None, 0, 0, True, 0
+        self.trace, self.due, self.idle, self.dark, self.toned = None, 0, 0, True, 0
         self.born, self.seek = False, 0
         self.stamp, self.panes, self.since = None, {}, 0
         self.settings, self.set_at = None, None
@@ -426,7 +428,7 @@ class Feed:
         if not self.born and now >= self.seek:
             self.born, self.seek = usage.find(self.agent, self.sid), now + BORN
             new = self.born
-        if self.trace is not None and trace == self.trace and now - self.at < IDLE and not new:
+        if self.trace is not None and trace == self.trace and now < self.idle and not new:
             return False
         show, command = own["show"], own.get("quota_command") or None
         ask = show["five_hour"] or show["week"] or bool(command and show["balance"])
@@ -440,7 +442,11 @@ class Feed:
         same = made["watch"] == self.got.get("watch")
         self.got = dict(made, at=time.time())
         usage.save(self.file, self.got)
-        self.trace, self.at = trace if same else [], now
+        self.trace = trace if same else []
+        self.idle = now + IDLE
+        for q in made["status"].get("quotas") or []:
+            if now < (q.get("resets_at") or 0) < self.idle:
+                self.idle = q["resets_at"]
         self.due = self.got["at"] + max(2, (self.got["at"] - now) * 20)      # 越长的对话算得越稀，不占电脑
         return changed
 

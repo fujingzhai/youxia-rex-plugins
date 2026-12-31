@@ -171,6 +171,10 @@ prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, ca
 
 ### 额度从哪里来
 
+到达重置时间后，大纲和底栏把该项百分比换成 `--`，同时隐藏上期积分。收到新数据后恢复显示。独立余额和没有重置时间的额度照常显示。
+
+Codex 和自定义来源在额度到期时会提前查一次。多个窗格共用同一份额度时只查一次。正在查询或上次查询失败时，沿用原有的等待间隔。Claude Code 和 Antigravity 默认等下一次上报。
+
 Codex 不用设置。它每次回复都把额度写进会话记录，插件直接读取；记录超过 5 分钟没有更新，就在后台临时启动一个 `codex app-server`，让 Codex 自己查询账号，与 `/status` 是同一个来源，几秒钟查完即退出。只在开着 Codex 的大纲或由底栏显示时才查；`five_hour` 和 `week` 都不显示就不查。
 
 Claude Code 和 Antigravity 只把额度交给在它们里面运行的程序。插件[接管底栏](#底栏)之后就有了，不用另外设置，`footer` 设成 `"keep"` 也一样。Claude Code 的金额这时也直接用它自己累计的总额，与 `/cost` 一致；否则按会话记录逐条计算，会漏掉不写进记录的请求，比如压缩对话。
@@ -673,6 +677,10 @@ prices = { ["some-model*"] = { currency = "CNY", input = 2, cache_read = 0.2, ca
 ```
 
 #### Where the limits come from
+
+When a limit reaches its reset time, the outline and status line show `--` in place of the percentage and hide the previous period’s credits until new figures arrive. Separate balances and limits without a reset time stay visible.
+
+Codex and custom sources get one early check at reset, shared across panes that use the same quota data. A pending or failed check keeps its normal retry interval. By default, Claude Code and Antigravity wait for the next report.
 
 Codex needs no setup. It writes its limits into the conversation file with every reply, and the plugin reads them there. When that is more than 5 minutes old, the plugin briefly starts a `codex app-server` in the background and lets Codex look up the account itself, the same source as `/status`; it exits a few seconds later. This happens only while an outline is open for Codex or its status line shows the figures, and not at all if both `five_hour` and `week` are hidden.
 

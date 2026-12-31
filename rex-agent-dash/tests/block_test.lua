@@ -280,6 +280,31 @@ for _, racing in ipairs{ false, true } do
   check("没有变化还在算用量", runs == before, runs - before)
 end
 
+-- 同一分钟内过期，先按钟重画。没有文件变化也重算一次，然后照旧等。
+do
+  local W, self, _, run, pass = world(5)
+  local exec, clock, calls, now = rex.exec, os.time, 0, 1800000000
+  os.time = function() return now end
+  W.W, W.H = 32, 42
+  W.set.claude.show = { five_hour = true, balance = true }
+  rex.exec = function(argv, opts)
+    if argv[3] ~= "usage.py" then return exec(argv, opts) end
+    calls = calls + 1
+    return { ok = true, stdout = { state = argv[5], watch = { "假记录" }, status = { input = 1, cache_read = 0, output = 1,
+      quotas = { { minutes = 300, left = 17, balance = 319, resets_at = 1800000025 } } } } }
+  end
+  run("等额度", function() self:create() end)
+  pass(12)
+  local before = calls
+  check("过期前有积分", table.concat(W.draw("到期前")):find("(319)", 1, true))
+  now = now + 25
+  local t = table.concat(W.draw("刚到期"))
+  check("到期立即重画", t:find("--", 1, true) and not t:find("(319)", 1, true), t)
+  pass(12)
+  check("到期只加查一次", calls == before + 1, calls - before)
+  os.time = clock
+end
+
 -- 先收到后台编号，稍后才有文件。Rex 登记一直指向原会话，后续只有后台文件变长。
 do
   local W, self, _, run, pass = world(4)

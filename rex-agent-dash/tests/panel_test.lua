@@ -97,15 +97,26 @@ has("额度还剩多少，括注在时间后面", pool(), "8d22h(2523)")
 has("改成一行数字也写", pool(), "28 8d22h(2523)", { gauge = "text" })
 has("标了名称也写", pool{ label = "M" }, "M 8d22h(2523)")
 has("没有重置时间", pool{ resets_at = false }, " (2523)")
-has("过了重置时刻，剩余数量作废", pool{ resets_at = NOW - 5 }, "■ 100\n", { gauge = "cells", show = { context = false } })
+has("过了重置时刻，剩余数量作废", pool{ resets_at = NOW - 5 }, "■ --\n", { gauge = "cells", show = { context = false } })
 has("不要余额，额度里的也不写", pool(), "8d22h\n", { show = { balance = false } })
 has("少于一天只写小时", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 10080 } } }, "W 23h", { labels = WORDS })
 has("别的周期照实写", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200 } } }, "30d 23h", { labels = WORDS })
 has("命令给的标签", usage{ quotas = { { left = 5, resets_at = NOW + 86000, minutes = 43200, label = "Plus" } } }, "Plus 23h")
 has("自己起的标签", usage(), "ctx 400k", { labels = { context = "ctx" } })
 do
-  local t = page(usage{ quotas = { { left = 3, resets_at = NOW - 5, minutes = 300 } } }, { show = { "five_hour" }, labels = WORDS }, 27, 9)
-  check("过了重置时刻就是满额", t:find("100", 1, true) and t:find("H", 1, true), t)
+  for _, mode in ipairs{ "left", "used" } do
+    for _, gauge in ipairs{ "ring", "cells", "text" } do
+      local u = usage{ balance = 51, quotas = { { left = 3, resets_at = NOW, minutes = 300, balance = 160 },
+        { left = 100, resets_at = NOW + 86400, minutes = 10080 } } }
+      local opts = { quota = mode, gauge = gauge, show = { "five_hour", "week", "balance" }, labels = WORDS }
+      local t = page(u, opts, 36, 12)
+      check("到点等新数", t:find("--", 1, true) and not t:find("160", 1, true) and t:find("¤51", 1, true), t)
+      local d = status.items(u, set(opts), NOW)
+      check("另一项照常显示", d.gauges[2].value == (mode == "left" and 100 or 0) and d.gauges[2].note == "1d0h", t)
+      u.quotas[1].left, u.quotas[1].balance = nil, nil
+      check("重算前后画面相同", t == page(u, opts, 36, 12), t)
+    end
+  end
   check("没有额度就不画", #lay(usage{ quotas = {} }, set{ show = { "five_hour", "week" } }, 27, 20) == 0)
 end
 

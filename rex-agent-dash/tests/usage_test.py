@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SID = "11111111-2222-3333-4444-555555555555"
@@ -22,7 +23,7 @@ def load(name):
 
 
 U, Q = load("usage"), load("quota")
-T0 = 1798000000
+T0 = int(U.time.time()) - 86400      # 会话里的额度只保留一周，用昨天的记录
 
 
 def ts(s):
@@ -371,7 +372,7 @@ for line in sys.stdin:
         print(json.dumps({"method": "remoteControl/status/changed", "params": {}}), flush=True)
         print(json.dumps({"id": m["id"], "result": {}}), flush=True)
     elif m["method"] == "account/rateLimits/read":
-        w = lambda used, minutes: {"usedPercent": used, "windowDurationMins": minutes, "resetsAt": 1798100000}
+        w = lambda used, minutes: {"usedPercent": used, "windowDurationMins": minutes, "resetsAt": 4e9}
         print(json.dumps({"id": m["id"], "result": RESULT}), flush=True)
 """
 
@@ -418,6 +419,27 @@ for line in sys.stdin:
             self.assertEqual(go(None, T0 + 1302), (76, 0))
         finally:
             U.quota_file, U.subprocess.Popen = find, popen
+
+    def test_reset_query(self):
+        path = os.path.join(self.home, "quota-codex.json")
+        week = dict(used_percent=58, window_minutes=10080, resets_at=T0)
+        limits = dict(primary=dict(used_percent=2, window_minutes=300, resets_at=T0 + 900), secondary=week)
+        recent = [T0 - 2, limits]
+        with patch.object(U, "quota_file", return_value=path), patch.object(U.subprocess, "Popen") as start:
+            U.codex_latest(self.home, recent, T0 - 1, True)
+            U.codex_latest(self.home, recent, T0, False)
+            start.assert_not_called()
+            got = U.codex_latest(self.home, recent, T0, True)
+            self.assertEqual([q["left"] for q in U.codex_quota(got[1], T0)], [98, None])
+            U.codex_latest(self.home, recent, T0 + 1, True)
+            U.codex_latest(self.home, recent, T0 + 400, True)      # 失败后仍退避
+            start.assert_called_once()
+            U.save(path, dict(asked=T0, at=T0 + 2, limits=limits))      # 查询仍给旧窗口
+            U.codex_latest(self.home, recent, T0 + 3, True)
+            start.assert_called_once()
+            limits["secondary"] = dict(week, used_percent=0, resets_at=T0 + U.WEEK)
+            got = U.codex_latest(self.home, [T0 + 4, limits], T0 + 5, True)
+            self.assertEqual(U.codex_quota(got[1], T0 + 5)[1]["left"], 100)
 
     def test_levels(self):      # 有几档、还没提问时的上下文总量，都从 Codex 的模型表里取；配置里写了总量的以配置为准
         self.write(".codex/models_cache.json", json.dumps({"models": [
@@ -710,6 +732,29 @@ class Command(Case):      # 用户自定的查额度的命令
                 break
             U.time.sleep(.05)
 
+    def test_expired_balance(self):
+        path = os.path.join(self.home, "quota-pi.json")
+        pool = dict(minutes=43200, left=16, balance=160, resets_at=T0, label="M")
+        saved = dict(U.custom_read(dict(limits=[pool, dict(minutes=300, left=0, balance=25)], balance="$5.20")), at=T0-10)
+        U.save(path, saved)
+        with patch.object(U, "quota_file", return_value=path), patch.object(U.subprocess, "Popen") as start:
+            def read(at):
+                qs, wallet, _ = U.custom_quotas("unused", 600, self.WHO, at)
+                self.assertEqual((wallet, qs[1]["left"], qs[1]["balance"]), ("$5.20", 0, 25))
+                return qs[0]
+            self.assertEqual(read(T0-1), pool)
+            start.assert_not_called()
+            pending = dict(pool, left=None, balance=None)
+            self.assertEqual(read(T0), pending)
+            self.assertFalse(U.claim_query(path, saved, T0))      # 另一个窗格也读了上期的缓存
+            self.assertEqual(read(T0+1), pending)
+            U.save(path, dict(saved, asked=T0, at=T0+2))
+            self.assertEqual(read(T0+3), pending)
+            start.assert_called_once()
+            new = dict(pool, left=100, balance=1000, resets_at=T0+3600)
+            U.save(path, dict(saved, limits=[new, saved["limits"][1]], at=T0+4))
+            self.assertEqual(read(T0+5), new)
+
     def test_pi_reset(self):
         command = "cat limits.json"
         for left in (43, 100, 97):
@@ -938,8 +983,14 @@ class Quota(Case):
             self.assertNotIn("example.com", f.read())
 
     def test_expired(self):
-        self.feed("claude", self.claude("a", 80, U.time.time() - 60))
-        self.assertEqual(self.left(), 100)
+        end = round(U.time.time()) - 60
+        for agent in ("claude", "antigravity"):
+            for when, left in ((end, None), (end+3600, 100)):
+                used = 80 if when == end else 0
+                reset = U.datetime.fromtimestamp(when, U.timezone.utc).isoformat()
+                self.feed(agent, self.claude("a", used, when) if agent == "claude" else
+                          {"session_id": "a", "quota": {"gemini-5h": {"remaining_fraction": 1-used/100, "reset_time": reset}}})
+                self.assertEqual(self.ask(agent, "-")["quotas"], [dict(minutes=300, left=left, resets_at=when)])
 
     def test_antigravity(self):
         reset = U.datetime.fromtimestamp(U.time.time() + 3600, U.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

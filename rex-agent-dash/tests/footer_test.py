@@ -93,6 +93,22 @@ class Numbers(unittest.TestCase):
                 if of > 1:
                     self.assertEqual((sum(s[0] in "●◉" for s in model), sum(s[0] in "●◉○" for s in model)), (at, of))
 
+    def test_pending(self):
+        u, own, rules, _ = self.cases[0]
+        pool = dict(minutes=43200, label="M", left=16, balance=160, resets_at=NOW)
+        for mode in ("left", "used"):
+            def line(q, at=NOW):
+                sample = dict(u, balance="$5.20", quotas=[q])
+                _, _, g, m = F.groups(sample, dict(own, quota=mode), rules, True, at)
+                self.assertIn("$5.20", text([m])[0])
+                return text([F.bars(g[-1:], 0)])[0]
+            self.assertIn("(160)", line(pool, NOW-1))
+            self.assertEqual(line(pool), "M --")
+            self.assertEqual(line(dict(pool, left=None, balance=None)), "M --")
+            self.assertIn("(160)", line(dict(pool, resets_at=None)))
+            new = dict(pool, left=100, resets_at=NOW+3600, balance=1000)
+            self.assertEqual(line(new), "M %d 1h0m(1000)" % (100 if mode == "left" else 0))
+
     def test_variant(self):
         u, own, rules, _ = self.cases[0]
         u = dict(u, model="Gemini Neon", variant="control", provider=None)
@@ -224,6 +240,18 @@ class Home(unittest.TestCase):
 
 
 class Watch(Home):
+    def test_reset_wakes_idle_feed(self):
+        with patch.dict(os.environ, XDG_STATE_HOME=self.home), patch.object(F.time, "time", return_value=NOW) as clock:
+            feed = F.Feed("pi", SID, block="")
+            feed.born = True
+            result = dict(state="{}", watch=[], status=dict(quotas=[dict(minutes=300, left=16, resets_at=NOW+10)]))
+            with patch.object(feed, "config", return_value=self.settings), patch.object(U, "measure", return_value=result) as read:
+                self.assertTrue(feed.refresh())
+                for delta, count in ((9, 1), (10, 2), (15, 2)):
+                    clock.return_value = NOW + delta
+                    feed.refresh()
+                    self.assertEqual(read.call_count, count)
+
     def test_renew(self):
         """检查沿用底栏的状态文件，旧对话、缺文件或符号链接都不刷新。"""
         file = os.path.join(self.home, "side '中文'.json")

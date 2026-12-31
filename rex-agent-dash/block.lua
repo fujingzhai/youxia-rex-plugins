@@ -359,6 +359,15 @@ local function refresh(self, fresh)
   if c.pick then c.pick = n > 0 and math.min(c.pick, n) or nil end
 end
 
+-- 额度可能在一分钟中途到期。旧窗口只触发一次重画和重算。
+local function next_reset(u, now)
+  local at
+  for _, q in ipairs(u.quotas or {}) do
+    if q.resets_at and q.resets_at > now and (not at or q.resets_at < at) then at = q.resets_at end
+  end
+  return at
+end
+
 -- 算用量。记录变长就重算，每次只读新增的部分：上次读到哪里记在 meter.state 里
 function measure(self)
   local c, now = self.cache, rex.time.monotonic()
@@ -370,7 +379,7 @@ function measure(self)
     if not files or m ~= c.meter or now < (c.measuring or 0) then return end
     before = trace(files, m.watch)
     if not before then return end
-    if before == m.trace and now < m.at + IDLE and (not c.path or m.path) then return end      -- 上次算的时候还没有记录，现在有了，也要算
+    if before == m.trace and now < m.at + IDLE and (not c.path or m.path) and (not m.reset or os.time() < m.reset) then return end
   end
   c.measuring = now + 20
   local sid, path = c.sid, c.path
@@ -380,6 +389,7 @@ function measure(self)
   local set = own(self)
   local show, command = set.show, set.quota_command
   if c.kind and status.wanted(show) then
+    local started = os.time()
     local r = rex.exec({ PYTHON, "-I", USAGE, c.kind, sid or "-" },
       { timeout = 15, stdin = rex.json.encode{ state = m and m.state, prices = SET.prices, cwd = c.cwd,
         quota = show.five_hour or show.week or command and show.balance, command = command, every = set.quota_every } })
@@ -389,7 +399,7 @@ function measure(self)
       local watch = got.watch or {}
       watch[#watch + 1] = c.path
       local same = m and table.concat(m.watch, "\n") == table.concat(watch, "\n")
-      c.meter = { state = got.state, watch = watch, trace = same and before or nil, at = now, path = path }
+      c.meter = { state = got.state, watch = watch, trace = same and before or nil, at = now, path = path, reset = next_reset(got.status, started) }
       local u, last = got.status, c.usage
       if not u.model and last then u.model, u.effort, u.level, u.size = last.model, last.effort, last.level, last.size end      -- 新对话还没有记录，先照旧
       c.usage = u
@@ -932,9 +942,9 @@ local function board(self, frame, set)
   local now, b = os.time(), c.board
   local left = status.cache(c.usage, now)
   local minute = math.floor(now / 60) .. (left and left[1] or "")      -- 时间都写到分钟，分钟一变就重画
-  if not b or b.usage ~= c.usage or b.W ~= W or b.H ~= H or b.minute ~= minute or b.set ~= set then
+  if not b or b.usage ~= c.usage or b.W ~= W or b.H ~= H or b.minute ~= minute or b.set ~= set or b.reset and now >= b.reset then
     local rows = panel.layout(status.items(c.usage, set, now), W, H, rex.text.width, set.gauge)
-    b = { usage = c.usage, W = W, H = H, minute = minute, set = set, rows = rows }
+    b = { usage = c.usage, W = W, H = H, minute = minute, set = set, rows = rows, reset = next_reset(c.usage, now) }
     c.board = b
   end
   if #b.rows == 0 then return h end

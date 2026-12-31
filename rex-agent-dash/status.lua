@@ -234,16 +234,18 @@ function M.items(u, set, now)
   for _, q in ipairs(u.quotas or {}) do
     local name = q.minutes <= 1440 and "five_hour" or "week"
     if show[name] then
-      local live = not q.resets_at or q.resets_at > now      -- 过了重置时刻就是满额
-      local left = live and q.left or 100
       local label = labels[name]
       if q.label then label = q.label
       elseif label ~= "" and q.minutes ~= 300 and q.minutes ~= 10080 then      -- 套餐用了别的周期，照实写
         label = q.minutes < 1440 and ("%.0fh"):format(q.minutes / 60) or ("%.0fd"):format(q.minutes / 1440)
       end
-      d.gauges[#d.gauges + 1] = { name = label, value = set.quota == "used" and 100 - left or left, color = tier("quota", left),
-        note = live and q.resets_at and remain(q.resets_at - now) or nil, room = 5,
-        more = live and show.balance and q.balance and "(" .. balance(q.balance) .. ")" or nil }
+      local g = { name = label, room = 5 }
+      if q.left and (not q.resets_at or q.resets_at > now) then
+        g.value, g.color = set.quota == "used" and 100 - q.left or q.left, tier("quota", q.left)
+        g.note = q.resets_at and remain(q.resets_at - now) or nil
+        g.more = show.balance and q.balance and "(" .. balance(q.balance) .. ")" or nil
+      end
+      d.gauges[#d.gauges + 1] = g
     end
   end
   if show.balance and u.balance then d.balance = { label = labels.balance, value = { balance(u.balance) } } end
