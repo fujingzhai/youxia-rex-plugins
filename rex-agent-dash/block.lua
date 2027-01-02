@@ -384,6 +384,7 @@ function measure(self)
   c.measuring = now + 20
   local sid, path = c.sid, c.path
   local kind, cwd = kinds.present(self.options.from)
+  if kind then self.state.met = true end      -- 插件重新载入后还在，退出 agent 时好知道该不该收起
   if sid ~= c.sid then return end      -- 问的工夫里换了对话，由新的一轮去算
   c.kind, c.cwd = c.who or kind or c.kind, cwd or c.cwd
   local set = own(self)
@@ -637,7 +638,7 @@ function List:create()
   self.cache.prompts, self.cache.keys = {}, {}
   outlines[self.id] = self
   tell()
-  if always and self.options.side then always.opened(self.id, self.options.from, self.options.auto) end
+  if always and self.options.side then always.opened(self.id, self.options.from, self.options.auto, self.options.auto or self.state.met) end
   if self.options.title then self:set_title(self.options.title) end
   self:after(1.5, function(me) me.state.settled, me.cache.sized = true, true end)
   if self.options.side then delayed(self) end

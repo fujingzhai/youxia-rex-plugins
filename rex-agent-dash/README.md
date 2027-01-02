@@ -77,7 +77,7 @@ require("youxia-rex-plugins.rex-agent-dash").setup{ side = "left" }
 
 ### 常驻显示
 
-启动 agent 时大纲自动出现，退出 agent 时自动收起。想改成按 ⌥⌘O 才打开，把 `always_open` 设为 `false`：
+启动 agent 时大纲自动出现，退出 agent 时自动收起。Rex 重启后 agent 没有接回来的，大纲约 20 秒后收起。想改成按 ⌥⌘O 才打开，把 `always_open` 设为 `false`：
 
 ```lua
 require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }
@@ -591,7 +591,7 @@ When the layout or window size leaves no room for a docked outline, press ⌥⌘
 
 #### Always open
 
-The outline appears when you start an agent and closes when the agent exits. To open it only when you press ⌥⌘O, set `always_open` to `false`:
+The outline appears when you start an agent and closes when the agent exits. If Rex restarts and the agent does not come back, the outline closes after about 20 seconds. To open it only when you press ⌥⌘O, set `always_open` to `false`:
 
 ```lua
 require("youxia-rex-plugins.rex-agent-dash").setup{ always_open = false }

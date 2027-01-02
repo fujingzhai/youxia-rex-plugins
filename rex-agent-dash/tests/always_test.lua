@@ -5,6 +5,7 @@ local first, runs = tonumber(arg[1]) or 1, tonumber(arg[2]) or 300
 local OUTLINE, SHELL = "com.youxia.agent-dash.list", "com.superlogical.terminal.shell"
 local fails, count, shown = 0, 0, {}
 local WIDE, KIND = { claude = 0.4, codex = 0.25, pi = 0.15 }, { ["claude-code"] = "claude", codex = "codex", antigravity = "antigravity", pi = "pi" }
+local restored = 0      -- 重启后接回 agent、大纲该留着的有几次
 local docked, handed, folded = 0, 0, 0      -- 开过几次、在手机上开过几次、回到电脑后收起几次
 local unpack = table.unpack or unpack
 local function check(name, ok, info)      -- 同一类失败只列三个
@@ -98,8 +99,9 @@ local function world(seed)
     for _, x in ipairs(w.blocks) do if not x.outline then sized(x) end end
   end
   function W.dock(w, from, share, auto)
-    local o = { id = id("o"), outline = true, from = from, share = share }
+    local o = { id = id("o"), outline = true, from = from, share = share, auto = auto }
     local _, pane = W.panes(w)
+    o.met = pane and pane.agent      -- 窗格里有过 agent，大纲自己记着
     if auto and pane and pane.agent and pane.pid == pane.told and pane.sized == "手机" and pane.ios then
       handed = handed + 1
       check("手机上宽度不是这家的", math.abs(share - (seed % 5 == 0 and WIDE[KIND[pane.app]] or 0.2)) < 0.001, seed .. " " .. share)
@@ -110,8 +112,43 @@ local function world(seed)
       check("宽度不是这家的", math.abs(share - math.max(math.min(want, 0.2), math.min(want, 1 - 80 / w.cols))) < 0.02, seed .. " " .. pane.app .. " " .. share)
     end
     w.newest = o
-    W.always.opened(o.id, from, auto)      -- 即窗格的 create
+    W.always.opened(o.id, from, auto, auto)      -- 即窗格的 create
     W.split(w, o)
+  end
+  -- Rex 重启：插件从头载入，什么都不记得；窗格和大纲原样恢复，agent 有的过几秒接回来，有的只剩 shell
+  function W.restart()
+    local back = {}
+    W.tasks, W.on = {}, {}
+    package.loaded["rex-agent-dash.always"] = nil
+    W.always = require("rex-agent-dash.always")
+    for _, w in ipairs(W.windows) do
+      local n, pane = W.panes(w)
+      local o = W.outline(w)
+      for _, b in ipairs(w.blocks) do
+        if b.hidden then b.hidden = "不论" end
+        if b.agent then
+          local app = b.app
+          b.agent, b.app, b.child = nil, nil, nil
+          if R(2) == 1 then
+            if o and n == 1 and not pane.ios and not o.phoned then back[#back + 1] = { w = w, o = o, cols = w.cols } end
+            spawn(W.now + 1 + R() * 9, function()
+              W.ids = W.ids + 1
+              b.agent, b.app, b.pid = true, app, 100 + W.ids
+              W.emit("terminal.process_changed", { block_id = b.id })
+              W.emit("terminal.program_status_changed", { block_id = b.id })
+            end)
+          end
+        end
+      end
+      if o then o.home = true end      -- 是不是在手机上打开的，重启后就不知道了
+      if o then spawn(W.now + R(), function() W.always.opened(o.id, o.from, o.auto, o.auto or o.met) end) end
+    end
+    spawn(W.now + R(), function() W.always.start() end)
+    W.pass(40)
+    for _, x in ipairs(back) do
+      restored = restored + 1
+      check("接回对话时大纲收了又开", W.outline(x.w) == x.o, seed .. " " .. x.w.id)
+    end
   end
 
   local function api(f) return function(...) W.calls = W.calls + 1; if R(4) == 1 then coroutine.yield(R() * 0.05) end; return f(...) end end
@@ -279,6 +316,7 @@ for seed = first, first + runs - 1 do
     local function launch()
       W.ids = W.ids + 1
       pane.agent, pane.app, pane.pid = true, APPS[R(4)], 100 + W.ids
+      if W.outline(w) then W.outline(w).met = true end
       W.emit("terminal.process_changed", { block_id = pane.id })
       W.emit("terminal.program_status_changed", { block_id = pane.id })
     end
@@ -324,7 +362,8 @@ for seed = first, first + runs - 1 do
       if o and not pane.ios and W.columns(w) >= 80 then o.home = true end
       sized(pane)
     end
-    if R(3) == 1 then W.pass(12); verify(W, "第 " .. turn .. " 步") else W.pass(R() * 1.2) end
+    if R(12) == 1 then W.pass(12); W.restart(); verify(W, "第 " .. turn .. " 步重启后")
+    elseif R(3) == 1 then W.pass(12); verify(W, "第 " .. turn .. " 步") else W.pass(R() * 1.2) end
   end
   W.pass(12)
   verify(W, "最后")
@@ -348,4 +387,5 @@ for seed = first, first + runs - 1 do
 end
 check("没测到宽度", docked > 0)
 check("没测到手机", handed > 0 and folded > 0)
+check("没测到重启", restored > 0)
 print(count .. " 项，失败 " .. fails)

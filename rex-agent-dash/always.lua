@@ -8,9 +8,10 @@ local M = {}
 local WAIT = 0.3           -- 有动静后等这么久再看，一连串变化只看一次
 local STUCK = 10           -- 一遍看了这么久还没完，当它出了错，不再等
 local GONE = 1             -- agent 不见了，过这么久再确认一次才收起
+local BACK = 20            -- Rex 重启后 agent 要过几秒才接回来，等这么久还没有，才当它退出了
 local PHONE = 60           -- iPhone 和 iPad 都报 ios；对话不足这么多列的当作手机，一次只显示一格
 
-local agents = {}          -- 认出过 agent 的窗格
+local agents = {}          -- 认出过 agent 的窗格；"before" 是插件重新载入之前认出的，这次还没见到
 local owner = {}           -- 窄栏 → 它旁边的对话
 local mine = {}            -- 自动打开的窄栏
 local closed = {}          -- 已经关了的窄栏
@@ -111,8 +112,8 @@ local function look_at(session_id, w)
     elseif here or not agents[pane] then gone[pane] = nil
     elseif not gone[pane] then
       gone[pane] = now
-      rex.after(GONE, function() soon(session_id, 0) end)
-    elseif now - gone[pane] > GONE * 0.9 then      -- agent 退出了，大纲也收起
+      rex.after(agents[pane] == "before" and BACK or GONE, function() soon(session_id, 0) end)
+    elseif now - gone[pane] > (agents[pane] == "before" and BACK or GONE) * 0.9 then      -- agent 退出了，大纲也收起
       agents[pane], leaving[outline] = nil, true
       gone[pane] = nil
       rex.call("block.close", { session_id = session_id, block_id = outline })
@@ -143,8 +144,17 @@ function visit(session_id)
   end
 end
 
--- 窄栏开了，不论是谁开的。auto：是自动打开的，不是用户按的
-function M.opened(outline, from, auto)
+local function all()
+  local got = rex.call("session.list", {})
+  for _, s in ipairs(got and got.sessions or {}) do soon(s.session_id) end
+end
+
+-- 窄栏开了，或重新载入后接着用，不论是谁开的。auto：是自动打开的，不是用户按的；met：旁边的窗格里有过 agent
+function M.opened(outline, from, auto, met)
+  if met and not agents[from] then
+    agents[from] = "before"
+    rex.after(0, all)
+  end
   mine[outline] = auto
   for id, other in pairs(owner) do if other == from then owner[id] = nil end end
   owner[outline], hidden[from] = from, nil
@@ -176,10 +186,7 @@ function M.start()
     owner[id], mine[id], leaving[id], agents[id], hidden[id], gone[id], opened[id], away[id] = nil, nil, nil, nil, nil, nil, nil, nil
     soon(ctx.session_id)
   end)
-  rex.after(0, function()      -- 载入时已经开着的
-    local got = rex.call("session.list", {})
-    for _, s in ipairs(got and got.sessions or {}) do soon(s.session_id) end
-  end)
+  rex.after(0, all)      -- 载入时已经开着的
 end
 
 return M
