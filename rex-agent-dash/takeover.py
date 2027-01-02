@@ -198,7 +198,7 @@ class Antigravity(Settings):
 
 
 class Codex(Agent):
-    key, name, program, least, hides, rev = "codex", "Codex", "codex", (0, 179), False, 2
+    key, name, program, least, hides, rev = "codex", "Codex", "codex", (0, 179), False, 3
     LINE = 'status_line_provider = { server = "rex-agent-dash", tool = "statusline" }\n'
     TABLE = re.compile(r"\n?^\[mcp_servers\.rex-agent-dash\]\n(?:(?!\[).*\n?)*", re.M)
     TITLE = re.compile(r"^[ \t]*terminal_title[ \t]*=[ \t]*\[([^\]]*)\][ \t]*(?:#.*)?\n?", re.M)
@@ -250,7 +250,7 @@ class Codex(Agent):
         m = self.PROVIDER.search(text)
         text, undo = self.title(self.PROVIDER.sub("", text))
         text = self.tui(text, self.LINE)
-        text = text.rstrip("\n") + '\n\n[mcp_servers.rex-agent-dash]\ncommand = %s\nargs = ["-I", %s, "codex"]\nenv_vars = ["REX_BLOCK", "XDG_STATE_HOME", "CODEX_HOME"]\n' % tuple(
+        text = text.rstrip("\n") + '\n\n[mcp_servers.rex-agent-dash]\ncommand = %s\nargs = ["-I", %s, "codex"]\nenv_vars = ["REX_BLOCK", "XDG_STATE_HOME", "CODEX_HOME", "AGENT_DASH_MIN_COLS", "AGENT_DASH_TONE", "COLORFGBG"]\n' % tuple(
             json.dumps(w, ensure_ascii=False) for w in (python(), os.path.join(HERE, "footer.py")))
         self.write(text)
         self.check(before)

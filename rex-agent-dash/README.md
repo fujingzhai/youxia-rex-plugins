@@ -220,6 +220,13 @@ agents = {
 
 大纲没开着时，同样的数据写在 agent 输入框下面的底栏里；大纲一打开，底栏就空出来。大纲浮出时，或在 iPhone、iPad 上看这场对话时，底栏也照常写。
 
+底栏程序由各家 agent 自己启动，在 Rex 以外的终端里也照常显示。打开终端的程序可以用两个环境变量调整它：
+
+| 变量 | 作用 |
+|---|---|
+| `AGENT_DASH_MIN_COLS` | 终端窄于这么多列时不显示底栏，变宽后自动回来 |
+| `AGENT_DASH_TONE` | 一个文件的路径，内容是 `dark` 或 `light`，决定底栏用哪套颜色，改了立即生效。文件不存在时看 `COLORFGBG` |
+
 如果安装了 [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 或更新的版本，Codex 底栏还会显示本会话待确认的路由告警。即使大纲开着，告警也保留在底栏。无需开启 Canary 的独立底栏。
 
 见到 `Earlier alert` 表示先前的提醒还没有确认。输入 `$codex-canary status` 查看详情。在 CLI 或桌面端的原对话里输入 `$codex-canary ack` 就能确认本次提醒。后续异常升级或恢复后再次触发时仍会提醒。
@@ -726,6 +733,13 @@ The command runs only while an outline is open or the status line shows the figu
 ### Status line
 
 While the outline is not open, the same figures appear below the agent's input box; as soon as the outline opens, that place is empty again. The figures stay in the status line while the outline floats or you are viewing the conversation on an iPhone or iPad.
+
+Each agent starts the status line program itself, so it also works in terminals outside Rex. The program that opens the terminal can adjust it with two environment variables:
+
+| Variable | Effect |
+|---|---|
+| `AGENT_DASH_MIN_COLS` | Hides the status line while the terminal has fewer columns than this; it returns once the terminal is wide enough |
+| `AGENT_DASH_TONE` | Path to a file containing `dark` or `light`, which picks the status line colors; changes apply at once. Without the file, `COLORFGBG` is used |
 
 With [codex-canary](https://github.com/fujingzhai/codex-canary) 0.2 or later installed, the Codex status line also shows pending routing alerts for this conversation, even when the outline is open. Leave Canary’s standalone status line off.
 

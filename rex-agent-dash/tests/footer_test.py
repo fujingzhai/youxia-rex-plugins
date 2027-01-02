@@ -1,13 +1,16 @@
 """测底栏：数字与大纲一致、只在组与组之间折行、大纲一开就空、接管与还原。python3 tests/footer_test.py"""
+import fcntl
 import json
 import os
 import random
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 from unittest.mock import patch
@@ -199,7 +202,7 @@ class Home(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)      # 先登记的后做，那时进程都停了
         self.home = home.name
-        self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "REX_BLOCK", "CLAUDE_JOB_DIR")}
+        self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "REX_BLOCK", "CLAUDE_JOB_DIR", "AGENT_DASH_MIN_COLS", "AGENT_DASH_TONE", "COLORFGBG")}
         self.env["HOME"] = self.home
         head = subprocess.run([LUA, os.path.join(ROOT, "tests", "items.lua")], input=lua({"settings": {}}) + "\n", capture_output=True, text=True, check=True).stdout
         self.settings = json.loads(head)
@@ -218,6 +221,27 @@ class Home(unittest.TestCase):
                     f.close()
         self.addCleanup(stop)
         return p
+
+    def terminal(self, *args, **more):
+        """像 agent 那样占着一个终端，再起底栏程序。返回进程，和改终端列数的函数。"""
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+
+        def resize(columns):
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, columns, 0, 0))
+        resize(120)
+        stand = "import fcntl,subprocess,sys,termios; fcntl.ioctl(%d, termios.TIOCSCTTY, 0); sys.exit(subprocess.call([sys.executable, '-I', *sys.argv[1:]]))" % slave
+        p = subprocess.Popen([sys.executable, "-c", stand, os.path.join(ROOT, "footer.py"), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             text=True, start_new_session=True, pass_fds=[slave], **more)
+        os.close(slave)
+
+        def stop():
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            p.stdin.close()
+            p.stdout.close()
+        self.addCleanup(stop)
+        return p, resize
 
     def write(self, relative, content):
         path = os.path.join(self.home, relative)
@@ -323,6 +347,39 @@ class Watch(Home):
         self.beside(b=SID)
         self.assertEqual(self.until(p, lambda v: True), {"show": False})
 
+    def test_narrow(self):
+        """窄过开终端的程序给的列数就让出来，宽了回来；没给或给得不对就不限。"""
+        self.claude(3)
+        p, resize = self.terminal("watch", "claude", SID, env=dict(self.env, AGENT_DASH_MIN_COLS="60"))
+        self.until(p, lambda v: v["show"] and v["sizes"])
+        for columns, shown in ((59, False), (60, True), (41, False), (120, True)):
+            resize(columns)
+            begin = time.time()
+            self.until(p, lambda v: v["show"] == shown)
+            self.assertLess(time.time() - begin, 1)
+        for more in ({}, {"AGENT_DASH_MIN_COLS": "宽"}):
+            p, resize = self.terminal("watch", "claude", SID, env=dict(self.env, **more))
+            resize(20)
+            self.until(p, lambda v: v["show"] and v["sizes"])
+
+    def test_tone(self):
+        """开终端的程序说现在是深是浅，就照它的；没说的照旧。"""
+        tone = self.write("tone", "light")
+        self.claude(3)
+
+        def colors(view):
+            return {color for s in view["sizes"] for row in s["rows"] for _, color, _ in row if color}
+        plain = self.until(self.start(), lambda v: v["show"] and v["sizes"])
+        p = self.spawn("watch", "claude", SID, env=dict(self.env, AGENT_DASH_TONE=tone))
+        light = self.until(p, lambda v: v["show"] and v["sizes"])
+        self.assertNotEqual(colors(light), colors(plain))
+        self.write("tone", "dark")      # 中途换了，不用重开
+        self.assertEqual(colors(self.until(p, lambda v: colors(v) != colors(light))), colors(plain))
+        os.unlink(tone)      # 文件没了，看启动时给的
+        for given, expected in (("0;15", light), ("15;0", plain), ("", plain)):
+            p = self.spawn("watch", "claude", SID, env=dict(self.env, AGENT_DASH_TONE=tone, COLORFGBG=given))
+            self.assertEqual(colors(self.until(p, lambda v: v["show"] and v["sizes"])), colors(expected))
+
     def test_off(self):
         """设置里关掉、或大纲那边早就不在了。"""
         self.settings["agents"]["claude"]["footer"] = False
@@ -418,6 +475,19 @@ class Entries(Home):
         self.assertEqual(self.agy("/bin/echo", "自己的", REX_BLOCK="b").strip(), "")
         self.assertEqual(self.agy("/bin/echo", "自己的", REX_BLOCK="c").strip(), "自己的")
 
+    def test_antigravity_narrow(self):
+        """窄过开终端的程序给的列数就让出来，原来的命令照常运行。"""
+        def at(columns, *command):
+            return self.agy(*command, report={"conversation_id": SID, "terminal_width": columns}, AGENT_DASH_MIN_COLS="60").strip()
+        self.assertEqual(at(59), "")
+        self.assertNotEqual(at(60), "")
+        ran = os.path.join(self.home, "ran")
+        self.assertEqual(at(41, "--quiet", "/usr/bin/touch", ran), "")
+        self.assertTrue(os.path.exists(ran))
+        self.assertEqual(at(41, "/bin/echo", "自己的"), "")
+        self.assertEqual(at(80, "/bin/echo", "自己的"), "自己的")
+        self.assertNotEqual(self.agy(report={"conversation_id": SID, "terminal_width": 41}).strip(), "")      # 没给列数就不限
+
     def test_same_process(self):
         """原来的命令要能靠父进程认出 agent。"""
         out = self.agy("/bin/sh", "-c", "echo $PPID")
@@ -462,6 +532,29 @@ class Entries(Home):
         self.write(cache, "broken")
         self.assertEqual(json.loads(body())["children"], [])
 
+    def test_codex_narrow(self):
+        """自己终端给的列数才算；窄了让出来，宽了回来，告警不受影响。"""
+        self.settings["agents"]["codex"]["show"].update(five_hour=False, week=False)
+        self.write(".local/state/rex-agent-dash/settings.json", self.settings)
+        self.write(".codex/config.toml", 'model = "gpt-6.3-astra"\n')
+        p, resize = self.terminal("codex", env=dict(self.env, AGENT_DASH_MIN_COLS="60"))
+
+        def body():
+            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {
+                "uri": F.URI, "_meta": {"com.openai/codex-statusline-state": {"thread": {"id": SID}}}}}) + "\n")
+            p.stdin.flush()
+            return json.loads(json.loads(p.stdout.readline())["result"]["contents"][0]["text"])["children"]
+        end = time.time() + 15
+        while not body():
+            self.assertLess(time.time(), end)
+            time.sleep(0.1)
+        for columns, shown in ((59, False), (60, True), (41, False), (120, True)):
+            resize(columns)
+            self.assertEqual(bool(body()), shown, columns)
+        resize(41)
+        self.write(".codex/codex-canary/state/threads/thread-%s.json" % SID, {"sessionId": SID, "status": "DEGRADED", "pending": {"status": "DEGRADED"}})
+        self.assertIn("fallback", json.dumps(body()))
+
     def test_codex_shared(self):
         """共用后台的环境变量是别的窗格的。凭会话编号认，没拿到列数时由 Codex 合行。"""
         self.settings["agents"]["codex"]["show"].update(five_hour=False, week=False)
@@ -470,7 +563,7 @@ class Entries(Home):
             {"timestamp": "2026-12-23T00:00:00.000Z", "type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "high"}}) + "\n")
         # 中间隔一个脱离终端的进程，当作后台服务
         stand = "import os,subprocess,sys; os.setsid(); sys.exit(subprocess.call([sys.executable, '-I', %r, 'codex']))" % os.path.join(ROOT, "footer.py")
-        p = subprocess.Popen(["/bin/sh", "-c", '"$0" -c "$1"; :', sys.executable, stand], env=dict(self.env, REX_BLOCK="old"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        p = subprocess.Popen(["/bin/sh", "-c", '"$0" -c "$1"; :', sys.executable, stand], env=dict(self.env, REX_BLOCK="old", AGENT_DASH_MIN_COLS="500"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
         def stop():
             p.stdin.close()

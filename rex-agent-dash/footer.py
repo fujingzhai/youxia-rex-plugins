@@ -367,6 +367,32 @@ def within(pid, above):
     return False
 
 
+# 开终端的程序可以用环境变量提两个要求，不用认识它是谁：
+#   AGENT_DASH_MIN_COLS   终端窄于这么多列时，底栏让出来
+#   AGENT_DASH_TONE       一个文件的路径，里面写着 dark 或 light，随时可以改
+
+def least():
+    n = os.environ.get("AGENT_DASH_MIN_COLS") or ""
+    return int(n) if n.isdigit() else 0
+
+
+def narrow(columns):
+    """不知道多宽就照常写。"""
+    return bool(columns) and columns < least()
+
+
+def host_dark():
+    """开终端的程序说的深浅，没说是 None。文件不在时看它启动时给的 COLORFGBG。"""
+    name = os.environ.get("AGENT_DASH_TONE")
+    if not name:
+        return None
+    try:
+        with open(name) as f:
+            return f.read(8).strip() != "light"
+    except OSError:
+        return not re.search(r";(?:7|15)$", os.environ.get("COLORFGBG") or "")
+
+
 def background(agent):
     return agent == "claude" and bool(os.environ.get("CLAUDE_JOB_DIR"))
 
@@ -383,6 +409,7 @@ class Feed:
         self.got = usage.load(self.file) or {}
         self.trace, self.due, self.idle, self.dark, self.toned = None, 0, 0, True, 0
         self.born, self.seek = False, 0
+        self.hosted = True      # 环境变量是不是自己这个终端给的
         self.stamp, self.panes, self.since = None, {}, 0
         self.settings, self.set_at = None, None
         if self.block and sid:
@@ -463,8 +490,10 @@ class Feed:
         own = config and config["agents"].get(self.agent)
         if not own or not own.get("footer") or self.covered():
             return {"show": False}
-        now = time.time()
-        if now - self.toned > TONE:
+        now, told = time.time(), host_dark() if self.hosted else None
+        if told is not None:
+            self.dark = told
+        elif now - self.toned > TONE:
             self.dark, self.toned = dark_theme(self.block), now
         if not self.got.get("status"):
             return {"show": True, "sizes": []}
@@ -489,7 +518,7 @@ def watch(agent, sid, cwd):
     begin = time.monotonic() + (SETTLE if background(agent) else 0)
     clean()
     while os.getppid() == parent:
-        view = feed.view()
+        view = {"show": False} if narrow(columns_of("/dev/tty")) else feed.view()      # agent 报给插件的宽度扣掉了边距，直接问终端
         early = view["show"] and time.monotonic() < begin
         view = json.dumps(view, ensure_ascii=False)
         if view != last and not early:
@@ -518,12 +547,16 @@ def antigravity(command):
     changed = quota.keep("antigravity", got)
 
     feed = Feed("antigravity", quota.session_id("antigravity", got), got.get("cwd") or "")
+    columns = columns_of("/dev/tty") or got.get("terminal_width")
+
+    def away():
+        return feed.covered() or narrow(columns)
 
     def draw():
-        if feed.covered():
+        if away():
             return ""
         feed.refresh(hasty=got.get("agent_state") == "working" and not changed)
-        return ansi(pick(feed.view().get("sizes") or [], columns_of("/dev/tty") or got.get("terminal_width") or NARROW))
+        return ansi(pick(feed.view().get("sizes") or [], columns or NARROW))
     if not command:
         return print(draw())
     # 原来的命令接着用本进程跑，它靠进程号认 agent；它写了什么由子进程接住，写了就用它的
@@ -536,7 +569,7 @@ def antigravity(command):
     os.close(w)
     with os.fdopen(r, "rb") as f:
         theirs = f.read().decode(errors="replace")
-    print("" if feed.covered() else theirs.rstrip("\n") if theirs.strip() and not quiet else draw(), flush=True)
+    print("" if away() else theirs.rstrip("\n") if theirs.strip() and not quiet else draw(), flush=True)
     os._exit(0)
 
 
@@ -587,6 +620,7 @@ def codex():
         if sid not in feeds or feeds[sid].block != block:
             feeds.clear()
             feeds[sid] = Feed("codex", sid, state.get("cwd") or thread.get("cwd") or "", block=block)
+        feeds[sid].hosted = bool(tty)
         columns = (tty and columns_of("/dev/" + tty)) or rex_columns(sid)
 
         def node(kind, children, **props):
@@ -600,7 +634,7 @@ def codex():
         def arrange(*args, **kwargs):
             return codex_rows(*args, **kwargs, columns=columns, limit=CODEX_ROWS - bool(alert))
 
-        rows = [row(r) for r in feeds[sid].view(arrange).get("sizes") or []]
+        rows = [] if tty and narrow(columns) else [row(r) for r in feeds[sid].view(arrange).get("sizes") or []]
         body = node("col", rows, gap=0) if columns else node("row", rows, gap=GAP, rowGap=0, wrap="wrap")
         if alert:
             body = node("col", [row([alert]), body], gap=0)
